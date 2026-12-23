@@ -12,7 +12,8 @@ newer=$(find "$root/crates" "$root/frontends/python" \( -name '*.rs' -o -name '*
 unset HOLDSUP_BIN HOLDSUP_HOME HOLDSUP_LIBRARY HOLDSUP_Z3 HOLDSUP_PYTHON3 || true
 dir=$(mktemp -d "${TMPDIR:-/tmp}/holdsup py \$x.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
-UV_CACHE_DIR=$(uv cache dir); export UV_CACHE_DIR  # before the next line moves it
+# Python and uv end lines with \r\n on Windows, and the shell only takes off the \n.
+UV_CACHE_DIR=$(uv cache dir | tr -d '\r'); export UV_CACHE_DIR  # before the next line moves it
 export XDG_CACHE_HOME="$dir/cache"
 cd "$dir"
 uv venv --quiet venv
@@ -25,7 +26,7 @@ mkdir src
 PYTHONPATH=$dir/src; export PYTHONPATH
 
 # A package that only this environment has: the code must run in the Python that runs the tests.
-site=$("$python" -c 'import site; print(site.getsitepackages()[0])')
+site=$("$python" -c 'import site; print(site.getsitepackages()[0])' | tr -d '\r')
 echo 'LIMIT = 0' > "$site/onlyhere.py"
 
 # project BODY
@@ -95,5 +96,6 @@ done
 
 # Without the engine, the command must not find itself on PATH and start itself for ever.
 rm -r "$site/holdsup/_engine"
+command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }  # for macOS
 code=0; out=$(PATH="$dir/$bin:$PATH" timeout 20 "$bin/holdsup" check src 2>&1) || code=$?
 case $code-$out in 3-*"engine was not found"*) echo "ok: the command without an engine" ;; *) echo "WRONG: the command without an engine: $code $out"; exit 1 ;; esac

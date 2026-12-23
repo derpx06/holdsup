@@ -6,9 +6,9 @@ use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn check(dir: &Path) -> Json {
+fn check(dir: &Path) -> Result<Json, String> {
     let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).args(["check", "--json"]).current_dir(dir).output().unwrap();
-    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}: {}", dir.display(), String::from_utf8_lossy(&out.stderr)))
+    serde_json::from_slice(&out.stdout).map_err(|_| format!("{}: {}", dir.display(), String::from_utf8_lossy(&out.stderr)))
 }
 
 fn wrong(suite: &str, r: &Json, has_rules: bool) -> bool {
@@ -54,8 +54,10 @@ fn suites() {
         // CBMC can be there, too, because JBMC comes with it.
         let linux = (!cfg!(target_os = "linux") && ["c", "cpp"].contains(&&*name)).then(|| "it needs Linux".to_owned());
         if let Some(why) = linux.or_else(|| missing(&lang.path()).map(|p| format!("`{p}` is not installed"))) {
-            assert!(!expected.split(' ').any(|e| e == name), "{name} has to run here, but {why}");
             println!("skipped {name}: {why}");
+            if expected.split_whitespace().any(|e| e == name) {
+                bad.push(format!("{name} has to run here, but {why}"));
+            }
             continue;
         }
         for suite in ["must_prove", "must_pass", "must_break", "must_refuse"] {
@@ -63,11 +65,20 @@ fn suites() {
             if !dir.is_dir() {
                 continue;
             }
-            let j = check(&dir);
+            // One that fails doesn't hide what is wrong with the others.
+            let j = match check(&dir) {
+                Ok(j) => j,
+                Err(e) => {
+                    bad.push(e);
+                    continue;
+                }
+            };
             let name = format!("{}/{suite}", lang.file_name().to_string_lossy());
             bad.extend(j["errors"].as_array().unwrap().iter().map(|e| format!("{name}: {e}")));
             let results = j["results"].as_array().unwrap();
-            assert!(!results.is_empty(), "{name} is empty");
+            if results.is_empty() {
+                bad.push(format!("{name} is empty"));
+            }
             for r in results {
                 seen += 1;
                 let contract = |r: &Json| r["id"].as_str().unwrap().rsplit_once('/').unwrap().0.to_owned();
@@ -91,7 +102,7 @@ fn suites() {
 #[cfg_attr(not(windows), ignore = "only for Windows")]
 fn rust_without_kani() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/rust");
-    let verdicts = |suite: &str| -> Vec<String> { check(&dir.join(suite))["results"].as_array().unwrap().iter().map(|r| r["verdict"].as_str().unwrap().to_owned()).collect() };
+    let verdicts = |suite: &str| -> Vec<String> { check(&dir.join(suite)).unwrap()["results"].as_array().unwrap().iter().map(|r| r["verdict"].as_str().unwrap().to_owned()).collect() };
     let (good, bad) = (verdicts("must_prove"), verdicts("must_break"));
     assert!(good.iter().any(|v| v == "TESTED") && good.iter().all(|v| v == "TESTED" || v == "UNKNOWN"), "{good:?}");
     assert!(bad.iter().any(|v| v == "BROKEN") && bad.iter().all(|v| v != "PROVEN"), "{bad:?}");

@@ -248,6 +248,12 @@ export class Modules {
     return this.uses("handed", file);
   }
 
+  /** The built-ins that get everything that a file exports, and are known not to change it. */
+  relied(file) {
+    this.found.uses ??= this.findUses();
+    return this.found.uses.relied.get(file) ?? [];
+  }
+
   uses(kind, file) {
     this.found.uses ??= this.findUses();
     return this.found.uses[kind].get(file) ?? this.found.uses[kind].get(undefined);
@@ -255,7 +261,7 @@ export class Modules {
 
   /** Follows all the exports of a file, under every name that they get. The key `undefined` stands for a file that can't be told. */
   findUses() {
-    const out = { written: new Map(), handed: new Map() };
+    const out = { written: new Map(), handed: new Map(), relied: new Map() };
     const mentions = new Map();
     const starts = [];
     const visit = (n) => {
@@ -270,6 +276,7 @@ export class Modules {
       if (ts.isIdentifier(n) && (this.isLoader(n) || this.isRegistry(n)) && !out.written.has(undefined)) out.written.set(undefined, n);
       const of = (loads || ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && !this.isName(n) && this.module(n);
       if (of && this.project(of) && !(of === n.getSourceFile() && this.defines(n))) starts.push([n, of]);
+      else if (of && ts.isCallExpression(n.parent)) out.relied.set(of, (out.relied.get(of) ?? new Set()).add("Object.defineProperty"));
       ts.forEachChild(n, visit);
     };
     // Packages from outside know nothing about the files of this project.
@@ -370,7 +377,10 @@ export class Modules {
     } else if (ts.isCallExpression(p) && p.expression !== e) {
       const f = p.expression.getText();
       if (p.arguments[0] !== e ? f !== "Object.assign" : !READS.test(f)) p.arguments[0] === e && WRITES.test(f) ? write() : hand();
-      else if (GIVES.test(f) || f === "Object.assign") parts();
+      else {
+        if (/^Object\./.test(f)) out.relied.set(of, (out.relied.get(of) ?? new Set()).add(f));
+        if (GIVES.test(f) || f === "Object.assign") parts();
+      }
     } else if (ts.isBinaryExpression(p) && [K.BarBarToken, K.AmpersandAmpersandToken, K.QuestionQuestionToken, K.CommaToken].includes(p.operatorToken.kind)) {
       if (p.right === e || ![K.AmpersandAmpersandToken, K.CommaToken].includes(p.operatorToken.kind)) on(p);
     } else if (ts.isConditionalExpression(p)) {

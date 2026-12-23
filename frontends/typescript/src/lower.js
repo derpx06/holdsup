@@ -230,6 +230,8 @@ export class Lowerer {
   checkUnchanged(node, file) {
     const by = this.modules.changed(file);
     if (by) throw new Refuse(node, `${this.relative(file.fileName)} can export something else here, because ${this.at(by)} can change what it exports`);
+    // These are known to only read what they get, or to only say that this is a module.
+    for (const f of this.modules.isEs(file) ? [] : this.modules.relied(file)) this.note(f, "builtins");
     const on = this.modules.handed(file);
     if (on) this.note(`nothing replaces what ${this.relative(file.fileName)} exports, although ${this.at(on)} hands all of it on`);
   }
@@ -560,6 +562,8 @@ export class Lowerer {
         if (!flat || !types.every((t) => t.k === "array") || !ts.isCallExpression(call) || call.expression !== p) return false;
         // With that many parameters, a callback gets the array itself.
         const f = least && ts.skipParentheses(call.arguments[0] ?? p);
+        // Another method by this name could change the array.
+        this.note(`Array.prototype.${name}`, "builtins");
         return least ? ts.isArrowFunction(f) && f.parameters.length < least && !f.parameters.some((x) => x.dotDotDotToken) : ["at", "includes", "indexOf", "slice", "concat"].includes(name);
       }
       if (ts.isElementAccessExpression(p) && p.expression === e) return reads(p, inner(types));
@@ -567,23 +571,57 @@ export class Lowerer {
       if (ts.isVariableDeclaration(p) && p.initializer === e && ts.isObjectBindingPattern(p.name)) {
         return p.name.elements.every((x) => !x.dotDotDotToken && !x.initializer && ts.isIdentifier(x.name) && named(types, (x.propertyName ?? x.name).text).every(plain));
       }
+      if (ts.isForOfStatement(p) || ts.isSpreadElement(p)) this.note("Array.prototype[Symbol.iterator]", "builtins");
       if (ts.isForOfStatement(p) || ts.isSpreadElement(p) || ts.isSpreadAssignment(p)) return flat && p.expression === e;
+      if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && this.isGlobal(p.expression.expression, "Object")) this.note(p.expression.getText(), "builtins");
       if (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && this.isGlobal(p.expression.expression, "Object")) return p.arguments[0] === e && (p.expression.name.text === "keys" || (flat && ["values", "entries"].includes(p.expression.name.text)));
       return ts.isBinaryExpression(p) && p.operatorToken.kind === K.InKeyword && p.right === e;
     };
     const other = this.modules.names(decl).find((n) => !reads(n.parent.name === n && ts.isPropertyAccessExpression(n.parent) ? n.parent : n, open(t)));
     if (other) throw refuse(`${this.at(other)} does more than read a plain value from it`);
-    const { exported, written: by, handed } = this.modules.around(decl);
     // `config.rate = 2` in a file that the proof doesn't load is ordinary code, unless TypeScript or `Object.freeze` stops it.
     const fixed = frozen && inner(open(t)).every(plain);
-    if (exported && !fixed) {
+    if (this.modules.around(decl).exported && !fixed) {
       let e = decl.initializer;
       while (ts.isParenthesizedExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
       if (decl.type || !ts.isAsExpression(e) || !ts.isConstTypeReference(e.type)) throw refuse("it is exported, so files that this proof does not load could write to it. Add `as const`, or don't export it");
     }
     if (!fixed) this.keep(decl);
-    if (by) throw refuse(`${this.at(by)} may take it from its file without an import`);
+    this.checkHeld(use, decl);
+  }
+
+  /** A table or an `enum` that other code can get at without its name. */
+  checkHeld(use, decl) {
+    const { written: by, handed } = this.modules.around(decl);
+    if (by) throw new Refuse(use, `\`${use.text}\` is a shared object, which could change between calls: ${this.at(by)} may take it from its file without an import`);
     if (handed) this.note(`nothing changes what is in \`${decl.name.text}\`, although ${this.at(handed)} hands on all that ${this.relative(decl.getSourceFile().fileName)} exports`);
+  }
+
+  /** What a member of an `enum` is: a number or a text that TypeScript knows. */
+  member(node, decl) {
+    const of = decl.parent;
+    const use = node.expression;
+    const value = this.checker.getConstantValue(decl);
+    if (value === undefined) throw new Refuse(node, `\`${node.getText()}\` is only worked out when the program runs, which is not supported`);
+    // `tsc` writes 0 for -0, and other tools don't. They also have their own `**`, and their own way to write a number into a text.
+    const sure = (n) =>
+      ts.isNumericLiteral(n) || ts.isStringLiteralLike(n) || (ts.isIdentifier(n) && this.checker.getSymbolAtLocation(n)?.valueDeclaration?.parent === of) || (ts.isParenthesizedExpression(n) && sure(n.expression)) || (ts.isPrefixUnaryExpression(n) && sure(n.operand)) ||
+      (ts.isBinaryExpression(n) && n.operatorToken.kind !== ts.SyntaxKind.AsteriskAsteriskToken && sure(n.left) && sure(n.right));
+    if (Object.is(value, -0) || !of.members.every((m) => !m.initializer || (sure(m.initializer) && !(ts.isBinaryExpression(m.initializer) && typeof this.checker.getConstantValue(m) === "string")))) {
+      throw new Refuse(node, `the tools that compile TypeScript may not agree on what \`${node.getText()}\` is. Write its value down as a plain number or text`);
+    }
+    if (ambient(of)) throw new Refuse(use, `\`${use.text}\` is only declared here, so its real value is unknown`);
+    if (this.checker.getSymbolAtLocation(of.name).declarations.length > 1) throw new Refuse(use, `\`${use.text}\` is declared in more than one place, which is not supported`);
+    this.checkExported(use, of);
+    this.checkUnchanged(use, of.getSourceFile());
+    this.follow(use);
+    this.checkEarly(use, of);
+    this.reads(of.getSourceFile());
+    const other = this.modules.names(of).find((n) => !ts.isPartOfTypeNode(n) && (!(ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n) || this.modules.isWritten(n.parent)));
+    if (other) throw new Refuse(use, `\`${use.text}\` is a shared object, which could change between calls: ${this.at(other)} does more than read a plain value from it`);
+    this.keep(of);
+    this.checkHeld(use, of);
+    return value;
   }
 
   /** The value of a `const` that holds something plain, or a table that never changes. */
@@ -605,6 +643,7 @@ export class Lowerer {
     try {
       const body = new Body(this, UNDEFINED);
       const frozen = ts.isCallExpression(made) && made.arguments.length === 1 && ts.isPropertyAccessExpression(made.expression) && made.expression.name.text === "freeze" && this.isGlobal(made.expression.expression, "Object");
+      if (frozen) this.note("Object.freeze", "builtins");
       const text = frozen ? made.arguments[0] : made;
       const v = body.expr(text);
       body.checkRead(text);
@@ -1016,6 +1055,7 @@ class Body {
         ];
       }
       case K.ForStatement: {
+        if (s.initializer) this.checkRounds(s.initializer);
         const init = !s.initializer ? [] : ts.isVariableDeclarationList(s.initializer) ? this.declarations(s.initializer) : this.effect(s.initializer);
         return [...init, this.loop(s.condition, () => this.loopBody(s.statement), () => (s.incrementor ? this.apart(() => this.effect(s.incrementor)).flat() : []))];
       }
@@ -1036,6 +1076,20 @@ class Body {
     }
   }
 
+  /** Every round of `for (let i = ...)` gets an `i` of its own, but a function that is made up there keeps the first one. Its type can't show that, as in `f: any = () => i`. */
+  checkRounds(list) {
+    if (!ts.isVariableDeclarationList(list) || list.flags & ts.NodeFlags.Const) return;
+    const ofLoop = (id) => {
+      const symbol = ts.isShorthandPropertyAssignment(id.parent) ? this.checker.getShorthandAssignmentValueSymbol(id.parent) : this.checker.getSymbolAtLocation(id);
+      return symbol?.declarations?.some((d) => ts.findAncestor(d, (n) => ts.isVariableDeclarationList(n) || ts.isFunctionLike(n) || ts.isClassLike(n)) === list);
+    };
+    const visit = (n, inside) => {
+      if (inside && ts.isIdentifier(n) && ofLoop(n)) throw new Refuse(n, `every round of this loop has a new \`${n.text}\`, but a function that is made here keeps the first one, which is not supported. Make the function in the loop`);
+      ts.forEachChild(n, (c) => visit(c, inside || ts.isFunctionLike(n) || ts.isClassLike(n)));
+    };
+    visit(list, false);
+  }
+
   /** What is thrown isn't followed, so nothing in it may run forever. */
   checkThrown(e, seen = new Set()) {
     const complex = (n) => new Refuse(n, "working out what to throw is too complex to follow");
@@ -1049,6 +1103,7 @@ class Body {
         const { decls } = id.kind === K.SuperKeyword ? { decls: [] } : this.lw.declaration(id);
         const known = library(decls) && (ts.isNewExpression(n) ? /Error$/ : HARMLESS).test(id.text);
         const own = ts.isNewExpression(n) && decls.length === 1 && ts.isClassDeclaration(decls[0]) && !seen.has(decls[0]) ? decls[0] : undefined;
+        if (own) this.lw.assume(own);
         if (own) this.checkThrown(own, seen.add(own));
         else if (!known && id.kind !== K.SuperKeyword) throw new Refuse(n, "calling a function to work out what to throw is not supported yet");
       }
@@ -1064,6 +1119,7 @@ class Body {
       if (ts.isHeritageClause(n) && ts.isClassDeclaration(n.parent)) {
         for (const { expression } of n.types) {
           const { decl, decls } = this.lw.declaration(expression);
+          if (decl && ts.isClassDeclaration(decl)) this.lw.assume(decl);
           if (decl && ts.isClassDeclaration(decl) && !seen.has(decl)) this.checkThrown(decl, seen.add(decl));
           else if (!library(decls)) throw complex(e);
         }
@@ -1255,13 +1311,14 @@ class Body {
         throw new Refuse(c, "a `case` that runs on into the next one is not supported yet");
       }
       const isDefault = labels.some(ts.isDefaultClause);
-      if (isDefault && !last) throw new Refuse(c, "`default` is only supported as the last case");
+      // It only counts if nothing else fits, wherever it is. But a value next to it comes before the ones below.
+      if (isDefault && !last && labels.length > 1) throw new Refuse(c, "`default` together with a `case` is only supported at the end");
       groups.push({ labels, body, isDefault });
       labels = [];
     });
     this.breakable.push("switch");
     let out = [];
-    for (const g of groups.reverse()) {
+    for (const g of groups.sort((a, b) => a.isDefault - b.isDefault).reverse()) {
       const body = this.block(g.body);
       if (g.isDefault) {
         // The other labels here change nothing, but they are still worked out.
@@ -1319,10 +1376,11 @@ class Body {
       const names = items.map(() => this.fresh("item"));
       return [...items.map((value, i) => ({ let: names[i], type: toVir(of.t.of), value })), ...names.map((n) => ({ push: of.e.var, value: { var: n } }))];
     }
-    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "sort" && ts.isIdentifier(e.expression.expression) && this.find(this.checker.getSymbolAtLocation(e.expression.expression))?.owned) {
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ["sort", "reverse"].includes(e.expression.name.text) && ts.isIdentifier(e.expression.expression) && this.find(this.checker.getSymbolAtLocation(e.expression.expression))?.owned) {
       const of = this.owned(this.look(e.expression).expression);
-      if (of.t.k !== "array") throw new Refuse(e, "`sort` is only supported on arrays");
-      return [{ set: of.e.var, value: this.arrayMethod("sort", { ...val(of.e, of.t), kept: true }, e).e }];
+      const name = e.expression.name.text;
+      if (of.t.k !== "array") throw new Refuse(e, `\`${name}\` is only supported on arrays`);
+      return [{ set: of.e.var, value: this.arrayMethod(name, { ...val(of.e, of.t), kept: true }, e).e }];
     }
     return this.forEach(e) ?? [{ eval: this.expr(e).e }];
   }
@@ -1461,13 +1519,14 @@ class Body {
     }
   }
 
-  /** JavaScript's number for a value that TypeScript believes to be one. */
-  number(value, node) {
+  /** JavaScript's number for a value that TypeScript believes to be one. With `any`, also for what is only turned into one on purpose. */
+  number(value, node, any = false) {
     const v = this.plainly(value);
     if (v.t.k === "f64") return v.e;
+    if (any && v.t.k === "bool") return cond(v.e, num(1), num(0));
     if (v.t.k === "undefined") return this.after(v.e, NAN);
     if (v.t.k === "null") return this.after(v.e, num(0));
-    if (v.t.k === "option") return this.cases(v, (e) => this.number(val(e, v.t.of), node), v.t.absent === "null" ? num(0) : NAN);
+    if (v.t.k === "option") return this.cases(v, (e) => this.number(val(e, v.t.of), node, any), v.t.absent === "null" ? num(0) : NAN);
     throw new Refuse(node, `using \`${show(v.t)}\` as a number is not supported`);
   }
 
@@ -1687,8 +1746,7 @@ class Body {
         return val({ unit: true }, NULL);
       case K.StringLiteral:
       case K.NoSubstitutionTemplateLiteral: {
-        const t = { k: "enum", values: [wellFormed(node.text, node)] };
-        return val({ variant: nameOf(node.text), value: { unit: true }, type: toVir(t) }, t);
+        return this.constant(node.text, node);
       }
       case K.Identifier:
         return this.identifier(node);
@@ -1824,7 +1882,7 @@ class Body {
         return x.t.k === "int" ? val(op("int.neg", x.e), INT) : val(op("f64.neg", this.number(x, node)), F64);
       }
       case K.PlusToken:
-        return val(this.number(v(), node), F64);
+        return val(this.number(v(), node, true), F64);
       case K.TildeToken: {
         const x = v();
         if (x.t.k === "int") throw new Refuse(node, "bitwise operators on bigints are not supported yet");
@@ -1995,6 +2053,13 @@ class Body {
     }
   }
 
+  /** A number or a text that is written down. */
+  constant(value, node) {
+    if (typeof value === "number") return val(num(value), F64);
+    const t = { k: "enum", values: [wellFormed(value, node)] };
+    return val({ variant: nameOf(value), value: { unit: true }, type: toVir(t) }, t);
+  }
+
   /** A built-in constant, or function as a value. */
   builtin({ of, name }, node) {
     if (of === "Number" && name in NUMBER_CONSTANTS) return val(num(Number[name]), F64);
@@ -2017,6 +2082,8 @@ class Body {
         return this.builtin(known, node);
       }
     }
+    const member = this.checker.getSymbolAtLocation(node)?.valueDeclaration;
+    if (member && ts.isEnumMember(member) && ts.isIdentifier(this.look(node.expression))) return this.constant(this.lw.member(node, member), node);
     const of = this.expr(node.expression);
     return this.field(this.present(of, node.expression), name, node);
   }
@@ -2101,6 +2168,10 @@ class Body {
     }
     const args = () => node.arguments.map((a) => this.expr(a));
     if (known?.of === "Math") return this.math(known.name, args(), node);
+    if (this.lw.isGlobal(f, "Number") && node.arguments.length === 1) {
+      this.look(f);
+      return val(this.number(this.expr(node.arguments[0]), node, true), F64);
+    }
     if (known && known.name in NUMBER_TESTS && node.arguments.length === 1) return this.known(`Number.${known.name}`, args(), node);
     if (ts.isPropertyAccessExpression(f)) {
       const name = f.name.text;
@@ -2256,8 +2327,8 @@ class Body {
 
   /** `xs.every(f)` and its relatives: a VIR function with a loop. `xs` can't change on the way, because no callback can change it. `kept` says that the caller puts the sorted array in its place. */
   arrayMethod(name, xs, node, args = node.arguments, want) {
-    const most = name === "reduce" || name === "slice" ? 2 : 1;
-    if (args.length > most || (args.length === 0 && name !== "slice")) throw new Refuse(node, `\`.${name}()\` with ${args.length} arguments is not supported yet`);
+    const most = { reduce: 2, slice: 2, reverse: 0, toReversed: 0 }[name] ?? 1;
+    if (args.length > most || (args.length === 0 && most && name !== "slice")) throw new Refuse(node, `\`.${name}()\` with ${args.length} arguments is not supported yet`);
     const [all, i, item] = [{ var: "xs" }, { var: "i" }, val({ var: "item" }, xs.t.of)];
     const params = [["xs", xs]];
     const position = op("int.to_f64", i);
@@ -2280,14 +2351,19 @@ class Body {
     };
     let result, body;
     if (["every", "some", "find", "findIndex", "filter", "map", "reduce", "sort", "toSorted"].includes(name)) f = this.callback(args[0]);
+    if (["sort", "reverse"].includes(name) && !xs.kept && !isFresh(node.expression.expression)) {
+      // What is returned can't be seen under its other name any more.
+      if (this.inline || !ts.isReturnStatement(outer(node).parent)) throw new Refuse(node, `\`.${name}()\` changes the array itself, so it is only supported on a copy, as in \`[...xs].${name}(${name === "sort" ? "..." : ""})\`, or as a statement of its own for an array that this function made`);
+      this.owned(node.expression.expression);
+    }
     switch (name) {
+      case "reverse":
+      case "toReversed":
+        result = xs.t;
+        body = [list(result), ...each(int(0), { push: "out", value: { index: op("int.sub", op("int.sub", { len: all }, i), int(1)), of: all } }), { return: { var: "out" } }];
+        break;
       case "sort":
       case "toSorted": {
-        if (name === "sort" && !xs.kept && !isFresh(node.expression.expression)) {
-          // What is returned can't be seen under its other name any more.
-          if (this.inline || !ts.isReturnStatement(outer(node).parent)) throw new Refuse(node, "`.sort()` changes the array itself, so it is only supported on a copy, as in `[...xs].sort(...)`, or as a statement of its own for an array that this function made");
-          this.owned(node.expression.expression);
-        }
         if (parts(xs.t.of).undefined) throw new Refuse(node, "sorting an array that can have `undefined` in it is not supported yet");
         result = xs.t;
         body = this.sorted(xs.t, node, (a, b) => {
@@ -2613,7 +2689,7 @@ const ORDER = "going through the fields of an object is not supported, because t
 /** An implicit `any`, on a parameter or in a pattern. It gets the type of what it is given. */
 const UNTYPED = new Set([7006, 7031]);
 const ROUND = { floor: "f64.floor", ceil: "f64.ceil", trunc: "f64.trunc", round: "f64.js_round", abs: "f64.abs", sqrt: "f64.sqrt" };
-const ARRAY_METHODS = new Set(["every", "some", "filter", "map", "reduce", "find", "findIndex", "at", "includes", "indexOf", "slice", "concat", "sort", "toSorted"]);
+const ARRAY_METHODS = new Set(["every", "some", "filter", "map", "reduce", "find", "findIndex", "at", "includes", "indexOf", "slice", "concat", "sort", "toSorted", "reverse", "toReversed"]);
 const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"]);
 
 const NUMBER = {
@@ -2723,8 +2799,8 @@ const HOLDS = new Set([K.ParenthesizedExpression, K.AsExpression, K.SatisfiesExp
 /** The expression makes a new array or object that nothing else refers to, all the way down. */
 function isFresh(e) {
   if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) return isFresh(e.expression);
-  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "sort") return isFresh(e.expression.expression);
-  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) return ["toSorted", "map", "filter", "slice", "concat", "fill", "from"].includes(e.expression.name.text);
+  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ["sort", "reverse"].includes(e.expression.name.text)) return isFresh(e.expression.expression);
+  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) return ["toSorted", "toReversed", "map", "filter", "slice", "concat", "fill", "from"].includes(e.expression.name.text);
   return ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e);
 }
 

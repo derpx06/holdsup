@@ -8,19 +8,18 @@ need ruby gem rake rspec
 
 (cd "$root/frontends/ruby" && gem build --quiet holdsup.gemspec -o "$dir/holdsup.gem")
 gem install --local --no-document --quiet --install-dir "$dir/gems" "$dir/holdsup.gem"
-GEM_PATH=$dir/gems:$(ruby -e 'puts Gem.path.join(":")')
+GEM_PATH=$dir/gems$sep$(ruby -e 'print Gem.path.join(File::PATH_SEPARATOR)')
 export GEM_PATH
 cp -r "$here/project/." "$dir/project"
 
 all() {
   cases "$1" "BROKEN: discounted(price: 0, off: 1) returned -1" "bad/shop_proof.rb"
   expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
-  expect "the engine uses the same Ruby" fail "HOLDSUP_RUBY=$(ruby -e 'puts RbConfig.ruby')" PROOFS=good HOLDSUP_BIN="$dir/env"
+  expect "the engine uses the same Ruby" fail "HOLDSUP_RUBY=$(ruby -e 'print RbConfig.ruby')" PROOFS=good HOLDSUP_BIN="$dir/env$exe"
   cp "$dir/project/broken/shop.rb" "$dir/project/good/shop.rb"
   expect "changed code is checked again" fail "BROKEN: " PROOFS=good
 }
-printf '#!/bin/sh\nenv | grep ^HOLDSUP_RUBY= >&2\n' > "$dir/env"
-chmod +x "$dir/env"
+fake env ""
 
 tests() { rake test; }
 all "3 runs, 3 assertions, 0 failures, 0 errors, 0 skips"

@@ -1,4 +1,5 @@
-//! What a proof about C or C++ says it rests on.
+//! What a proof about C or C++ says it rests on. Where holdsup can't check them, `verdicts.rs` has the test.
+#![cfg(target_os = "linux")]
 
 use backends::{Settings, check};
 use engine::Verdict::Proven;

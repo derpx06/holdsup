@@ -4,17 +4,18 @@ set -eu
 lang=perl
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/../../library.sh"
-need perl make prove
+make=$(perl -MConfig -e 'print $Config{make}')
+need perl "$make" prove
 
 (
   cp -r "$root/frontends/perl" "$dir/source"
   cd "$dir/source"
   perl Makefile.PL
-  make dist
+  "$make" dist
   tar -xzf Holdsup-0.1.0.tar.gz -C "$dir"
   cd "$dir/Holdsup-0.1.0"
   perl Makefile.PL INSTALL_BASE="$dir/installed"
-  make install
+  "$make" install
 ) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
 PERL5LIB=$dir/installed/lib/perl5
 export PERL5LIB
@@ -28,9 +29,8 @@ cp -r "$dir/project/good" "$dir/project/both/a"
 cp -r "$dir/project/broken" "$dir/project/both/b"
 expect "two folders have a module with the same name" fail "is already loaded from" PROOFS=both
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
-printf '#!/bin/sh\nenv | grep ^HOLDSUP_PERL= >&2\n' > "$dir/env"
-chmod +x "$dir/env"
-expect "the engine uses the same Perl" fail "HOLDSUP_PERL=/" PROOFS=good HOLDSUP_BIN="$dir/env"
+fake env ""
+expect "the engine uses the same Perl" fail "HOLDSUP_PERL=$(perl -e 'print $^X')" PROOFS=good HOLDSUP_BIN="$dir/env$exe"
 
 tests() { prove --state=save; }
 expect "prove keeps its state" pass "All tests successful" PROOFS=good

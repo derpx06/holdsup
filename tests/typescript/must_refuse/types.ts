@@ -41,12 +41,34 @@ export function buildsText(x: number): string {
 export function regexp(x: number): boolean {
   return /1/.test(String(x));
 }
-enum Color {
-  Red,
-  Green,
+enum Measured {
+  Name = "abc".length,
 }
-export function usesEnum(x: number): number {
-  return x === 0 ? Color.Red : Color.Green;
+export function usesMeasuredEnum(x: number): number {
+  return x + Measured.Name;
+}
+enum Zero {
+  // `tsc` makes this 0, and esbuild -0.
+  Below = -0,
+}
+export function usesZeroEnum(x: number): number {
+  return x < 0 ? x : 1 / Zero.Below;
+}
+enum Root {
+  Two = 2 ** 0.5,
+}
+export function usesPowerEnum(x: number): number {
+  return x + Root.Two;
+}
+enum Changed {
+  One = 1,
+}
+(Changed as any).One = 2;
+export function usesChangedEnum(x: number): number {
+  return x + Changed.One;
+}
+export function numberOfList(x: number): number {
+  return Number([x]);
 }
 export function accessor(x: number): number {
   const o = {

@@ -22,8 +22,11 @@ const HINT = new RegExp(`(?<!\\.\\w+\\((?=\\w+\\)))\\b(${ANY})\\b(?!\\s*(\\(|<|\
 const LOOKS = /^(Object|Reflect)\.(create|getPrototypeOf|getOwnPropertyNames|getOwnPropertyDescriptors?|getOwnPropertySymbols|ownKeys|keys|values|entries|hasOwn|has|get|is|isFrozen|freeze|seal|preventExtensions)$/;
 // ponytail: a project that takes longer to search than this is only searched in part, and the results say so. An index of names would do.
 const TIME = 1500;
-/** What only tests load, going by its name. */
-const TESTS = /(^|[\\/])(tests?|specs?|__tests__|__mocks__|e2e|cypress|playwright)[\\/]|[.-](test|spec|e2e)\.\w+$|(^|[\\/])((jest|vitest|tests?)[.-]?setup|setup[.-]?(jest|vitest|tests?))\.\w+$/i;
+/** What only tests load, going by the names that test runners look for. A folder called `test` or `spec` says nothing, because it can be a part of the product. */
+const TESTS = /(^|[\\/])(__tests__|__mocks__|cypress)[\\/]|(\.(test|spec|e2e|e2e-spec|cy)|[-_]test)\.\w+$|(^|[\\/])((jest|vitest|tests?)[.-]?setup|setup[.-]?(jest|vitest|tests?))\.\w+$/i;
+
+/** And going by what it imports. */
+const RUNNERS = /\b(from|import|require)\s*\(?\s*["'](node:test|bun:test|vitest|jest|mocha|chai|cypress|ava|tap|sinon|@jest\/|@playwright\/test|@testing-library\/)/;
 
 const bare = (n) => {
   while (ts.isParenthesizedExpression(n.parent) || ts.isAsExpression(n.parent) || ts.isNonNullExpression(n.parent) || ts.isSatisfiesExpression(n.parent) || ts.isTypeAssertionExpression(n.parent)) n = n.parent;
@@ -196,7 +199,7 @@ function replacements(top, end) {
       } catch {}
       if (!HINT.test(text)) continue;
       const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-      const tests = TESTS.test(relative(top, path));
+      const tests = TESTS.test(relative(top, path)) || RUNNERS.test(text);
       for (const { name, full, node, sure } of places(file)) {
         // `constructor` and an index are asked for by the others, whatever the code itself mentions.
         const what = name === undefined || /^(\d+|constructor)$/.test(name) ? undefined : name;

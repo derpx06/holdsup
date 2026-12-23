@@ -15,6 +15,8 @@ fn no_kani() -> bool {
     let own = Path::new(HOME).join(".tools/kani/root/bin");
     let missing = !std::env::split_paths(&path).chain([own]).any(|d| d.join("cargo-kani").is_file());
     if missing {
+        let expected = std::env::var("HOLDSUP_EXPECT").unwrap_or_default();
+        assert!(!expected.split_whitespace().any(|l| l == "rust"), "Rust has to be proven here, but Kani is not installed");
         println!("skipped: Kani is not installed");
     }
     missing
@@ -24,7 +26,7 @@ fn no_kani() -> bool {
 fn package(name: &str, manifest: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("with a space").join(name);
     let features = if manifest.contains("[dependencies]") { "" } else { "[dependencies]\nholdsup = { path = \"HOME/frontends/rust\", optional = true }\n" };
-    let toml = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n{features}{manifest}\n").replace("HOME", HOME);
+    let toml = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n{features}{manifest}\n").replace("HOME", &HOME.replace('\\', "/"));
     for (file, text) in files.iter().copied().chain([("Cargo.toml", toml.as_str())]) {
         let f = dir.join(file);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -37,7 +39,7 @@ struct Got(Vec<engine::Report>, Vec<String>);
 
 fn check(dir: &Path, proof: &str) -> Got {
     let _wait = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = dir.canonicalize().unwrap();
+    let dir = sys::real(dir).unwrap();
     let s = backends::Settings { root: &dir, home: Path::new(HOME), inputs: 60, timeout: None, visit: None };
     let (reports, problems) = backend_kani::check(&[dir.join(proof)], &s);
     Got(reports, problems.into_iter().map(|p| p.message).collect())
@@ -907,7 +909,8 @@ fn problems() {
     ] {
         let got = once(&package(name, "", &[("src/lib.rs", &with), ("src/it_proof.rs", proof)]), "src/it_proof.rs");
         assert!(got.1.iter().any(|m| m.contains(expected)), "{name}: {:?}", got.1);
-        got.is("f", "same", Proven, "");
+        // Without Kani, the real code still runs.
+        got.is("f", "same", if cfg!(windows) { Tested } else { Proven }, "");
     }
     // Contracts in files that nobody reads as a proof file.
     for (name, file) in [("p_name", "src/tax_proofs.rs"), ("p_lib", "src/other.rs"), ("p_outside", "proofs/tax.rs")] {

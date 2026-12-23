@@ -1,11 +1,14 @@
 import { createRequire } from "node:module";
-import { afterAll, describe, test } from "vitest";
+import { afterAll, describe, expect, test as declared } from "vitest";
+import { scripts } from "./scripts.js";
 import { DONE, LATE, SAME, declare } from "./testing.cjs";
 
 // Vitest chooses the tests for `--watch`, `--changed` and `related` by the imports in the test file, before anything here runs. It can't
 // see which files the engine reads, so `vitest.config` has to say that a change in them concerns every test:
 //   forceRerunTriggers: [...configDefaults.forceRerunTriggers, `${import.meta.dirname}/src/**`]
 // `**/src/**` would miss projects inside a folder that starts with a dot. In watch mode, a new proof file is only noticed with the next change.
+// With `requireAssertions`, a test needs an `expect`.
+const test = (name, run) => declared(name, async () => (await run(), expect(true).toBe(true)));
 export const checkContracts = (paths, settings) => {
   const file = watch();
   file.calls++;
@@ -43,6 +46,8 @@ function session() {
   return {
     file: filepath,
     resolve: async (from, name) => [(await ask.call(rpc, name, from, kind).catch(() => undefined))?.id?.replace(/[?#].*$/, "")],
+    loaded: scripts,
+    complete: true,
     mocked: (file) => !!globalThis.__vitest_mocker__?.getDependencyMock(file.replaceAll("\\", "/")),
   };
 }

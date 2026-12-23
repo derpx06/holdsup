@@ -53,8 +53,9 @@ export function fallsThrough(x: number): number {
   }
   return y;
 }
-export function defaultFirst(x: number): number {
+export function defaultWithCase(x: number): number {
   switch (x) {
+    case 1:
     default:
       return 0;
     case 1:

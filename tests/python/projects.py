@@ -1138,8 +1138,8 @@ def project_root(root):
         ("no root", None, {}, "PROVEN"),
         ("a hidden folder on the way", ".git/HEAD", {}, "PROVEN"),
     ):
-        # Whatever is above this folder has no part in it.
-        with tempfile.TemporaryDirectory(prefix="holdsup-project-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None) as d:
+        # Whatever is above this folder has no part in it, but the usual one for such files can have a project file on Windows.
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-", dir="/dev/shm" if os.path.isdir("/dev/shm") else "/" if os.name == "nt" else None) as d:
             at = os.path.join(d, ".work/deep") if "hidden" in name else d
             write(at, {**files, **more, **({mark: ""} if mark else {})})
             if "hidden" in name:
@@ -1357,7 +1357,7 @@ def sources(root):
         "unused.py": "",
     }
     files["pkg/sub/limits.py"] += "import space.inner\n"
-    said = {os.path.relpath(s, root) for s in read(root, files)["sources"]}
+    said = {os.path.relpath(s, root).replace(os.sep, "/") for s in read(root, files)["sources"]}
     return said == set(files) - {"unused.py"}, said ^ (set(files) - {"unused.py"})
 
 
@@ -1379,7 +1379,10 @@ def pytest(root, files, more="", test="test_a.py", options=()):
     write(root, files)
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(HOME / "frontends/python"), *(os.path.join(root, d) for d in more.split(":") if d)]), "HOLDSUP_BIN": HOLDSUP, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     p = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", *([] if any("::" in o for o in options) else [test]), *options], cwd=root, capture_output=True, text=True, env=env)
-    return None if "No module named pytest" in p.stderr else (p.returncode, p.stdout + p.stderr)
+    if "No module named pytest" in p.stderr:
+        assert "python" not in os.environ.get("HOLDSUP_EXPECT", ""), "pytest has to be here"
+        return None
+    return p.returncode, p.stdout + p.stderr
 
 
 def files_of_the_tests(root):

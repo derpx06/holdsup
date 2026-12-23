@@ -13,7 +13,7 @@ uuid = "7b0f3a52-6c1e-4d5b-9a38-0d4e1f2c6b7a"
 repo = ""
 [packages]
 END
-export JULIA_PKG_OFFLINE=true JULIA_PKG_SERVER= JULIA_DEPOT_PATH="$dir/depot:"
+export JULIA_PKG_OFFLINE=true JULIA_PKG_SERVER= JULIA_DEPOT_PATH="$dir/depot$sep"
 
 cp -r "$here/project/." "$dir/project"
 cp -r "$root/frontends/julia" "$dir/source"

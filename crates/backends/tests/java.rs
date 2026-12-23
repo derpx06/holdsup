@@ -2,12 +2,22 @@
 
 use backends::{Settings, check};
 use engine::{Report, Verdict::*};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-fn reports(name: &str, body: &str) -> Vec<Report> {
-    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+/// Real paths, as holdsup's commands make them. Java can't read the ones that `canonicalize` gives on Windows.
+fn home() -> PathBuf {
+    sys::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
+}
+
+fn folder(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("holdsup-java-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
+    sys::real(&d).unwrap()
+}
+
+fn reports(name: &str, body: &str) -> Vec<Report> {
+    let home = home();
+    let d = folder(name);
     let file = d.join("XProof.java");
     std::fs::write(&file, format!("import static holdsup.Holdsup.*;\nimport holdsup.*;\nclass XProof {{\n{body}\n}}\n")).unwrap();
     let (reports, problems) = check("java", &[file], &Settings { root: &d, home: &home, inputs: 20, timeout: None, visit: None }).unwrap();
@@ -41,8 +51,8 @@ fn a_refusal_names_the_line() {
 /// Two files in a plain folder, checked from the folder above it, as someone does who just tries it.
 #[test]
 fn a_plain_folder_works() {
-    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let d = std::env::temp_dir().join(format!("holdsup-java-plain-{}", std::process::id()));
+    let home = home();
+    let d = folder("plain");
     std::fs::create_dir_all(d.join("good")).unwrap();
     for f in ["Shop.java", "ShopProof.java"] {
         std::fs::copy(home.join("tests/java/library/project/good").join(f), d.join("good").join(f)).unwrap();
@@ -84,9 +94,8 @@ fn run(d: &Path, command: &str) {
 
 /// Makes a folder with other class files, and checks a claim in it that is only false for 7654321, and only if holdsup reads them as Java does.
 fn beside(name: &str, options: &str, make: &dyn Fn(&Path)) -> Result<Report, String> {
-    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let d = std::env::temp_dir().join(format!("holdsup-java-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+    let home = home();
+    let d = folder(name);
     make(&d);
     let claim = "@Contract static void f(@Range(min = 0, max = 100000000) int x) { int r = returned(lib.Lib.f(x)); ensures(\"zero\", r == 0); }";
     write(&d, "XProof.java", &format!("// holdsup: {options}\nimport static holdsup.Holdsup.*;\nimport holdsup.*;\nclass XProof {{\n{claim}\n}}\n"));
@@ -139,7 +148,10 @@ fn old_class_files_do_not_hide_the_source() {
             write(d, "src/lib/Through.java", &GOOD.replace("Lib", "Through"));
             run(d, "javac --release 17 -sourcepath src -d target/classes src/lib/Lib.java src/lib/Through.java");
             write(d, &format!("src/lib/{}.java", if through.is_empty() { "Lib" } else { through }), &BAD.replace("Lib", if through.is_empty() { "Lib" } else { through }));
-            run(d, "touch -d 2001-01-01 src/lib/Lib.java src/lib/Through.java");
+            for f in ["src/lib/Lib.java", "src/lib/Through.java"] {
+                let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+                std::fs::File::options().write(true).open(d.join(f)).and_then(|f| f.set_modified(old)).unwrap();
+            }
         });
         assert_eq!(r.unwrap().verdict, Broken, "{through}");
     }

@@ -177,6 +177,7 @@ fn doctor_notices_a_missing_solver() {
 #[test]
 fn a_solver_is_only_needed_for_proofs() {
     if sys::find("perl").is_none() {
+        assert!(!std::env::var("HOLDSUP_EXPECT").is_ok_and(|e| e.contains("perl")), "Perl has to be here");
         return;
     }
     let d = project("solverless");
@@ -464,7 +465,7 @@ fn a_lock_does_not_depend_on_the_system() {
     let d = project("system");
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/go");
     let write = |f: &str, text: String| std::fs::write(d.join(f), text).unwrap();
-    write("go.mod", format!("module example.com/half\n\ngo 1.22\n\nrequire holdsup v0.0.0\n\nreplace holdsup => {:?}\n", library.canonicalize().unwrap()));
+    write("go.mod", format!("module example.com/half\n\ngo 1.22\n\nrequire holdsup v0.0.0\n\nreplace holdsup => {:?}\n", sys::real(&library).unwrap()));
     write("half.go", "package half\n\nfunc Half(n int) int { return n / 2 }\n".into());
     write("half_holdsup_test.go", "package half\n\nimport \"holdsup\"\n\nvar _ = holdsup.Contract(Half, holdsup.Spec{Inputs: holdsup.Inputs{\"n\": holdsup.Int(0, 9)}, Ensures: holdsup.Rules{\"smaller\": func(result, n int) bool { return result <= n }}})\n".into());
     for f in ["price.proof.ts", "price_proof.py"] {

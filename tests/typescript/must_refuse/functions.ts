@@ -76,3 +76,14 @@ export function callsStatic(x: number): number {
 export function boundCall(x: number): number {
   return innerFunction.call(undefined, x);
 }
+
+/** 1 for one of ten thousand numbers, so that trying some of them shows nothing. */
+const rarely = (n: number): number => Math.floor(((n * 7919) % 10007) / 10006);
+/** Every round of `for (let ...)` gets a new variable, and a function that is made before the loop keeps the first one. */
+export function roundInFunction(n: number): number { let s = 0; for (let i = 0, f: any = () => i; i < 3; i++) s += f(); return rarely(n) * (3 - s); }
+export function roundInObject(n: number): number { let s = 0; for (let i = 0, o: any = { f: () => i }; i < 3; i++) { const { f } = o; s += f(); } return s + n; }
+export function roundInCast(n: number): number { let s = 0; for (let i = 0, f = (() => i) as any; i < 3; i++) s += f(); return rarely(n) * (3 - s); }
+export function roundTakenApart(n: number): number { let s = 0; for (let i = 0, { f }: any = { f: () => i }; i < 3; i++) s += f(); return rarely(n) * (3 - s); }
+export function roundInShorthand(n: number): number { let s = 0; for (let i = 0, f: any = function () { return { i }.i; }; i < 3; i++) s += f(); return rarely(n) * (3 - s); }
+export function roundInDefault(n: number): number { let s = 0; for (let i = 0, f: any = (k = i) => k; i < 3; i++) s += f(); return rarely(n) * (3 - s); }
+export function roundBehindAnother(n: number): number { let s = 0; for (let i = 0, f: any = () => i, g: any = () => f(); i < 3; i++) s += g(); return rarely(n) * (3 - s); }

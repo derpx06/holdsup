@@ -33,7 +33,7 @@ const TYPES = {
 };
 const NAMES = ["", "a", "b"];
 const LITERALS = ["0", "1", "2", "3", "7", "0.5", "0.1", "1.5", "2.5", "10", "31", "33", "100", "255", "1e3", "0x7fffffff", "2147483648", "4294967295", "9007199254740991", "1e21", "1e308", "5e-324", "1_000"];
-const CONSTANTS = ["NaN", "Infinity", "Number.EPSILON", "Number.MAX_SAFE_INTEGER", "Number.MIN_VALUE", "Number.MAX_VALUE", "Number.NEGATIVE_INFINITY", "Math.PI", "LIMIT", "HALF", "NEG"];
+const CONSTANTS = ["NaN", "Infinity", "Number.EPSILON", "Number.MAX_SAFE_INTEGER", "Number.MIN_VALUE", "Number.MAX_VALUE", "Number.NEGATIVE_INFINITY", "Math.PI", "LIMIT", "HALF", "NEG", "Rank.Low", "Rank.Both"];
 const ARITHMETIC = ["+", "-", "*", "/", "%"];
 const BITS = ["&", "|", "^", "<<", ">>", ">>>"];
 /** TypeScript takes the `<<` in `a << (f<T>())` for the start of a type. */
@@ -63,6 +63,11 @@ const { floor: mathFloor } = Math;
 const LIMIT = 12;
 const HALF = LIMIT / 2;
 const NEG = -0;
+enum Rank {
+  Low = 3,
+  High,
+  Both = Low * -High,
+}
 const FLAG = LIMIT > 5;
 const TABLE: Record<Name, number> = Object.freeze({ "": 3, a: -0, b: 2.5 });
 const RULES = { a: { by: 2, more: [1, 7] }, b: { by: -1, more: [5, 0.5] }, "": { by: 0, more: [2, 2] } } as const;
@@ -285,6 +290,8 @@ class Writer {
       [8, () => binary(n(), this.r.pick(BITS), n())],
       [2, () => `(-${this.r.chance(0.5) ? `(${n()})` : n().replace(/^-/, "")})`],
       [1, () => `(+${n().replace(/^[-+]/, "")})`],
+      [1, () => `(+${this.expr(s, "bool", d - 1)})`],
+      [1, () => `Number(${this.expr(s, this.r.pick(["bool", "num", "opt"]), d - 1)})`],
       [1, () => `(~${n()})`],
       [3, () => this.power(s, d)],
       // Every item and its place count.
@@ -397,7 +404,8 @@ class Writer {
     const n = this.expr(s, "num", d);
     const special = this.r.pick(["0", "-0", "NaN", "Infinity", "-Infinity"]);
     if (this.r.chance(0.3)) return `Math.pow(${this.r.pick(["-0", "-Infinity"])}, ${this.r.pick(["-3", "-2", "-1.5", "1", "2", "2.5", "3"])})`;
-    return this.r.pick([`((${n}) ** ${special})`, `Math.pow(${n}, ${special})`, `((${special}) ** ${n.replace(/^-(.*)/, "(-$1)")})`, `Math.pow(${special}, ${n})`]);
+    // esbuild writes `Rank.Both ** 2` as `-12 ** 2`, which no engine takes.
+    return this.r.pick([`((${n.replace(/^\(*Rank\.Both\)*$/, "$& + 0")}) ** ${special})`, `Math.pow(${n}, ${special})`, `((${special}) ** ${n.replace(/^-(.*)/, "(-$1)")})`, `Math.pow(${special}, ${n})`]);
   }
   /** The operand is never a plain name, because TypeScript would then draw conclusions about it. */
   kind(s, d) {
@@ -574,6 +582,8 @@ class Writer {
       [7, () => `[...${this.many(s, d)}].sort(${this.order(s, d)})`],
       [1, () => `${this.many(s, d)}.${this.r.pick(["slice()", "filter((x) => x > 0)"])}.sort(${this.order(s, d)})`],
       [1, () => `${this.many(s, d)}.toSorted(${this.order(s, d)})`],
+      [1, () => `[...${this.many(s, d)}].reverse()`],
+      [1, () => `${this.many(s, d)}.toReversed()`],
       [1, () => `[...${this.r.pick(["STEPS", "FROZEN"])}, ${this.expr(s, "num", d - 1)}]`],
       [2, () => `mapAll(${this.expr(s, "list", d - 1)}, ${this.callback(s, "num", ["num", "num"], d - 1)})`],
       [1, () => `${this.expr(s, "opts", d - 1)}.map((x) => x ?? ${this.expr(s, "num", d - 1)})`],
@@ -783,6 +793,21 @@ class Writer {
       [`const ${kept} = ${at}.reduce<number[]>((so, a, i, all) => all, []);`, change, `${x} = (${kept}[0] ?? 0) * 2 + (${kept}[1] ?? 0);`],
     ])];
   }
+  /** A function that reads the variable of a loop. Made up in `for (let ...)`, it never sees the variables of the later rounds. */
+  rounds(s) {
+    const [i, f, x] = [this.fresh("i"), this.fresh("w"), this.fresh("p")];
+    const n = () => this.expr(s, "num", 1);
+    const made = `() => ${this.r.pick([i, `${i} * 3 + ${n()}`, `{ return ${i}; }`, `[1].map((k) => k + ${i})[0]!`])}`;
+    const next = (g) => `${x} = ${x} * 2 + ${g}();`;
+    this.add(s, "num", x);
+    return [`let ${x} = 1;`, ...this.r.pick([
+      [`for (let ${i} = 0, ${f}: any = ${made}; ${i} < 3; ${i}++) ${next(f)}`],
+      [`for (let ${i} = 0, ${f}: any = { f: ${made} }; ${i} < 3; ${i}++) { const { f } = ${f}; ${next("f")} }`],
+      [`for (let ${i} = 0, ${f} = (${made}) as any; ${i} < 3; ${i}++) { ${i}++; ${next(f)} }`],
+      [`for (let ${i} = 0; ${i} < 3; ${i}++) { const ${f}: any = ${made}; ${i}++; ${next(f)} }`],
+      [`for (const ${i} of [${n()}, ${n()}]) { const ${f} = ${made}; ${next(f)} }`],
+    ])];
+  }
   /** A chain of `?.` inside of the place that is changed. */
   chainInside(s) {
     const [own, pairs, x] = [this.fresh("w"), this.fresh("w"), this.fresh("p")];
@@ -905,6 +930,7 @@ class Writer {
       [2, () => [`${own}.push(...${this.r.pick([() => own, () => this.expr(s, "list", 1), () => this.expr(s, "pair", 1)])()}, ${n()});`]],
       [2, () => [`${own}.push(${n()}, ${own}.length, ${n()});`]],
       [3, () => [`${own}.sort(${this.order(s, 1)});`]],
+      [1, () => [`${own}.reverse();`]],
       [2, () => { const v = this.fresh("v"); const e = n(); const more = `${own}.push(${n()});`; this.add(s, "num", v); return [`const [${v} = ${e}] = ${own};`, more]; }],
       // A `return` that drops what it gives, and a function of its own, which holdsup refuses.
       [7, () => this.changing(s).map((e) => `;[${this.r.pick(["0", "0, 1"])}].forEach(() => { ${this.r.chance(0.3) ? `if (${this.expr(s, "bool", 1)}) ` : ""}return ${e}; });`).concat(["num", "list"].includes(s.returns) && this.r.chance(0.6) ? `if (${this.expr(s, "bool", 1)}) return ${s.returns === "num" ? `${own}.reduce((a, b) => a * 2 + b, 1)` : `[...${own}]`};` : [])],
@@ -993,18 +1019,22 @@ class Writer {
     const inner = this.inner(s);
     // A `break` in here belongs to the switch.
     inner.loop = false;
-    const labels = names ? [...NAMES] : ["0", "1", "2", "-1", "0.5", "7", "HALF", "picky(3)"];
+    const labels = names ? [...NAMES] : ["0", "1", "2", "-1", "0.5", "7", "HALF", "picky(3)", "Rank.High"];
     const out = [`switch (${on}) {`];
+    // Where each group of cases starts, as a place for `default`.
+    const starts = [];
     for (let i = 0; i < 2 + this.r.below(2); i++) {
       const take = () => labels.splice(this.r.below(labels.length), 1)[0];
       const text = (l) => (names ? JSON.stringify(l) : l);
       if (!labels.length) break;
+      starts.push(out.length);
       out.push(`  case ${text(take())}:`);
       if (labels.length && this.r.chance(0.3)) out.push(`  case ${text(take())}:`);
       const body = [...this.block(inner, d - 1, 1), this.r.chance(0.2) ? `  return ${this.result(s, 1)};` : "  break;"];
       out.push(...(this.r.chance(0.5) ? this.indent(["{", ...body, "}"]) : this.indent(["{", ...body.slice(0, -1), "}"]).concat(this.indent([body.at(-1)]))));
     }
-    if (this.r.chance(0.5)) out.push(...(this.r.chance(0.2) && !names ? [`  case picky(${this.expr(s, "num", 1)}):`] : []), "  default: {", ...this.indent(this.block(inner, d - 1, 1)), "  }");
+    if (this.r.chance(0.2)) out.splice(this.r.pick(starts), 0, "  default: {", ...this.indent(this.block(inner, d - 1, 1)), "    break;", "  }");
+    else if (this.r.chance(0.5)) out.push(...(this.r.chance(0.2) && !names ? [`  case picky(${this.expr(s, "num", 1)}):`] : []), "  default: {", ...this.indent(this.block(inner, d - 1, 1)), "  }");
     out.push("}");
     return out;
   }
@@ -1131,7 +1161,7 @@ function makeTrap(w, name) {
     return { name: p, type: "num", text, make };
   });
   const top = w.inner(s);
-  const body = w.weigh([[6, () => w.secondName(top)], [2, () => w.addedPair(top)], [2, () => w.chainInside(top)], [4, () => w.chosen(top)]]);
+  const body = w.weigh([[6, () => w.secondName(top)], [2, () => w.addedPair(top)], [2, () => w.chainInside(top)], [4, () => w.chosen(top)], [2, () => w.rounds(top)]]);
   const text = [`export function ${name}(x0: number, x1: number): number {`, ...w.indent(body), `  return ${top.num.at(-1)};`, "}"];
   return { name, text: text.join("\n"), inputs, returns: "num" };
 }
@@ -1198,8 +1228,8 @@ export function makeFile(seed, functions, size, small = false, js = false) {
 
 /** The same functions as JavaScript without types, so that the contract has to give them. The helpers stay in a file with types. */
 export function asJavaScript(file, name) {
-  const helpers = HEADER.replace(/^(function|const|class) /gm, "export $1 ");
-  const names = [...HEADER.matchAll(/^(?:function|const|class) (?:\{ \w+: )?(\w+)/gm)].map((m) => m[1]);
+  const helpers = HEADER.replace(/^(function|const|class|enum) /gm, "export $1 ");
+  const names = [...HEADER.matchAll(/^(?:function|const|class|enum) (?:\{ \w+: )?(\w+)/gm)].map((m) => m[1]);
   return { helpers, text: `import { ${[...new Set(names)].join(", ")} } from "./${name}";\n${stripTypeScriptTypes(file.text.slice(HEADER.length))}` };
 }
 

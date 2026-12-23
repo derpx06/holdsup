@@ -119,7 +119,7 @@ export function toVir(t) {
     case "function":
       return "unit";
     case "option":
-      return { option: toVir(t.of), absent: t.absent };
+      return { option: toVir(t.of), absent: t.gone ? "missing" : t.absent };
     case "array":
       return { array: { elem: toVir(t.of), max: CAPACITY } };
     case "record":

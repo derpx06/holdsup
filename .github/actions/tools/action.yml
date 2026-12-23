@@ -26,7 +26,8 @@ runs:
       continue-on-error: true
       with:
         ocaml-compiler: "5.3"
-        cache: false
+        # It compiles the compiler, which takes long on Windows and on Macs with Intel.
+        cache: true
     - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
       continue-on-error: true
       if: runner.os == 'macOS' || runner.arch == 'ARM64'
@@ -56,55 +57,102 @@ runs:
       if: runner.os == 'Windows'
       shell: pwsh
       run: Add-Content $env:GITHUB_PATH 'C:\Program Files\Git\bin'
-    - name: Lua, PHP and R
+    - name: OCaml's test library
+      continue-on-error: true
+      shell: bash .github/run.sh {0}
+      run: opam install --yes dune.3.25.0 ocamlfind.1.9.9 alcotest.1.10.2
+    - name: PHP and R
       continue-on-error: true
       shell: bash .github/run.sh {0}
       run: |
         case $RUNNER_OS in
-          Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends lua5.4 r-base-core ;;
-          macOS) brew install lua && { command -v php || brew install php; } ;;
-          Windows)
-            cd "$RUNNER_TEMP"
-            curl --fail --silent --show-error --location --proto '=https' --retry 5 -o lua.tar.gz https://www.lua.org/ftp/lua-5.4.8.tar.gz
-            echo "4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae  lua.tar.gz" | sha256sum -c -
-            tar -xzf lua.tar.gz && mkdir -p lua && cd lua-5.4.8/src && rm luac.c
-            zig cc -O2 -o ../../lua/lua.exe *.c
-            ../../lua/lua.exe -v
-            cygpath -w "$RUNNER_TEMP/lua" >> "$GITHUB_PATH"
-            ;;
+          Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends r-base-core r-cran-testthat r-cran-renv ;;
+          macOS) command -v composer || brew install php composer ;;
         esac
+        # Everything as it was on that day, and already built.
+        [ "$RUNNER_OS" = Linux ] || Rscript -e 'install.packages(c("testthat", "renv"), repos = "https://packagemanager.posit.co/cran/2026-12-01", type = "binary")'
+        Rscript -e 'library(testthat); library(renv)'
+    - name: Lua and its test tools
+      continue-on-error: true
+      shell: bash .github/run.sh {0}
+      run: |
+        get=$PWD/.github/get.sh
+        mkdir "$RUNNER_TEMP/lua" && cd "$RUNNER_TEMP/lua"
+        bash "$get" https://www.lua.org/ftp/lua-5.4.8.tar.gz 4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
+        tar -xzf lua-5.4.8.tar.gz
+        if [ "$RUNNER_OS" = Windows ]; then
+          bash "$get" https://luarocks.github.io/luarocks/releases/luarocks-3.13.0-windows-64.zip 0897ade5d459d55cd1962a948153745a6749feb345403c68aaa9207388557ab9
+          unzip -q luarocks-3.13.0-windows-64.zip
+          mkdir bin include
+          mv luarocks-3.13.0-windows-64/*.exe bin
+          (cd lua-5.4.8/src && mingw32-make mingw && cp lua.exe lua54.dll ../../bin && cp lua.h luaconf.h lualib.h lauxlib.h lua.hpp ../../include)
+          at=$(cygpath -w "$PWD")
+          export PATH="$PWD/bin:$PATH"
+          luarocks config --scope user lua_dir "$at"
+          luarocks install --tree "$at" busted 2.3.0-1
+          at="$at\bin"
+        else
+          bash "$get" https://luarocks.org/releases/luarocks-3.13.0.tar.gz 245bf6ec560c042cb8948e3d661189292587c5949104677f1eecddc54dbe7e37
+          tar -xzf luarocks-3.13.0.tar.gz
+          (cd lua-5.4.8 && make "$(uname | sed 's/Darwin/macosx/; s/Linux/linux/')" && make install INSTALL_TOP="$OLDPWD")
+          (cd luarocks-3.13.0 && ./configure --prefix="$OLDPWD" --with-lua="$OLDPWD" && make && make install)
+          at=$PWD/bin
+          "$at/luarocks" install busted 2.3.0-1
+        fi
+        echo "$at" >> "$GITHUB_PATH"
+    - name: Test tools of Python and Ruby
+      continue-on-error: true
+      shell: bash .github/run.sh {0}
+      run: |
+        python=python3 may=
+        if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+        if [ "$RUNNER_OS" = Linux ]; then may=sudo; fi
+        # Some systems want their own packages only. This machine is gone after the job.
+        PIP_BREAK_SYSTEM_PACKAGES=1 "$python" -m pip install --user pytest==9.2.0
+        $may gem install --no-document rspec -v 3.13.2
     - name: Scala
       continue-on-error: true
       shell: bash .github/run.sh {0}
       run: |
+        get=$PWD/.github/get.sh
         cd "$RUNNER_TEMP"
-        curl --fail --silent --show-error --location --proto '=https' --retry 5 -o scala.tar.gz https://github.com/scala/scala3/releases/download/3.7.4/scala3-3.7.4.tar.gz
-        echo "0f901a029dea183c42d674de6676fc3c5aae7ffd1db95accceada49ea6901e59  scala.tar.gz" > scala.sum
-        if command -v sha256sum > /dev/null; then sha256sum -c scala.sum; else shasum -a 256 -c scala.sum; fi
-        tar -xzf scala.tar.gz
-        at=$PWD/scala3-3.7.4/bin
-        if [ "$RUNNER_OS" = Windows ]; then at=$(cygpath -w "$at"); fi
-        echo "$at" >> "$GITHUB_PATH"
+        bash "$get" https://github.com/scala/scala3/releases/download/3.7.4/scala3-3.7.4.tar.gz 0f901a029dea183c42d674de6676fc3c5aae7ffd1db95accceada49ea6901e59
+        bash "$get" https://github.com/sbt/sbt/releases/download/v1.12.12/sbt-1.12.12.tgz 84c6dd93c094577ce857d3b7ae450ef7ff88fceec099c8feb1cefac3e4b18a32
+        tar -xzf scala3-3.7.4.tar.gz
+        tar -xzf sbt-1.12.12.tgz
+        for at in "$PWD/scala3-3.7.4/bin" "$PWD/sbt/bin"; do
+          if [ "$RUNNER_OS" = Windows ]; then at=$(cygpath -w "$at"); fi
+          echo "$at" >> "$GITHUB_PATH"
+        done
     - name: CBMC and JBMC
       continue-on-error: true
       shell: bash .github/run.sh {0}
       run: |
+        get=$PWD/.github/get.sh
         cd "$RUNNER_TEMP"
-        get() {
-          curl --fail --silent --show-error --location --proto '=https' --retry 5 -o "$1" "https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/$1"
-          echo "$2  $1" | sha256sum -c -
-        }
+        from=https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0
         case $RUNNER_OS-$RUNNER_ARCH in
           Linux-X64) file=ubuntu-24.04-cbmc-6.11.0-Linux.deb sum=b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8 ;;
           Linux-ARM64) file=ubuntu-24.04-arm64-cbmc-6.11.0-Linux.deb sum=9eb8f41a7dcda8eac6338b8367d77831431f767691e4535209925bd85e315ae7 ;;
           Windows-X64) file=cbmc-6.11.0-win64.msi sum=8dcb29c2e91329898ecde5b79198dad2f4b5ebc5cb6b7d15e892c4fe26c6ea53 ;;
-          macOS-*) brew install cbmc; exit ;;
+          # Homebrew's files, but not `brew install`: that takes whatever is newest, and builds it for an hour if there is no file for this Mac.
+          macOS-ARM64) sum=d5e988a02557886e4e11dee46c3726a2f3d4ba709a58cbf363cca5ee700d5afd ;;
+          macOS-X64) sum=24f77ab6ee97f3b4685a1538c2264f2c7b887f1315ba8b96f4a7f8a3a45f73c2 ;;
         esac
-        get "$file" "$sum"
+        if [ "$RUNNER_OS" = macOS ]; then
+          bash "$get" "https://ghcr.io/v2/homebrew/core/cbmc/blobs/sha256:$sum" "$sum"
+          tar -xzf "$sum"
+          "$PWD/cbmc/6.11.0/bin/jbmc" --version
+          echo "$PWD/cbmc/6.11.0/bin" >> "$GITHUB_PATH"
+          exit
+        fi
+        bash "$get" "$from/$file" "$sum"
         if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y "./$file"; exit; fi
         # Unpacks it without installing anything.
         MSYS2_ARG_CONV_EXCL='*' msiexec.exe /a "$(cygpath -w "$file")" /qn "TARGETDIR=$(cygpath -w "$PWD/cbmc")"
-        cygpath -w "$(dirname "$(find "$PWD/cbmc" -name jbmc.exe)")" >> "$GITHUB_PATH"
+        at=$(dirname "$(find "$PWD/cbmc" -name jbmc.exe)")
+        "$at/jbmc.exe" --version
+        cygpath -w "$at" >> "$GITHUB_PATH"
     - name: Kani
       continue-on-error: true
       # It has no version for Windows.

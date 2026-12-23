@@ -18,8 +18,9 @@ In these cases, this version can say `PROVEN`, or let the tests pass, although t
 - **C++:** constants with the same name in two files are mixed up, and so are a name inside a namespace and the same name outside, if the inner one is declared later.
 - **C and C++:** `__typeof__` of a comparison or of `true`, `decltype` of an element, operators that C++20 also tries the other way round, and `[static n]` in a parameter.
 - **Java:** a class that exists twice, in two modules or in a test file with another name: the proof can be about the other one. The same with a jar that has other classes for newer versions of Java.
-- **TypeScript:** functions made in the first part of a `for` loop see the wrong value of its variable.
-- **TypeScript:** some ways of using the library let the tests pass without contracts, for example the option `--changed`, or a result of `check()` that nobody looks at.
+- **Python:** a table such as `FEES = {'std': RATE}` that is made while another module still changes `RATE`, if tests or a start script load the modules in another order.
+- **Python:** a lambda that only exists on some paths, a name given with `:=` inside a comprehension that starts again in the next round, and similar rare forms.
+- **Python library:** a result of `check()` that nobody looks at, also in threads, and `addopts` in the project's settings that leaves out the contracts.
 
 | # | Where | What went wrong | Cause | Test |
 |---|---|---|---|---|
@@ -268,6 +269,16 @@ In these cases, this version can say `PROVEN`, or let the tests pass, although t
 | 247 | All | Contracts in a file such as `price.contract.ts` were never checked, and nothing said so | Only files with "proof" in their names were looked at, and Java's. Now a file that gets holdsup's library and has a contract at the start of a line is an error. Zig has no such word, so there it still goes unnoticed | `a_proof_file_with_a_wrong_name_is_an_error` in `crates/cli/tests/commands.rs` |
 | 248 | Java, C# | Contracts in a file with a wrong name still went unnoticed if a comment or another annotation stood before `@Contract` on its line: `/** Never below zero. */ @Contract` | The search went by how a line starts. Now it skips real comments and texts, and nothing else | `a_proof_file_with_a_wrong_name_is_an_error` in `crates/cli/tests/commands.rs` |
 | 249 | C++, R, Elixir and others | `fee.proof.hpp`, `fee.CPP`, `fee_proof.r` and `fee_proof.ex` were never checked, and nothing said so if there was another proof file | Only the endings that proof files can have were known. Now the other endings of these languages are, too, in capital letters as well. A header with contracts is fine unless it has `proof` in its name, because a proof file can include it | `a_proof_file_with_a_wrong_name_is_an_error` in `crates/cli/tests/commands.rs` |
+| 250 | TypeScript | `for (let i = 0, at: any = () => i; ...)` was proven as if `at` saw the `i` of every round | The check went by the type, and `any` hid the function. Now it looks at the code | `tests/typescript/must_refuse/functions.ts`, `tests/typescript/fuzz` |
+| 251 | TypeScript, gate | Turning on `exactOptionalPropertyTypes` changed what `optional(...)` means, and nobody had to approve it | The lock had one word for both. Now it says `missing` | `tests/typescript/projects.mjs` |
+| 252 | TypeScript | A proof didn't say that a bundler loads another file | Only names such as `a.web.ts` were looked at. Now `browser`, `react-native`, `module` and conditions in package.json are named, too | `tests/typescript/projects.mjs` |
+| 253 | TypeScript | A replaced `Object.freeze` went unnoticed | Only the built-ins that a function calls were compared. Now also those that holdsup relies on | `tests/typescript/projects.mjs` |
+| 254 | TypeScript | A replaced built-in in a folder called `test`, `spec` or `e2e` counted as test code, although the product used that file | The name of the folder was enough. Now the test runner's pattern or its imports decide | `tests/typescript/projects.mjs` |
+| 255 | TypeScript library | `options: ["--changed"]` and others left out contracts, and the tests passed | Every option was handed on. Now only harmless ones are, and nothing may be left out | `tests/typescript/library/ways.mjs` |
+| 256 | TypeScript library | Nothing said that some proof files weren't checked | What the program says about that was only shown after a failure. Now it always is, and a link out of the project is an error | `tests/typescript/library/ways.mjs` |
+| 257 | TypeScript library | The tests ran an old `dist`, or other code under an alias, and passed as the code that the contracts are about | Only the plain path was compared. Now the files that were really loaded are | `tests/typescript/library/ways.mjs` |
+| 258 | TypeScript library | With `--test-isolation=none`, a first file without tests passed | The library came too late to see it. Now it finds what was loaded before | `tests/typescript/library/ways.mjs` |
+| 259 | TypeScript library | `assert.ok(check("bad"))`, or `check("bad")` alone, passed with broken contracts | The result was a list, which always counts as true. Now `check` throws | `tests/typescript/library/ways.mjs` |
 
 What finds these: people and agents who try to break it, the fuzzers that compare holdsup's model
 with the real language, and the tests that compare the solver's answers with trying every input.

@@ -5,7 +5,7 @@ use engine::Verdict::{self, *};
 use std::path::{Path, PathBuf};
 
 fn home() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    sys::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
 fn verdicts(language: &str, root: &Path, file: &str) -> Vec<(String, Verdict)> {
@@ -40,8 +40,21 @@ fn example(language: &str, folder: &str, file: &str, names: [&str; 4]) {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn c_example() {
     example("c", "examples/c", "discount.proof.c", ["apply_discount", "apply_discount_fixed", "contradiction", "total"]);
+}
+
+/// Everywhere else, no contract may count as checked, whatever is installed.
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn c_needs_linux() {
+    let home = home();
+    let root = home.join("examples/c");
+    let (reports, problems) = check("c", &[root.join("discount.proof.c")], &Settings { root: &root, home: &home, inputs: 60, timeout: None, visit: None }).unwrap();
+    assert!(reports.is_empty() && problems.len() == 1);
+    let p = &problems[0];
+    assert!(p.file == "discount.proof.c" && p.message.starts_with("holdsup can only check C and C++ on Linux so far"), "{} {}", p.file, p.message);
 }
 
 #[test]
@@ -49,11 +62,24 @@ fn java_example() {
     example("java", "examples/java", "src/test/java/shop/DiscountProof.java", ["apply", "applyFixed", "contradiction", "total"]);
 }
 
+fn one_file(language: &str, name: &str, text: &str) -> Vec<(String, Verdict)> {
+    let d = std::env::temp_dir().join(format!("holdsup-verdicts-{language}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let d = sys::real(&d).unwrap();
+    std::fs::write(d.join(name), text).unwrap();
+    let found = verdicts(language, &d, name);
+    std::fs::remove_dir_all(&d).unwrap();
+    found
+}
+
+fn is(of: &[(String, Verdict)], id: &str) -> Verdict {
+    of.iter().find(|r| r.0 == id).unwrap().1
+}
+
 /// Recursion that is too deep, loops without an end (which the real program shows, so nothing is claimed), and rules that no run gets to.
 #[test]
-fn never_more_than_bounded() {
-    let d = std::env::temp_dir().join(format!("holdsup-verdicts-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
+#[cfg(target_os = "linux")]
+fn never_more_than_bounded_in_c() {
     let c = r#"#include <holdsup.h>
 static int spin(int x) { while (x > 3) {} return x; }
 CONTRACT(spin) { INT(int, x, 0, 5); CALL(r, spin(x)); ENSURES("small", r <= 3); }
@@ -67,7 +93,16 @@ CONTRACT(helper) { INT(int, x, 0, 100000000); CALL(r, x); check(r); }
 static int rare(int x) { return x * 2 == 15308642 ? -1 : x; }
 CONTRACT(rare) { INT(int, x, 0, 100000000); CALL(r, rare(x)); ENSURES("never negative", r >= 0); }
 "#;
-    std::fs::write(d.join("a.proof.c"), c).unwrap();
+    let c = one_file("c", "a.proof.c", c);
+    assert_eq!([is(&c, "spin/small"), is(&c, "deep/zero"), is(&c, "deep_enough/zero")], [Unknown, Bounded, Proven]);
+    // A rule in a helper is not in CBMC's list for the contract, so nobody would check it.
+    assert!(c.iter().any(|r| r.0.starts_with("helper/") && r.1 == Error), "{c:?}");
+    assert_eq!(is(&c, "rare/never negative"), Broken);
+    assert_eq!([is(&c, "not_reached/anything"), is(&c, "no_values/anything")], [Vacuous, Vacuous]);
+}
+
+#[test]
+fn never_more_than_bounded_in_java() {
     let java = r#"import static holdsup.Holdsup.*;
 import holdsup.*;
 class AProof {
@@ -78,15 +113,6 @@ class AProof {
   @Contract static void not_reached(@Range(min = 0, max = 5) int x) { if (x > 5) ensures("anything", x == 77); }
 }
 "#;
-    std::fs::write(d.join("AProof.java"), java).unwrap();
-    let c = verdicts("c", &d, "a.proof.c");
-    let java = verdicts("java", &d, "AProof.java");
-    std::fs::remove_dir_all(&d).unwrap();
-    let is = |of: &[(String, Verdict)], id: &str| of.iter().find(|r| r.0 == id).unwrap().1;
-    assert_eq!([is(&c, "spin/small"), is(&c, "deep/zero"), is(&c, "deep_enough/zero")], [Unknown, Bounded, Proven]);
-    // A rule in a helper is not in CBMC's list for the contract, so nobody would check it.
-    assert!(c.iter().any(|r| r.0.starts_with("helper/") && r.1 == Error), "{c:?}");
-    assert_eq!(is(&c, "rare/never negative"), Broken);
-    assert_eq!([is(&c, "not_reached/anything"), is(&c, "no_values/anything")], [Vacuous, Vacuous]);
+    let java = one_file("java", "AProof.java", java);
     assert_eq!([is(&java, "spin_/small"), is(&java, "deep/zero"), is(&java, "not_reached/anything")], [Unknown, Bounded, Vacuous]);
 }

@@ -48,9 +48,12 @@ If a table such as `const RATES = { ... }` is "a shared object, which could chan
 If a field "can be missing here, or be there and be undefined", the code tells the two apart, as `"n" in o` and `{ n: 5, ...o }` do. Write `o.n ?? 5` or `o.n !== undefined`, or turn on `exactOptionalPropertyTypes`
 in `tsconfig.json` if the project agrees with it.
 
-One more test, `the tests run the code that the contracts are about`, fails if the test runner would load other files than holdsup read: through an alias, `moduleNameMapper`,
-a mock or an `exports` condition. Fix the settings, or call `checkContracts` in a test file without mocks. It can't see what a plugin or transform changes inside a file, a mock that is
+One more test, `what this test file loads is the code that the contracts are about`, fails if the test file gets other code than holdsup read: through an alias, `moduleNameMapper`,
+a mock, an `exports` condition, or an old build such as `dist/shop.js`. Build again, fix the settings, or call `checkContracts` in a test file without mocks. It says nothing about other test files. It can't see what a plugin or transform changes inside a file, a mock that is
 undone before the tests are over, `jest.unstable_mockModule`, a function that the test file replaces (`vi.spyOn`, `jest.spyOn`), or a mock in Jest of a file that Jest can't `require`.
+
+`checkContracts` doesn't take `--changed`, `--base`, `--language` or `--accept` in `options`. "is a link out of the project" means that proof files behind a link aren't checked: add the link to the paths, or to `skip` only if the tests of that package check them, as in `checkContracts("src", { skip: ["src/shared"] })`.
+Inside a test, `check("src")` from `holdsup/testing` throws if a rule isn't fine. Only use `results("src")`, which doesn't, if the test looks at every `ok`.
 
 The code may not change built-ins such as `Array.prototype` or `Math`, not even by adding to them. Such a proof file makes all others in the same run an `ERROR`, which names it. For the code that a proof doesn't load, the result says "nobody replaces the built-ins of
 JavaScript" and "nobody changes these while the program runs", with names. If the project does either, tell the user, because then the proof is not about that program.

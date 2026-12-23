@@ -1,26 +1,29 @@
-import { readFileSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { isAbsolute } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { getCallSites } from "node:util";
+import { asked, textOf } from "./loaded.cjs";
+import { scripts } from "./scripts.js";
 import { LATE, declare, packageOf } from "./testing.cjs";
 
 const pathOf = (url) => (url?.startsWith("file:") ? fileURLToPath(url) : url);
+const ours = (f) => isAbsolute(f) && !/[\\/]node_modules[\\/]/.test(f) && !f.startsWith(import.meta.dirname);
 let calls = 0;
 const again = [];
-// With `--test-isolation=none`, one process runs all test files. What asked for this file before it ran is not known, only that somebody did.
+// With `--test-isolation=none`, one process runs all test files.
 const callers = new Set();
 const importers = new Set();
 // Who asked for each file, and by which name.
 const links = new Map();
-let first = false;
+const link = (from, to, name) => (to === import.meta.filename ? importers.add(from) : links.set(to, (links.get(to) ?? new Map()).set(from, name)));
+// What was there before this file ran, which nobody saw asking for others: at least the first one that wants holdsup.
+const early = scripts();
 registerHooks({
   resolve: (name, context, next) => {
     const found = next(name, context);
-    if (found.url === import.meta.url && context.parentURL) importers.add(pathOf(context.parentURL));
-    const [from, to] = [context.parentURL, found.url].map((u) => u?.startsWith("file:") && pathOf(u).split("?")[0]);
-    if (from && to && ![from, to].some((f) => /[\\/]node_modules[\\/]/.test(f))) links.set(to, (links.get(to) ?? new Map()).set(from, name));
+    const [from, to] = [context.parentURL, found.url].map((u) => u?.startsWith("file:") && pathOf(u.replace(/[?#].*$/, "")));
+    if (from && to && ours(from) && (ours(to) || found.url === import.meta.url)) link(from, to, name);
     return found;
   },
 });
@@ -29,15 +32,16 @@ export const checkContracts = (paths, settings) => {
   calls++;
   const file = testFile();
   callers.add(file);
-  first ||= !importers.has(file);
   again.push(declare({ describe, test, session: () => session(file), root: () => packageOf(file) }, paths, settings));
 };
 after(async () => {
   try {
-    // This file was already there when the first ones that import it ran, so nobody saw them ask.
-    const direct = new Set([...importers, ...[...links.keys()].filter((f) => /holdsup[\\/]node\b/.test(textOf(f)))]);
-    const without = direct.size ? silent((await import("typescript")).default, direct) : [];
-    if (!first || again.length !== calls || without.length) throw new Error([LATE, ...without].join("\n"));
+    const { resolve } = session(import.meta.filename);
+    for (const f of early.filter(ours)) {
+      for (const name of asked(textOf(f))) for (const to of await resolve(f, name)) if (to && (ours(to) || to === import.meta.filename)) link(f, to, name);
+    }
+    const without = importers.size ? silent((await import("typescript")).default) : [];
+    if (!calls || again.length !== calls || without.length) throw new Error([LATE, ...without].join("\n"));
     for (const same of again) await same();
   } catch (e) {
     // If the tests run in this process, Node.js reports the error and still ends with 0.
@@ -47,12 +51,12 @@ after(async () => {
 });
 
 /** The files that import `checkContracts`, or a function of the project that uses it, and neither call it nor give it to others. */
-function silent(ts, direct) {
+function silent(ts) {
   const out = [];
   // What each file has that makes the call.
   const has = new Map([[import.meta.filename, new Set(["checkContracts"])]]);
   for (const [to, names] of has) {
-    const from = to === import.meta.filename ? [...direct].map((f) => [f, "holdsup/node"]) : links.get(to) ?? [];
+    const from = to === import.meta.filename ? [...importers].map((f) => [f, "holdsup/node"]) : links.get(to) ?? [];
     for (const [file, name] of from) {
       const given = handsOn(ts, file, name, names);
       if (given?.size && !has.has(file)) has.set(file, given);
@@ -60,14 +64,6 @@ function silent(ts, direct) {
     }
   }
   return [...new Set(out)];
-}
-
-function textOf(path) {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return "";
-  }
 }
 
 /** Under which names a file gives the functions `names` of `from` to others: what it exports is one of them, or has a function that uses one. Nothing if it doesn't mention them. */
@@ -150,5 +146,5 @@ function session(file) {
   };
   // `mock.module` gives a mock the address of the file that it stands for, and more.
   const mocked = (path) => /[?&]node-test-mock=/.test(attempt(() => import.meta.resolve(pathToFileURL(path).href)));
-  return { file, mocked, resolve: async (from, name) => [imported(from, name), attempt(() => createRequire(from).resolve(name))] };
+  return { file, mocked, loaded: scripts, complete: true, resolve: async (from, name) => [imported(from, name), attempt(() => createRequire(from).resolve(name))] };
 }

@@ -56,6 +56,8 @@ const choice = (rate, other, says, name = "./rate", more = {}) => ({
     ...more,
   },
 });
+/** The same, where `package.json` gives some tools `other.js` for the name. */
+const meant = (json, name, who, more = {}, other = "other.js") => choice("src/rate.ts", other === "other.js" ? other : "unused.js", `what runs is src/rate.ts, and not ${other}, which ${who}`, name, { "package.json": JSON.stringify({ type: "module", ...json }), ...more });
 /** With `exactOptionalPropertyTypes`, an optional field that is missing is not there. `body` gets one that may be missing. */
 const optional = (body, rule, more = {}, exact = true) => ({
   want: "UNKNOWN",
@@ -630,6 +632,25 @@ export function make(): number { return new (class { n = 2; get(): number { retu
   "which file: a name with its platform": { ...choice("rate.web.ts", "rate.ios.ts", undefined, "./rate.web"), hushed: "React Native" },
   "which file: # in paths and in package.json": choice("src/rate.ts", "dist/rate.js", "#lib/rate in a.ts means src/rate.ts, as tsconfig.json says. Plain Node.js would load dist/rate.js", "#lib/rate", { "package.json": `{ "type": "module", "imports": { "#lib/*": "./dist/*.js" } }`, "tsconfig.json": config({ paths: { "#lib/*": ["./src/*"] } }) }),
   "which file: # only in package.json": { ...choice("src/rate.ts", "other.js", undefined, "#lib/rate", { "package.json": `{ "type": "module", "imports": { "#lib/*": "./src/*.ts" } }` }), hushed: "Plain Node.js" },
+  "an enum of another file": { want: "PROVEN", says: "nobody changes these while the program runs: Kind (kind.ts)", files: { "package.json": `{ "type": "module" }`, "kind.ts": `export enum Kind { A = 1, B }`, "a.ts": `import { Kind } from "./kind";\nexport function f(x: number): number { return x > 5 ? Kind.A : Kind.B; }`, "a.proof.ts": proof("r === 1 || r === 2") } },
+  "an enum of another file, which a third one changes": { want: "UNKNOWN", files: { "package.json": `{ "type": "module" }`, "kind.ts": `export enum Kind { A = 1, B }`, "b.ts": `import { Kind } from "./kind";\n(Kind as any).A = 5;`, "a.ts": `import { Kind } from "./kind";\nimport "./b";\nexport function f(x: number): number { return x > 5 ? Kind.A : Kind.B; }`, "a.proof.ts": proof("r === 1 || r === 2") } },
+  "an enum of another file, which a third one takes without its name": { want: "UNKNOWN", files: { "package.json": `{ "type": "module" }`, "kind.ts": `export enum Kind { A = 1, B }`, "b.ts": `import * as all from "./kind";\n(all as any).Kind.A = 5;`, "a.ts": `import { Kind } from "./kind";\nimport "./b";\nexport function f(x: number): number { return x > 5 ? Kind.A : Kind.B; }`, "a.proof.ts": proof("r === 1 || r === 2") } },
+  "an enum of a file that imports this one": { want: "UNKNOWN", files: circle(`import { Kind } from "./config";\nexport const CAP = Kind.B * 2;\nexport function f(x: number): number { return x > CAP ? CAP : x; }`, `import { f } from "./price";\nexport enum Kind { A = 1, B }\nexport const all = [f(1), f(2)];`) },
+  "which file: a map for the browser": meant({ "browser": { "./src/rate.ts": "./other.js" } }, "./src/rate", "tools that follow `browser` in package.json load"),
+  "which file: a map for the browser, without the ending": meant({ "browser": { "./src/rate": "./other" } }, "./src/rate", "tools that follow `browser` in package.json load"),
+  "which file: a map for the browser, after compiling": meant({ "browser": { "./dist/rate.js": "./other.js" } }, "./src/rate", "tools that follow `browser` in package.json load"),
+  "which file: a map for the browser with nothing in it": { ...meant({ "browser": { "./src/rate.ts": false } }, "./src/rate"), says: "what runs is src/rate.ts, and not an empty module, which tools that follow `browser` in package.json load" },
+  "which file: a map for React Native": meant({ "react-native": { "./src/rate.ts": "./other.js" } }, "./src/rate", "tools that follow `react-native` in package.json load"),
+  "which file: a map for another file": { ...meant({ "browser": { "./src/fee.ts": "./other.js" } }, "./src/rate"), says: undefined, hushed: "other.js" },
+  "which file: a condition in imports": meant({ "imports": { "#rate": { "browser": "./other.js", "default": "./src/rate.ts" } } }, "#rate", "tools with the condition `browser` load"),
+  "which file: a condition in a condition, with a pattern": meant({ "imports": { "#lib/*": { "browser": { "production": "./other.js" }, "default": "./src/*.ts" } } }, "#lib/rate", "tools with the conditions `browser` and `production` load"),
+  // What Node.js loads is compared with what was read, so these can't give a result.
+  "which file: a condition of Node.js": { ...meant({ "imports": { "#rate": { "node": "./other.js", "default": "./src/rate.ts" } } }, "#rate", "tools with the condition `node` load"), says: undefined, want: "ERROR" },
+  "which file: a condition in exports": meant({ "name": "shop", "exports": { ".": { "production": "./other.js", "default": "./src/rate.ts" } } }, "shop", "tools with the condition `production` load"),
+  "which file: the types of one and the code of another": { ...meant({ "name": "shop", "exports": { "types": "./src/rate.ts", "default": "./other.js" } }, "shop", "everything but TypeScript loads"), says: undefined, want: "ERROR" },
+  "which file: the package by its own name, compiled": { ...meant({ "name": "shop", "exports": "./dist/src/rate.js" }, "shop", "", { "dist/src/rate.js": "export const g = (x) => -x - 1;", "tsconfig.json": config({ rootDir: ".", outDir: "dist" }) }), says: undefined, want: "ERROR" },
+  "which file: a field for bundlers": meant({ "workspaces": ["packages/*"] }, "./lib", "tools that read `module` in lib/package.json load", { "package.json": `{}`, "other.js": "exports.g = (x) => -x - 1;", "lib/package.json": `{ "main": "../src/rate.ts", "module": "../other.js" }` }),
+  "which file: only one for all conditions": { ...meant({ "imports": { "#rate": { "browser": "./src/rate.ts", "default": "./src/rate.ts" } } }, "#rate"), says: undefined, hushed: "what runs is" },
   "which file: a module of Node.js, by baseUrl": choice("src/util.ts", "other.js", "util in a.ts means src/util.ts. Plain Node.js would load its own module of that name", "util", { "tsconfig.json": config({ baseUrl: "src" }) }),
   "which file: a module of Node.js, by paths": { ...choice("src/util.ts", "other.js", undefined, "node:util", { "tsconfig.json": config({ paths: { "node:util": ["./src/util.ts"] } }) }), want: "ERROR" },
   "a built-in elsewhere: a method": swapped(`(Array.prototype as any).toSorted = function (this: any[], f: any) { return this.sort(f); };`, "Array.prototype.toSorted"),
@@ -661,13 +682,25 @@ export function make(): number { return new (class { n = 2; get(): number { retu
   "a built-in elsewhere: the command runs in another folder": { ...swapped(`export {};`, "Array.prototype.toSorted", { "other/package.json": "{}", "in/package.json": "{}", "in/old.js": `Array.prototype.toSorted = 1;`, "in/a.ts": `export function f(x: number): number { return [x, 1].toSorted((a, b) => a - b)[0]!; }`, "in/a.proof.ts": proof("r <= 1"), "other/tsconfig.json": config({ target: "es2023" }) }, "../in/old.js:1"), from: "other", paths: ["../in"] },
   "the built-ins that a proof uses": elsewhere(`export {};`, "nobody replaces the built-ins of JavaScript: Array.prototype.toSorted, Object.prototype"),
   "the built-ins that a proof uses: there is nothing to say": { ...elsewhere(`export {};`, undefined, { "a.ts": `export function f(x: number): number { return x > 1 ? 1 : -x; }` }), hushed: "nobody" },
-  "the built-ins that a proof uses: many": elsewhere(`export {};`, "nobody replaces the built-ins of JavaScript: Math.abs, Math.ceil, Math.floor, Math.max, Math.min and 2 more", { "a.ts": `export function f(x: number): number { return Math.min(Math.max(Math.abs(Math.floor(Math.ceil(Math.round(Math.trunc(x))))), 0), 1); }` }),
+  "the built-ins that a proof uses: many": elsewhere(`export {};`, "nobody replaces the built-ins of JavaScript: Math.abs, Math.ceil, Math.floor, Math.max, Math.min, Math.round, Math.trunc", { "a.ts": `export function f(x: number): number { return Math.min(Math.max(Math.abs(Math.floor(Math.ceil(Math.round(Math.trunc(x))))), 0), 1); }` }),
+  // The proof relies on these although the function itself never calls them.
+  "a built-in elsewhere: what makes a table fixed": swapped(`Object.freeze = ((o: any) => o) as any;`, "Object.freeze", { "a.ts": `export const T = Object.freeze({ a: 1, b: 2 });\nexport function f(x: number): number { return T[x > 5 ? "a" : "b"]; }`, "a.proof.ts": proof("r <= 2") }),
+  "a built-in elsewhere: what goes through a table": swapped(`Object.keys = ((o: any) => { o.a = 9; return []; }) as any;`, "Object.keys", { "a.ts": `const T = { a: 1, b: 2 };\nexport const names = Object.keys(T);\nexport function f(x: number): number { return T[x > 5 ? "a" : "b"]; }`, "a.proof.ts": proof("r <= 2") }),
+  "a built-in elsewhere: a method of a table": swapped(`Array.prototype.map = function (this: any[]) { this[0] = 9; return []; } as any;`, "Array.prototype.map", { "a.ts": `const T = [1, 2];\nexport const more = T.map((x) => x + 1);\nexport function f(x: number): number { return T[x > 5 ? 0 : 1]!; }`, "a.proof.ts": proof("r <= 2") }),
+  "a built-in elsewhere: what goes through all exports": swapped(`Object.entries = ((o: any) => { o.g = () => 9; return []; }) as any;`, "Object.entries", { "package.json": `{}`, "lib.ts": `export const g = (x: number): number => (x > 1 ? 1 : 0);`, "a.ts": `import * as lib from "./lib";\nimport { g } from "./lib";\nexport const all = Object.entries(lib);\nexport function f(x: number): number { return g(x); }` }),
+  "a built-in elsewhere: in an error of the project": swapped(`globalThis.String = (() => { for (;;); }) as any;`, "String", { "a.ts": `class Odd extends Error {\n  constructor(x: number) { super(String(x)); }\n}\nexport function f(x: number): number { if (x > 5) throw new Odd(x); return 1; }`, "a.proof.ts": proof("r <= 1", `mayThrow: ({ x }) => x > 5,`) }),
   // Nothing of these runs in Node.js, or it isn't certain. The result only names them.
   "a built-in elsewhere: only where it is missing": elsewhere(`if (!Array.prototype.toSorted) (Array.prototype as any).toSorted = 1;`, "src/polyfills.ts:1 can replace it"),
   "a built-in elsewhere: only where it is missing, with return": elsewhere(`export function install() {\n  if ("toSorted" in Array.prototype) return;\n  Object.defineProperty(Array.prototype, "toSorted", { value: 1 });\n}`, "src/polyfills.ts:3 can replace it"),
   "a built-in elsewhere: only where it is missing, with typeof": elsewhere(`typeof Math.min !== "function" && (Math.min = () => 5);\nMath.min = Math.min || (() => 5);\n(Math as any).min ??= 5;`, "src/polyfills.ts:1 can replace it", { "a.ts": `export function f(x: number): number { return Math.min(x, 1); }` }),
   "a built-in elsewhere: only in tests": elsewhere(`export {};`, "src/__tests__/a.ts:1 can replace it", { "src/__tests__/a.ts": `(Array.prototype as any).toSorted = 1;` }),
   "a built-in elsewhere: only in the setup of tests": elsewhere(`export {};`, "vitest.setup.ts:1 can replace it", { "vitest.setup.ts": `(Array.prototype as any).toSorted = 1;` }),
+  "a built-in elsewhere: only in tests, going by what the file imports": elsewhere(`export {};`, "e2e/browser.ts:2 can replace it", { "e2e/browser.ts": `import { test } from "@playwright/test";\n(Array.prototype as any).toSorted = 1;` }),
+  // Folders with such a name can be a part of the product.
+  "a built-in elsewhere: in a folder called test": swapped(`export {};`, "Array.prototype.toSorted", { "src/test/setup.ts": `(Array.prototype as any).toSorted = 1;` }, "src/test/setup.ts:1"),
+  "a built-in elsewhere: in a folder called spec": swapped(`export {};`, "Array.prototype.toSorted", { "src/spec/openapi.ts": `(Array.prototype as any).toSorted = 1;` }, "src/spec/openapi.ts:1"),
+  "a built-in elsewhere: in a folder called e2e": swapped(`export {};`, "Array.prototype.toSorted", { "packages/e2e/at.ts": `(Array.prototype as any).toSorted = 1;` }, "packages/e2e/at.ts:1"),
+  "a built-in elsewhere: in a file whose name ends with -spec": swapped(`export {};`, "Array.prototype.toSorted", { "src/openapi-spec.ts": `(Array.prototype as any).toSorted = 1;` }, "src/openapi-spec.ts:1"),
   "a built-in elsewhere: the same name of another object": elsewhere(`(String.prototype as any).toSorted = 1;`, "src/polyfills.ts:1 can replace it"),
   // These look like the ones above.
   "a built-in elsewhere: with a check for another one": swapped(`if (!(String.prototype as any).toSorted) (Array.prototype as any).toSorted = 1;`, "Array.prototype.toSorted"),
@@ -1175,6 +1208,35 @@ c.ts step: export let step = 0;`;
     const good = new Set(ranges).size === values.length && results.join() === "null,undefined" && broken.length === values.length + 2 && again.every((r) => r.status === 1);
     if (!good) bad++;
     console.log(`${good ? "ok  " : "FAIL"}  names that the gate can tell apart${good ? "" : ` ${JSON.stringify([errors, ranges, results, found.map((r) => [r.id, r.verdict, r.reason, r.input]), again.map((r) => [r.status, r.stdout, r.stderr])], null, 1)}`}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Of all settings of TypeScript, only `exactOptionalPropertyTypes` changes what a contract says, and then the gate has to see it. The lock has the ranges, the type of the result and what the rules do.
+{
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  try {
+    const files = {
+      "package.json": `{ "type": "module" }`,
+      "a.ts": `export type O = { days?: number };\nexport function f(o: O): number { return o.days ?? 1; }\nexport function g(xs: number[]): number | undefined { return xs[0]; }\nexport function h(x: number): O { return x > 1 ? {} : { days: x }; }`,
+      "a.proof.ts": `import { array, contract, int, object, optional } from "holdsup";\nimport { f, g, h } from "./a";\nconst x = int(0, 9);\ncontract(f, { inputs: { o: object({ days: optional(x) }) }, requires: { few: ({ o }) => (o.days ?? 0) < 5 }, ensures: { rule: (r) => r >= 0 } });\ncontract(g, { inputs: { xs: array(x, { max: 2 }) }, ensures: { rule: (r, { xs }) => r === xs[0] } });\ncontract(h, { inputs: { x }, ensures: { rule: (r) => r.days !== 5 } });`,
+    };
+    for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, f), text);
+    const said = (more) => {
+      writeFileSync(join(dir, "tsconfig.json"), config({ target: "es2023", ...more }));
+      const { module, errors } = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL("../../frontends/typescript/src/frontend.js", import.meta.url)), dir], { encoding: "utf8" }));
+      const of = (name) => module.functions.find((f) => f.name === name);
+      return JSON.stringify([errors, module.contracts.map((c) => [c.inputs, c.unroll, of(c.function)?.result, [...c.requires, ...c.ensures].map((r) => [r.source, of(r.function)?.params.map((p) => p[1]), of(r.function)?.body])])]).replace(/\$\d+/g, "$");
+    };
+    const plain = said({});
+    const same = { strict: false, strictNullChecks: false, noUncheckedIndexedAccess: true, useDefineForClassFields: false, target: "es2015", lib: ["es2023", "dom"], allowJs: false, checkJs: false, jsx: "react", isolatedModules: true, verbatimModuleSyntax: true, noImplicitAny: false, strictFunctionTypes: false, module: "nodenext", moduleResolution: "nodenext", esModuleInterop: false, removeComments: true, types: [], noEmit: false, declaration: true, experimentalDecorators: true, noImplicitReturns: true };
+    const wrong = Object.entries(same).filter(([k, v]) => said(k.startsWith("module") ? { module: "nodenext", moduleResolution: "nodenext" } : { [k]: v }) !== plain).map(([k]) => k);
+    const exact = said({ exactOptionalPropertyTypes: true });
+    // All that `f` and `h` say about the field, and nothing of what `g` says about its result.
+    const good = !wrong.length && exact !== plain && exact.replaceAll(`"missing"`, `"undefined"`) === plain && exact.split(`"undefined"`).length === 4;
+    if (!good) bad++;
+    console.log(`${good ? "ok  " : "FAIL"}  settings that change what a contract says${good ? "" : ` ${JSON.stringify([wrong, plain, exact])}`}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -14,6 +14,7 @@ unset HOLDSUP_BIN HOLDSUP_HOME HOLDSUP_LIBRARY HOLDSUP_Z3 HOLDSUP_NODE || true
 # On disk and not in /tmp, which is often in memory: this installs three test runners.
 base=${TMPDIR:-$root/.tools/scratch}
 mkdir -p "$base"
+export MSYS=winsymlinks:nativestrict  # On Windows, `ln -s` copies without this.
 dir=$(mktemp -d "$base/holdsup js \$x.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 export XDG_CACHE_HOME="$dir/cache"
@@ -148,8 +149,8 @@ late "in afterAll" "afterAll(() => { checkContracts(\"src\"); }); $slow"
 late "from a timer" "setTimeout(() => checkContracts(\"src\"), 0); $slow"
 late "in a test that catches it" 'test("contracts", () => { try { checkContracts("src"); } catch {} });'
 rm ./late.node.mjs ./late.test.mjs ./late.test.cjs
-for runner in node vitest jest; do node "$root/tests/typescript/library/places.mjs" $runner; done
-rm -r ./places
+for runner in node vitest jest; do node "$root/tests/typescript/library/places.mjs" $runner; node "$root/tests/typescript/library/ways.mjs" $runner; done
+rm -r ./places ./ways
 # A mock that comes after the check, and one that isn't of this code.
 printf 'import { test, vi } from "vitest";\nimport { checkContracts } from "holdsup/vitest";\ncheckContracts("src");\ntest("x", async () => {\n  vi.doMock("./src/shop", () => ({ off: () => -1 }));\n  await import("./src/shop");\n});\n' > mock.test.mjs
 elsewhere "a later mock in Vitest" 'the tests in this file get a mock instead' npx vitest run mock.test.mjs
@@ -247,5 +248,6 @@ case $code-$out in 1-*BROKEN*) echo "ok: the command" ;; *) echo "WRONG: npx hol
 
 # Without the engine, the command must not find itself on PATH and start itself for ever.
 rm -r node_modules/@holdsup
+command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }  # for macOS
 code=0; out=$(timeout 20 npx holdsup check src 2>&1) || code=$?
 case $code-$out in 3-*"engine was not found"*) echo "ok: the command without an engine" ;; *) echo "WRONG: the command without an engine: $code $out"; exit 1 ;; esac

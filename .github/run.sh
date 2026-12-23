@@ -1,5 +1,10 @@
 #!/bin/bash
-# Runs a step's script. If it fails, notes say why, and everybody can read those. GitHub shows the log only to people who are logged in.
+# run.sh SCRIPT: runs a step's script. If it fails, notes say why, and everybody can read those. GitHub shows the log only to people who
+# are logged in. It shows ten notes for a step, and cuts each at 4096 bytes. NOTES says how many parts of the reasons to show at most.
+if [ "${RUNNER_OS:-}" = Windows ]; then
+  # Git's shell puts its own programs first, and its Perl comes without the usual modules. In every other shell it's this one.
+  PATH=/c/Strawberry/perl/bin:$PATH
+fi
 log=$(mktemp)
 # Not just any `bash`: on Windows there are several.
 "$BASH" -eo pipefail "$1" 2>&1 | tee "$log"
@@ -9,15 +14,21 @@ note() {
   echo "::error title=$2::${said//$'\n'/%0A}"
 }
 if [ "$code" != 0 ]; then
+  export LC_ALL=C
   # Without colors and Windows' line ends.
   sed -E $'s/\x1b\\[[0-9;]*m//g; s/\r$//' "$log" | cut -c1-600 > "$log.plain"
-  grep -aE -A6 "^FAIL|^not ok|^SKIPPED|panicked at|^error|^failed:|command not found|not-run" "$log.plain" | grep -avE '^--$|^ok |^test .* ok$' > "$log.why" || true
-  # GitHub cuts a note at 4096 bytes, and shows ten for a step.
-  for i in 0 1 2 3 4 5 6; do
+  # These lines and some after them, more where a list follows.
+  awk '
+    /panicked at|^WRONG/ { left = 60 }
+    /^FAIL|^not ok|^SKIPPED|^error|^failed:|command not found|not-run/ { if (left < 7) left = 7 }
+    left > 0 && !/^ok |^ok: |^test .* ok$/ { print }
+    { left-- }
+  ' "$log.plain" > "$log.why"
+  for ((i = 0; i < ${NOTES:-7}; i++)); do
     part=$(tail -c +$((i * 3800 + 1)) "$log.why" | head -c 3800)
-    [ -z "$part" ] || note "$part" "exit $code, why ($((i + 1)))"
+    [ -z "$part" ] || note "$part" "exit $code, why ($((i + 1)))${ABOUT:+, $ABOUT}"
   done
-  note "$(tail -n 25 "$log.plain" | tail -c 3800)" "exit $code, the last lines"
+  note "$(tail -n 25 "$log.plain" | tail -c 3800)" "exit $code, the last lines${ABOUT:+, $ABOUT}"
 fi
 rm -f "$log" "$log.plain" "$log.why"
 exit "$code"

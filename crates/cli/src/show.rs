@@ -52,6 +52,7 @@ pub fn value(j: &Json) -> String {
         Json::Null => "nothing".into(),
         // Numbers that JSON can't hold are sent as text.
         Json::String(s) if ["NaN", "Infinity", "-Infinity", "-0"].contains(&s.as_str()) => s.clone(),
+        Json::String(s) => engine::check::shown(s),
         other => other.to_string(),
     }
 }

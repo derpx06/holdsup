@@ -16,8 +16,11 @@ class _Loaded {
 
 final Map<String, _Loaded> _contracts = {};
 
+/// On Windows it is a pipe, `\\.\pipe\name`. Dart would take the `.` out of the path, but not a `?`, which means the same there.
+File _named(String variable) => File(Platform.environment[variable]!.replaceFirst(r'\\.\', r'\\?\'));
+
 void run(String root, List<void Function()> proofs) {
-  final output = File(Platform.environment['HOLDSUP_REPLIES']!).openSync(mode: FileMode.writeOnly);
+  final output = _named('HOLDSUP_REPLIES').openSync(mode: FileMode.writeOnly);
   Object? broken;
   try {
     for (final p in proofs) {
@@ -27,7 +30,7 @@ void run(String root, List<void Function()> proofs) {
   } catch (e) {
     broken = _failure(e);
   }
-  for (final line in _lines(File(Platform.environment['HOLDSUP_REQUESTS']!).openSync())) {
+  for (final line in _lines(_named('HOLDSUP_REQUESTS').openSync())) {
     Object reply;
     try {
       final request = jsonDecode(line);

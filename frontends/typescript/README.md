@@ -39,8 +39,13 @@ export default defineConfig({
 
 Jest has no such setting: use `jest --watchAll` instead of `--watch`, and don't rely on `--onlyChanged` or `--findRelatedTests`.
 
-One test compares the files that holdsup read with those that your test runner would load. It fails if an alias, a mock or an `exports` condition leads the tests to other code.
+One test compares the files that holdsup read with those that this test file loads. It fails if an alias, a mock or an `exports` condition leads to other code, or if the test file loads compiled code, such as `dist/shop.js`, that isn't made from
+the source as it is now. Put `checkContracts` into the test files that use the code, because other test files aren't looked at.
 If the check itself can't be done, because of a wrong contract or a missing engine for example, the test `holdsup can check the contracts` fails and says why.
+
+Links to folders outside of the project aren't followed. If there are proof files behind one, that is an error: name the link in the paths, or say that its own package checks them with `checkContracts("src", { skip: ["src/shared"] })`.
+
+To check contracts inside a test of your own, use `check("src")` from `holdsup/testing`, which throws if a rule is neither proven nor accepted. `results("src")` gives every result without an error, for code that looks at `ok`, `verdict` and `message` itself.
 
 Only a proof passes. The command `npx holdsup check` shows the same without a test runner, and `npx holdsup strength` shows which mistakes your
 contracts would miss.

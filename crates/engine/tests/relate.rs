@@ -148,6 +148,13 @@ fn ranges_say_that_minus_zero_is_left_out() {
 }
 
 #[test]
+fn messages_show_values_as_code_does() {
+    let d = json!({"union_of": [["the number 5", {"unit_any": true}], ["the boolean true", {"unit_any": true}], ["low", {"unit_any": true}], ["\"the number 5\"", {"unit_any": true}]]});
+    let text = vir::parse_domain(&d).map(|d| engine::check::describe(&d));
+    assert_eq!(text.unwrap(), "one of 5, true, \"low\", \"the number 5\"");
+}
+
+#[test]
 fn messages_name_the_kind_of_absent() {
     let text = |extra: serde_json::Value| {
         let mut d = json!({"option_of": {"int_range": ["0", "9"]}});

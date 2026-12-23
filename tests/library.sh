@@ -9,11 +9,16 @@
 root=$(cd "$here/../../.." && { pwd -W 2>/dev/null || pwd; })
 
 # Tools that are not installed on this machine can be here.
-PATH=$root/.tools/scratch/libs1/bin:$PATH
+PATH=$(cd "$root" && pwd)/.tools/scratch/libs1/bin:$PATH
 need() {
   for t; do command -v "$t" >/dev/null || { echo "SKIPPED: \`$t\` is not installed" >&2; exit 77; }; done
 }
-case $(uname -s) in MINGW* | MSYS*) exe=.exe ;; *) exe= ;; esac
+# `sep` stands between the paths in a variable for another program. For the shell's own PATH it's always `:`.
+case $(uname -s) in
+  # Real links, and not copies: the engine finds its files next to where it really is.
+  MINGW* | MSYS*) exe=.exe sep=';'; export MSYS=winsymlinks:nativestrict ;;
+  *) exe= sep=: ;;
+esac
 engine=${HOLDSUP_BIN:-$root/target/release/holdsup$exe}
 need "$engine"
 
@@ -24,6 +29,7 @@ dir=$(mktemp -d "$TMPDIR/$lang.XXXXXX")
 trap 'rm -rf "$dir"' EXIT
 mkdir "$dir/bin" "$dir/project" "$dir/project/empty"
 ln -s "$engine" "$dir/bin/holdsup$exe"
+onpath=$(cd "$dir/bin" && pwd)
 export HOLDSUP_BIN="$engine"
 
 # A path without any installed holdsup.
@@ -43,19 +49,19 @@ expect() {
   esac
 }
 
-# fake NAME JSON: a program that says this instead of the engine.
+# fake NAME JSON: a program that says this instead of the engine, and which variables it got.
 fake() {
   printf '%s\n' "$2" > "$dir/$1.json"
   if [ -n "$exe" ]; then
     # Windows can't start a shell script as a program.
     if [ ! -f "$dir/fake.exe" ]; then
-      echo 'fn main() { eprintln!("it went wrong"); let me = std::env::current_exe().unwrap(); print!("{}", std::fs::read_to_string(me.with_extension("json")).unwrap()); }' > "$dir/fake.rs"
+      echo 'fn main() { eprintln!("it went wrong"); std::env::vars().filter(|v| v.0.starts_with("HOLDSUP_")).for_each(|(k, v)| eprintln!("{k}={v}")); let me = std::env::current_exe().unwrap(); print!("{}", std::fs::read_to_string(me.with_extension("json")).unwrap()); }' > "$dir/fake.rs"
       rustc -o "$dir/fake.exe" "$dir/fake.rs"
     fi
     cp "$dir/fake.exe" "$dir/$1.exe"
     return
   fi
-  printf '#!/bin/sh\necho "it went wrong" >&2\ncat "%s/%s.json"\n' "$dir" "$1" > "$dir/$1"
+  printf '#!/bin/sh\necho "it went wrong" >&2\nenv | grep ^HOLDSUP_ >&2\ncat "%s/%s.json"\n' "$dir" "$1" > "$dir/$1"
   chmod +x "$dir/$1"
 }
 
@@ -71,9 +77,9 @@ cases() {
   expect "every rule passes, as a test of its own" pass "$1" PROOFS=good
   expect "a broken rule fails with the engine's message" fail "$2" PROOFS=broken
   expect "the message is complete" fail "confirmed by running your code" PROOFS=broken
-  expect "the engine is found on PATH" pass "$1" PROOFS=good HOLDSUP_BIN= PATH="$dir/bin:$bare"
+  expect "the engine is found on PATH" pass "$1" PROOFS=good HOLDSUP_BIN= PATH="$onpath:$bare"
   expect "a missing engine fails" fail "holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is." PROOFS=good HOLDSUP_BIN= PATH="$bare"
-  expect "a wrong HOLDSUP_BIN fails, even with an engine on PATH" fail "engine was not found" PROOFS=good HOLDSUP_BIN=/nowhere/holdsup PATH="$dir/bin:$bare"
+  expect "a wrong HOLDSUP_BIN fails, even with an engine on PATH" fail "engine was not found" PROOFS=good HOLDSUP_BIN=/nowhere/holdsup PATH="$onpath:$bare"
   expect "a proof file that can't be loaded fails" fail "$3" PROOFS=bad
   expect "no proof files fails" fail "there are no proof files in" PROOFS=empty
   expect "BROKEN can't be accepted" fail "--accept needs BOUNDED, TESTED or UNKNOWN" PROOFS=broken ACCEPT=BROKEN

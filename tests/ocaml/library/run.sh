@@ -12,7 +12,7 @@ export DUNE_CACHE=disabled
 
 cp -r "$here/project/." "$dir/project"
 cp -r "$root/frontends/ocaml" "$dir/source"
-export OCAMLPATH="$dir/installed/lib${OCAMLPATH:+:$OCAMLPATH}"
+export OCAMLPATH="$dir/installed/lib${OCAMLPATH:+$sep$OCAMLPATH}"
 tests() { alone dune-project src test && dune test --display short; }
 (
   cd "$dir/source"

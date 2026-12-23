@@ -635,6 +635,12 @@ fn assumptions(c: &Contract) -> Vec<String> {
     out
 }
 
+/// One of several values as code would have it. Frontends call the number 5 `the number 5`, and a text that looks like such a name comes in quotes.
+pub fn shown(name: &str) -> String {
+    let plain = ["the number ", "the boolean "].iter().find_map(|w| name.strip_prefix(w));
+    plain.or(name.starts_with('"').then_some(name)).map_or_else(|| format!("{name:?}"), str::to_owned)
+}
+
 /// A range in plain words.
 pub fn describe(d: &Domain) -> String {
     let fields = |fs: &[(String, Domain)]| fs.iter().map(|(n, d)| format!("{n}: {}", describe(d))).collect::<Vec<_>>().join(", ");
@@ -656,7 +662,7 @@ pub fn describe(d: &Domain) -> String {
         Domain::Record(fs) if fs.iter().enumerate().all(|(i, f)| f.0 == i.to_string()) => format!("a tuple ({})", fs.iter().map(|f| describe(&f.1)).collect::<Vec<_>>().join(", ")),
         Domain::Record(fs) => format!("a record {{{}}}", fields(fs)),
         Domain::Option(d, word) => format!("{} or {}", word.unwrap_or("absent"), describe(d)),
-        Domain::Union(vs) if vs.iter().all(|v| v.1 == Domain::Unit) => format!("one of {}", vs.iter().map(|v| format!("{:?}", v.0)).collect::<Vec<_>>().join(", ")),
+        Domain::Union(vs) if vs.iter().all(|v| v.1 == Domain::Unit) => format!("one of {}", vs.iter().map(|v| shown(&v.0)).collect::<Vec<_>>().join(", ")),
         Domain::Union(vs) => format!("one of {{{}}}", fields(vs)),
     }
 }

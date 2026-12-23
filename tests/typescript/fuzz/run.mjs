@@ -7,6 +7,7 @@
 // 2. `holdsup check` gets contracts that are false for an input found here by running the code. A PROVEN is a false proof.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -30,8 +31,8 @@ const input = (v) => (!exact || v === null || typeof v !== "object" ? v : Array.
 const failures = [];
 
 // One slip in the generator could lose a kind of code, and then "0 differences" says less than it seems to. So these are written down here.
-/** How many different choices the generator has. A run of the usual length takes each of them, or misses one or two by chance. */
-const CHOICES = 612;
+/** How many different choices the generator has. A run of the usual length takes nearly all of them. */
+const CHOICES = 623;
 /** What the functions have to contain. */
 const KINDS = {
   compare: [
@@ -67,7 +68,7 @@ const KINDS = {
     /^\s*let v\d+: number = /m, /^\s*const v\d+ = /m, /^\s*let v\d+: number;/m, /^\s*else v\d+ = /m, /: boolean = /, /: bigint = /, /: number \| undefined = /, /: number \| null = /, /: number \| null \| undefined = /, /: \(number \| undefined\)\[\] = /, /: Item = /, /: Item \| undefined = /, /: Name = /, /const \[v\d+, v\d+\] = /, /const \{ n: v\d+, opt: /,
     /^\s*if \(.*\{$/m, /\} else \{/, /if \(.*\) throw new Error\(\)/, /throw new RangeError/, /throw new Error\("no", \{ cause/, /throw new TypeError\(`/, /throw new Refused/, /if \(.*\) return /, /if \(v\d+ !== undefined\) \{/, /if \(v\d+ !== null\) \{/, /if \(v\d+ != null\) \{/, /^\s*\{$/m, /if \(.*\) break;/, /if \(.*\) continue;/,
     /for \(let i\d+ = 0; i\d+ < \d; i\d+\+\+\)/, /; \+\+i\d+\)/, /; i\d+ \+= 1\)/, /for \(let i\d+ = 0, i\d+b = /, /while \(i\d+ < \d\)/, /while \(true\)/, /^\s*do \{/m, /\} while \(/, /for \(const [vxip]\w* of /, /for \(let i\d+ of \w+\.xs\)/, /for \(const \{ n: /, /while \(\+\+i\d+ < 4\)/, /while \(i\d+\+\+ < 3\)/, /while \(\(i\d+ \+= 2\) < 6\)/, /; i\d+\+\+ < 3; v?x?\w+ = \w+ = /, /while \(\(v\d+ = .*\+\+\]\) !== undefined\)/,
-    /\.find\(\(\w+(, \w+)*\) => .*\) \?\? /, /\.findIndex\(/, /\.at\(-\d\) \?\? /, /\.at\([^-]/, /\.find\(\(x\) => x\) \?\? /, /\?\.(n|opt) \?\? /, /for \(const \[i\d+n, i\d+\] of .*\.entries\(\)\)/, /^\s*const \{ n: v\d+ \} = v\d+;$/m, /^\s*const \[v\d+ = .*\] = v\d+;$/m, /\.forEach\(\(\) => \{ return \(?v\d+\.sort\(/, /\.forEach\(\(\) => \{ if .* return /, /\.forEach\(\(\) => \{ return v\d+\.push\(/, /\.forEach\(\(\) => \{ .*return \(?\w+( \*?= |\+\+)/, /const g\d+ = \(\) => \{ return .*; \};\n\s*g\d+\(\);/, /^\s*return .*;\n\s*\}\);/m, /\.forEach\(\(/, /\.forEach\((picky|g\d+)\)/, /switch \(same\(/, /switch \((?!same\()/, /case "/, /case -?\d/, /case HALF:/, /case picky\(3\):/, /case picky\((?!3\))/, /case .*:\n\s*case /, /default: \{/, /^\s*break;$/m,
+    /\.find\(\(\w+(, \w+)*\) => .*\) \?\? /, /\.findIndex\(/, /\.at\(-\d\) \?\? /, /\.at\([^-]/, /\.find\(\(x\) => x\) \?\? /, /\?\.(n|opt) \?\? /, /for \(const \[i\d+n, i\d+\] of .*\.entries\(\)\)/, /^\s*const \{ n: v\d+ \} = v\d+;$/m, /^\s*const \[v\d+ = .*\] = v\d+;$/m, /\.forEach\(\(\) => \{ return \(?v\d+\.sort\(/, /\.forEach\(\(\) => \{ if .* return /, /\.forEach\(\(\) => \{ return v\d+\.push\(/, /\.forEach\(\(\) => \{ .*return \(?\w+( \*?= |\+\+)/, /const g\d+ = \(\) => \{ return .*; \};\n\s*g\d+\(\);/, /^\s*return .*;\n\s*\}\);/m, /\.forEach\(\(/, /\.forEach\((picky|g\d+)\)/, /switch \(same\(/, /switch \((?!same\()/, /case "/, /case -?\d/, /case HALF:/, /case Rank\.High:/, /\bRank\.(Low|Both)\b/, /default: \{$(?:(?!\bcase )[^])*?^\s*break;\n\s*\}\n\s*case /m, /\(\+\(+(!|\w+ [<=>&|])/, /\bNumber\(/, /\]\.reverse\(\)/, /\.toReversed\(\)/, /^\s*\w+\.reverse\(\);/m, /case picky\(3\):/, /case picky\((?!3\))/, /case .*:\n\s*case /, /default: \{/, /^\s*break;$/m,
     // Changes.
     /^\s*;?\(*[vx]\d+\)* = /m, /^\s*\w+ [-+*\/%&|^]= /m, /^\s*\w+ <<= /m, /^\s*\w+ >>>?= /m, /^\s*;\(\w+\) /m, /^\s*;\(\(\w+\)\) /m, /^\s*;?\(*\w+\)*(\+\+|--);/m, /^\s*(\+\+|--)\(?\w+/m, /%= 10{40}n/, /\.push\([^.]/, /\.push\(\.\.\./, /\.push\(.*, v\d+\.length, /, /\{ a: v\d+ \}\.a/, /\[v\d+\]\[0\]!/, /\[\.\.\.\[v\d+\]\]\[0\]!/, /\[v\d+\]\.map\(\(r\) => r\)/, /\{ \.\.\.\{ a: v\d+ \} \}\.a/, /= \[\.\.\.v\d+\];/,
     /\.length > 0\) .*\[.*\]\)* (=|[-+%]=|<<=) /, /\.length > 1\) .*\[1\]/, /\.length > 2\) .* < 2 \? 1 : 0\] /, /^\s*v\d+ = \[/m, /^\s*v\d+\[.*\] = /m, /\.n\)* (=|[+*|]=) /, /\.on\)* = /, /\.opt\)* = /, /\.tag\)* = /, /\.n\)*(\+\+|--)/,
@@ -80,13 +81,31 @@ const KINDS = {
     /for \(const a of \(/, /\.forEach\(\(a\) => /, /\.forEach\(\(a, i, all\) => /, /\.map\(\(a, i, all\) => all\)/, /\.reduce<number\[\]>\(\(so, a, i, all\) => all/, /\(\(.*\) \? w\d+ : w\d+\)/, /\(maybeList\(w\d+\) \?\? /, /\(void 0, w\d+\)/, /keep\(w\d+\)/,
     /const w\d+: number\[\] = /, /const w\d+: \{ n: number \} = /, /const w\d+ = w\d+;/, /for \(const w\d+ of w\d+\)/, /w\d+\.forEach\(/, /^\s*;?\(*w\d+(\[\d\]|\.n)\)* (=|[+*]=) /m, /^\s*;?\(*w\d+(\[\d\]|\.n)\)*(\+\+|--);/m, /^\s*(\+\+|--)\(?w\d+/m, /;\[w\d+.*\] = \[/, /;\(\{ a: w/, /for \(w\d+.* of \[/, /w\d+(\[\d\]|\.n)! \+= /, /w\d+!(\[\d\]|\.n) = /,
     /;\(w\d+\)\.push\(/, /\.pop\(\)/, /\.length = 1/, /\.sort\(\)/, /Object\.assign\(w\d+/, /w\d+\.concat\(.*\.length/, /w\d+\.concat\(.*\.map\(\(p\) =>/, /\?\.\[0\] \?\? 0\) < 2 \? 1 : 0\]/,
+    /, w\d+: any = \(\) => /, /, w\d+: any = \{ f: /, / = \(\(\) => .*\) as any;/, /; i\d+\+\+\) \{ const w\d+: any = \(\) => /, /of \[.*\]\) \{ const w\d+ = \(\) => /,
   ],
 };
 
-/** Stops if one of them is missing. A run that is shorter than usual may not have all. */
-function complete(name, text) {
-  const lost = programs < 1500 ? [] : KINDS[name].filter((kind) => !kind.test(text));
-  if (lost.length) throw new Error(`no function of "${name}" has ${lost.join(" or ")} any more, so this would test less than it says`);
+/** Takes the kinds that these functions have off the list. */
+function found(name, functions) {
+  const text = functions.map((f) => f.text).join("\n");
+  KINDS[name] = KINDS[name].filter((kind) => !kind.test(text));
+}
+
+/** Stops if the generator doesn't write one of them any more. Some are rare, so what a run misses by chance is looked for with further seeds. A run that is shorter than usual isn't asked. */
+function complete() {
+  if (programs < 1500) return;
+  const lost = () => Object.entries(KINDS).flatMap(([name, kinds]) => kinds.map((kind) => `${kind} in "${name}"`));
+  let more = 0;
+  for (; (lost().length || used.size < CHOICES) && more < 1000; more++) {
+    for (const [name, size] of [["compare", 5], ["traps", 0]]) {
+      const { functions } = makeFile(seed * 3_000_017 + more, PER_FILE, size);
+      functions.forEach((f, i) => randomContract(f, i));
+      found(name, functions);
+    }
+  }
+  if (more) console.log(`kinds of code: ${more} more files to find them all`);
+  if (lost().length) throw new Error(`the generator never wrote ${lost().join(" or ")}, so this would test less than it says`);
+  if (used.size !== CHOICES) throw new Error(`the generator took ${used.size} different choices, and not ${CHOICES}, so this would test something else than it says. If that is on purpose, change CHOICES`);
 }
 
 function run(cwd, args) {
@@ -106,7 +125,7 @@ function compare(name, programs, size) {
   const all = [];
   for (let i = 0; i * PER_FILE < programs; i++) {
     const file = makeFile(seed * 1_000_003 + i, Math.min(PER_FILE, programs - i * PER_FILE), size, false, i % 6 === 5);
-    all.push(...file.functions.map((f) => f.text));
+    all.push(...file.functions);
     const js = i % 6 === 5 && asJavaScript(file, `h${i}`);
     if (js) writeFileSync(join(cwd, `h${i}.ts`), js.helpers);
     // A `.d.ts` file next to it that is wrong must change nothing.
@@ -114,7 +133,7 @@ function compare(name, programs, size) {
     writeFileSync(join(cwd, js ? `p${i}.js` : `p${i}.ts`), js ? js.text : file.text);
     writeFileSync(join(cwd, `p${i}.proof.ts`), proofHeader(js ? `p${i}.js` : `p${i}`, file.functions) + file.functions.map((f, k) => randomContract(f, seed * 7919 + i * PER_FILE + k, !!js)).join(""));
   }
-  complete(name, all.join("\n"));
+  found(name, all);
   const j = run(cwd, ["compare", "--inputs", String(inputs)]);
   failures.push(...j.differences.map((d) => ({ compare: d })));
   // A refusal is no difference. One that says that holdsup passed over some code is a bug all the same.
@@ -137,8 +156,8 @@ async function check() {
   for (let i = 0; i * PER_FILE < checks; i++) {
     const file = makeFile(seed * 2_000_003 + i, Math.min(PER_FILE, checks - i * PER_FILE), 3, true);
     writeFileSync(join(cwd, `c${i}.ts`), file.text);
-    // Node reads these files by itself: they only use types that can be removed.
-    const real = await import(pathToFileURL(join(cwd, `c${i}.ts`)).href);
+    // Node only loads TypeScript by itself if there is nothing but types to remove, and there is an `enum`.
+    const real = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(file.text, { mode: "transform" }))}`);
     let proof = proofHeader(`c${i}`, file.functions);
     for (const f of file.functions) {
       const id = `c${i}.proof.ts#${f.name}`;
@@ -173,9 +192,7 @@ const start = Date.now();
 if (programs) {
   compare("compare", programs, 5);
   compare("traps", Math.ceil(programs / 4), 0);
-  // What is missing by chance shows up with a few more.
-  for (let i = 0; used.size >= CHOICES - 3 && used.size < CHOICES && i < 300; i++) for (const size of [5, 0]) makeFile(seed * 3_000_017 + i, PER_FILE, size).functions.forEach((f, i) => randomContract(f, i));
-  if (programs >= 1500 && used.size !== CHOICES) throw new Error(`the generator took ${used.size} different choices, and not ${CHOICES}, so this would test something else than it says. If that is on purpose, change CHOICES`);
+  complete();
 }
 if (checks) await check();
 for (const f of failures.slice(0, 20)) console.log(JSON.stringify(f, null, 1));

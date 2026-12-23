@@ -25,8 +25,16 @@ fn example(page: &str, proof: &str, files: &[(&str, &str)], tested: bool) {
 
 fn missing(program: &str) -> bool {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tools/cbmc/usr/bin");
-    let found = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain([own]).any(|d| d.join(program).is_file());
+    let found = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain([own]).any(|d| sys::in_folder(&d, program).is_some());
     if !found {
+        let language = match program {
+            "cargo-kani" => "rust",
+            "cbmc" => "c",
+            "jbmc" => "java",
+            other => other,
+        };
+        let expected = std::env::var("HOLDSUP_EXPECT").unwrap_or_default();
+        assert!(!expected.split_whitespace().any(|l| l == language), "{program} has to be here");
         println!("skipped: {program} is not installed");
     }
     !found
@@ -90,7 +98,8 @@ fn java() {
 
 #[test]
 fn c() {
-    if !missing("cbmc") {
+    // CBMC can be on other systems, too, because JBMC comes with it.
+    if cfg!(target_os = "linux") && !missing("cbmc") {
         example("c", "price.proof.c", &[("price.c", "static int apply_discount(int price, int off) { return price - off; }\n")], false);
     }
 }

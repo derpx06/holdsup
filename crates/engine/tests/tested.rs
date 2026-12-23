@@ -62,8 +62,9 @@ fn a_function_that_hangs_is_not_tried_for_hours() {
 #[test]
 fn a_program_can_not_take_all_the_memory() {
     // Asks for more than the limit, but doesn't touch it, so that a failing test does no harm. macOS only counts what was touched.
+    // 0x4000 is MAP_NORESERVE, which Python has no name for before 3.13.
     let ask = if cfg!(target_os = "linux") {
-        "import mmap; b = mmap.mmap(-1, 20 << 30, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | mmap.MAP_NORESERVE)"
+        "import mmap; b = mmap.mmap(-1, 20 << 30, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | 0x4000)"
     } else if cfg!(windows) {
         "import ctypes; f = ctypes.windll.kernel32.VirtualAlloc; f.restype = ctypes.c_void_p; f.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong, ctypes.c_ulong]\n  if not f(None, 4 << 30, 0x3000, 4): raise OSError"
     } else {

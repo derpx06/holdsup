@@ -26,11 +26,9 @@ const modern = { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, m
 
 /** The endings that tools try for `./a`, in their order. TypeScript has another one. */
 const VITE = [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx"];
-const TRIED = { Vite: VITE, Vitest: VITE, Jest: [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"], esbuild: [".tsx", ".ts", ".jsx", ".js"] };/** What React Native puts before the ending of a file that is only for some devices. */
+const TRIED = { Vite: VITE, Vitest: VITE, Jest: [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"], esbuild: [".tsx", ".ts", ".jsx", ".js"] };
+/** What React Native puts before the ending of a file that is only for some devices. */
 const PLATFORMS = ["native", "ios", "android", "web"];
-
-/** Some names, and how many more there are. */
-const few = (names) => (names.length > 6 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", "));
 
 /** What the tsconfig files of a project say. */
 class Configs {
@@ -157,6 +155,52 @@ export function translate(root, files) {
     const found = ts.resolveModuleName(specifier, from, { ...o, allowJs: true }, host).resolvedModule;
     return found && beside(found).resolvedFileName;
   };
+  /** The files that a name can mean by a package.json, for tools that ask for something else than TypeScript, and which tools. */
+  const meant = (from, specifier, to) => {
+    const out = new Map();
+    const say = (file, who) => file && file !== to && !out.has(file) && out.set(file, who);
+    const load = (n, at, conditions, mode) => ts.resolveModuleName(n, at, { ...opts, module: modern.module, moduleResolution: modern.moduleResolution, customConditions: conditions, noDtsResolution: true, allowJs: true, resolveJsonModule: true, paths: undefined, baseUrl: undefined, rootDir: undefined, outDir: undefined, declarationDir: undefined, moduleSuffixes: undefined }, host, undefined, undefined, mode).resolvedModule?.resolvedFileName;
+    const packages = new Map();
+    for (const f of [to, from]) {
+      let at = f;
+      do at = ts.findConfigFile(dirname(at === f ? at : dirname(at)), ts.sys.fileExists, "package.json");
+      while (at && !read(at).name && dirname(at) !== dirname(dirname(at)) && packages.set(at, read(at)));
+      if (at) packages.set(at, read(at));
+    }
+    const code = `\`${specifier}\``;
+    if (!/^[./]/.test(specifier)) {
+      // Every way through the conditions, so that no tool has to be known here.
+      const ways = [[]];
+      const walk = (v, way) => {
+        if (v && typeof v === "object") for (const [k, w] of Object.entries(v)) /^[.#\d]/.test(k) || k === "default" || /^types(@|$)/.test(k) ? walk(w, way) : (ways.push([k], [...way, k]), walk(w, [...way, k]));
+      };
+      for (const json of packages.values()) walk([json.exports, json.imports], []);
+      const modes = /\.m[jt]s$/.test(from) || (!/\.c[jt]s$/.test(from) && [...packages].find(([f]) => !relative(dirname(f), from).startsWith(".."))?.[1].type === "module") ? [ts.ModuleKind.ESNext] : [ts.ModuleKind.ESNext, ts.ModuleKind.CommonJS];
+      for (const mode of modes) for (const way of new Map(ways.map((w) => [w.join(), w])).values()) {
+        const said = way.filter((c) => c !== "import" && c !== "require").map((c) => `\`${c}\``);
+        say(load(specifier, from, way.filter((c) => c !== "import" && c !== "require"), mode), said.length ? `tools with the condition${said.length > 1 ? "s" : ""} ${said.join(" and ")} load` : mode === modes[0] ? "everything but TypeScript loads" : `a tool loads that makes ${code} a \`require\``);
+      }
+    }
+    // A folder or a package without `exports` says it in fields, and each tool has its own order for them.
+    const own = resolve(dirname(from), specifier, "package.json");
+    const [main] = /^[./]/.test(specifier) ? [existsSync(own) && own] : [...packages].filter(([, json]) => json.name === specifier && !json.exports).map(([f]) => f);
+    for (const field of main ? ["main", "module", "browser", "react-native", "jsnext:main", "source"] : []) {
+      const at = read(main)[field];
+      if (typeof at === "string") say(load(at.replace(/^(?!\.)/, "./"), main), `tools that read \`${field}\` in ${name(main)} load`);
+    }
+    // `{ "./a.js": "./b.js" }`, which also changes what a relative path means. The names can be those of the compiled files.
+    const bare = (f) => f.replace(/\.[cm]?[jt]sx?$/, "").replace(/[\\/]index$/, "");
+    const below = (f) => bare(f).split(sep).slice(1).join("/");
+    for (const [f, json] of packages) for (const field of ["browser", "react-native"]) for (const [key, value] of typeof json[field] === "object" ? Object.entries(json[field] ?? {}) : []) {
+      const [is, was] = [relative(dirname(f), to), relative(dirname(f), resolve(dirname(f), key))];
+      if (key !== specifier && bare(is) !== bare(was) && !(below(is) && below(is) === below(was))) continue;
+      say(value === false ? "" : (load(value, f) ?? resolve(dirname(f), String(value))), `tools that follow \`${field}\` in ${name(f)} load`);
+      if (value === false) out.set("", `tools that follow \`${field}\` in ${name(f)} load`);
+    }
+    return [...out].map(([f, who]) => `what runs is ${name(to)}, and not ${f ? name(f) : "an empty module"}, which ${who}`);
+  };
+  const jsons = new Map();
+  const read = (f) => (jsons.has(f) || jsons.set(f, Object(ts.readConfigFile(f, ts.sys.readFile).config)), jsons.get(f));
   // Tools that don't agree with TypeScript about which file a name means. What they load is not what was read.
   lw.granted = (from, specifier, to) => {
     const out = [];
@@ -174,6 +218,7 @@ export function translate(root, files) {
       for (const b of /[\\/]index$/.test(base) ? [base, dirname(base)] : [base]) for (const p of PLATFORMS) for (const e of TRIED.Jest) add(`${b}.${p}${e}`, "React Native");
     }
     for (const [file, tools] of first) out.push(`what runs is ${name(to)}, and not ${name(file)}, which ${tools.length > 1 ? `${tools.slice(0, -1).join(", ")} and ${tools.at(-1)} load` : `${tools[0]} loads`} first`);
+    out.push(...meant(from, specifier, to));
     if (/^[./]/.test(specifier)) return out;
     if (isBuiltin(specifier)) return [...out, `${specifier} in ${name(from)} means ${name(to)}. Plain Node.js would load its own module of that name`];
     const other = plain(specifier, from, { ...opts, paths: undefined, baseUrl: undefined });
@@ -556,10 +601,10 @@ class Reader {
         } else if (what === undefined) all.add(`the built-ins are those of Node.js, although ${at} can replace some`);
         else if (parts.has(what) || read.some((t) => new RegExp(`(?<![\\w$])${what.replace(/[^\w]/g, "\\$&")}(?![\\w$])`).test(t))) all.add(`the built-in \`${what}\` is the one of Node.js, although ${at} can replace it`);
       }
-      if (builtins.length) all.add(`nobody replaces the built-ins of JavaScript: ${few(builtins)}`);
+      if (builtins.length) all.add(`nobody replaces the built-ins of JavaScript: ${builtins.join(", ")}`);
       const by = new Map();
       for (const [file, n] of [...noted("kept")].map((k) => k.split("\0"))) by.set(file, [...(by.get(file) ?? []), n]);
-      if (by.size) all.add(`nobody changes these while the program runs: ${few([...by].map(([file, names]) => `${few(names)} (${file})`))}`);
+      if (by.size) all.add(`nobody changes these while the program runs: ${[...by].map(([file, names]) => `${names.join(", ")} (${file})`).join(", ")}`);
       if (cut) all.add(CUT);
       // All of this is about the code and not about the contract, so a person doesn't have to approve it again when a helper changes.
       if (all.size) c.here = [...all].sort();
@@ -658,6 +703,18 @@ class Reader {
     return out;
   }
 
+  /** What `Kind.A` is, for a member of an `enum`. */
+  member(node) {
+    const decl = ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && this.lw.checker.getSymbolAtLocation(node)?.valueDeclaration;
+    if (!decl || !ts.isEnumMember(decl)) return undefined;
+    try {
+      return this.lw.member(node, decl);
+    } catch (e) {
+      if (!(e instanceof Refuse)) throw e;
+      throw new Mistake(node, e.message);
+    }
+  }
+
   /** Follows a name to the value it was declared with. */
   origin(node) {
     let n = node;
@@ -744,15 +801,16 @@ class Reader {
         return { t: BOOL, vir: { bool_any: true } };
       case "oneOf": {
         const values = args.map((a) => this.origin(a));
+        const texts = values.map((v) => (ts.isStringLiteralLike(v) ? v.text : this.member(v)));
         // A single number or boolean says which kind of object it is in.
         const fixed = { [ts.SyntaxKind.TrueKeyword]: () => true, [ts.SyntaxKind.FalseKeyword]: () => false, [ts.SyntaxKind.NumericLiteral]: () => this.constant(args[0]), [ts.SyntaxKind.PrefixUnaryExpression]: () => this.constant(args[0]) };
         const one = values.length === 1 ? fixed[values[0].kind]?.() : undefined;
         if (typeof one === "boolean" || Number.isFinite(one)) {
           return { t: only(one), vir: { union_of: [[nameOf(one), { unit_any: true }]] } };
         }
-        const bad = values.findIndex((v) => !ts.isStringLiteralLike(v));
-        if (bad >= 0 || !values.length || !values.every((v) => v.text.isWellFormed())) throw new Mistake(args[bad] ?? node, "`oneOf` takes one or more strings, or one number or boolean, written out");
-        const names = [...new Set(values.map((v) => v.text))].sort();
+        const bad = texts.findIndex((v) => typeof v !== "string" || !v.isWellFormed());
+        if (bad >= 0 || !values.length) throw new Mistake(args[bad] ?? node, "`oneOf` takes one or more strings, or one number or boolean, written out");
+        const names = [...new Set(texts)].sort();
         return { t: { k: "enum", values: names }, vir: { union_of: names.map((n) => [nameOf(n), { unit_any: true }]) } };
       }
       case "array": {
@@ -772,7 +830,7 @@ class Reader {
         if (!fields.length) throw new Mistake(node, "`object` needs a field");
         // With this setting, an optional field that is missing is not there, and the runner leaves it out too.
         const gone = (t) => (this.exact && t.absent === "undefined" ? option(t.of, "undefined", true) : t);
-        return { t: { k: "record", tuple: false, fields: fields.map(([n, d]) => [n, gone(d.t)]) }, vir: { record_of: fields.map(([n, d]) => [n, d.vir]) }, longest: Math.max(...fields.map(([, d]) => d.longest ?? 0)) };
+        return { t: { k: "record", tuple: false, fields: fields.map(([n, d]) => [n, gone(d.t)]) }, vir: { record_of: fields.map(([n, d]) => [n, gone(d.t).gone ? { ...d.vir, absent: "missing" } : d.vir]) }, longest: Math.max(...fields.map(([, d]) => d.longest ?? 0)) };
       }
       case "union": {
         const items = args.map((a) => this.domain(a));

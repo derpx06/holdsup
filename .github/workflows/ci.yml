@@ -90,18 +90,24 @@ jobs:
         working-directory: frontends/typescript
       - run: set -- $NAMES && rustup target add "$2"
       - run: cargo build --release --locked
-      - run: sh scripts/packages.sh $NAMES
-      - name: Use every library as a project would
-        run: |
-          bad=
-          for t in tests/*/library/run.sh; do
-            echo "== $t"
-            code=0; sh "$t" || code=$?
-            # 77: a tool for this language is not on the machine. That is only fine where docs/LANGUAGE_SUPPORT.md says so.
-            language=${t#tests/} language=${language%%/*}
-            case "$code: $HOLDSUP_EXPECT " in 0:*) ;; 77:*" $language "*) bad="$bad $t(not-run)" ;; 77:*) ;; *) bad="$bad $t" ;; esac
-          done
-          [ -z "$bad" ] || { echo "failed:$bad"; exit 1; }
+      - id: packages
+        run: sh scripts/packages.sh $NAMES
+      # Every library, used as a project would.
+      - run: bash .github/libraries.sh 0 5
+        shell: bash
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+      - run: bash .github/libraries.sh 1 5
+        shell: bash
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+      - run: bash .github/libraries.sh 2 5
+        shell: bash
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+      - run: bash .github/libraries.sh 3 5
+        shell: bash
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+      - run: bash .github/libraries.sh 4 5
+        shell: bash
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
 
   random:
     if: inputs.job && contains(fromJSON('["all", "random"]'), inputs.job) || !inputs.job && toJSON(github.event.repository.private) == 'false'
