@@ -7,6 +7,8 @@ Most of them ask that their text goes along with every copy.
 import json, subprocess, sys
 from pathlib import Path
 
+# Windows would write its own encoding, which lacks letters of some names.
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 run = subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", sys.argv[1]], check=True, stdout=subprocess.PIPE)
 data = json.loads(run.stdout)
 packages = {p["id"]: p for p in data["packages"]}
