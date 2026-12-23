@@ -1,0 +1,1 @@
+discounted(price, off) = price - off

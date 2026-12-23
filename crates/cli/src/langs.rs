@@ -1,0 +1,413 @@
+//! The languages holdsup knows, and how to start the program that reads each one.
+
+use crate::launch::{self, Start};
+use engine::runner::{Runner, RunnerCommand};
+use serde_json::Value as Json;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub struct Language {
+    pub name: &'static str,
+    /// What the names of proof files end with.
+    pub endings: &'static [&'static str],
+    /// Its folder under `frontends/`.
+    pub dir: &'static str,
+    /// The command that prints the VIR module. Empty for a language that holdsup can only test.
+    pub frontend: &'static [&'static str],
+    /// The command that runs real code. Without a frontend, it also gets the proof files as arguments.
+    pub runner: &'static [&'static str],
+}
+
+/// In place of a command, for a language that needs more than one. See `launch.rs`.
+const BUILT: &[&str] = &["launch"];
+
+pub const LANGUAGES: &[Language] = &[
+    Language {
+        name: "TypeScript and JavaScript",
+        endings: &[".proof.ts", ".proof.tsx", ".proof.mts", ".proof.cts", ".proof.js", ".proof.jsx", ".proof.mjs", ".proof.cjs"],
+        dir: "typescript",
+        frontend: &["node", "src/frontend.js"],
+        runner: &["node", "--max-old-space-size=1024", "--stack-size=900", "src/runner.js"],
+    },
+    Language { name: "Python", endings: &["_proof.py"], dir: "python", frontend: &["python3", "-I", "holdsup/_frontend.py"], runner: &["python3", "holdsup/_runner.py"] },
+    Language { name: "Go", endings: &["holdsup_test.go"], dir: "go", frontend: BUILT, runner: BUILT },
+    Language { name: "Ruby", endings: &["_proof.rb"], dir: "ruby", frontend: &[], runner: &["ruby", "./runner.rb"] },
+    Language { name: "PHP", endings: &[".proof.php"], dir: "php", frontend: &[], runner: BUILT },
+    Language { name: "Lua", endings: &["_proof.lua"], dir: "lua", frontend: &[], runner: BUILT },
+    Language { name: "Perl", endings: &[".proof.pl"], dir: "perl", frontend: &[], runner: &["perl", "./runner.pl"] },
+    Language { name: "C#", endings: &[".proof.cs"], dir: "csharp", frontend: &[], runner: BUILT },
+    // `crates/backends` handles these.
+    Language { name: "C and C++", endings: &[".proof.c", ".proof.cpp", ".proof.cc", ".proof.cxx", ".proof.C", ".proof.c++"], dir: "c", frontend: &[], runner: &[] },
+    Language { name: "Java", endings: &["Proof.java"], dir: "java", frontend: &[], runner: &[] },
+    // `crates/backend-kani` handles this one.
+    Language { name: "Rust", endings: &["_proof.rs"], dir: "rust", frontend: &[], runner: &[] },
+    Language { name: "Kotlin", endings: &[".proof.kt"], dir: "kotlin", frontend: &[], runner: BUILT },
+    Language { name: "Dart", endings: &["_proof.dart"], dir: "dart", frontend: &[], runner: BUILT },
+    Language { name: "Elixir", endings: &["_proof.exs"], dir: "elixir", frontend: &[], runner: BUILT },
+    Language { name: "Swift", endings: &[".proof.swift"], dir: "swift", frontend: &[], runner: BUILT },
+    Language { name: "Julia", endings: &["_proof.jl"], dir: "julia", frontend: &[], runner: BUILT },
+    Language { name: "R", endings: &["_proof.R"], dir: "r", frontend: &[], runner: BUILT },
+    Language { name: "Scala", endings: &[".proof.scala"], dir: "scala", frontend: &[], runner: BUILT },
+    Language { name: "OCaml", endings: &["_proof.ml"], dir: "ocaml", frontend: &[], runner: BUILT },
+    Language { name: "Haskell", endings: &["Proof.hs"], dir: "haskell", frontend: &[], runner: BUILT },
+    Language { name: "Zig", endings: &[".proof.zig"], dir: "zig", frontend: &[], runner: BUILT },
+];
+
+/// What a frontend found.
+pub struct Project {
+    pub module: vir::Module,
+    pub raw: Json,
+    pub errors: Vec<Problem>,
+    pub sources: Vec<PathBuf>,
+    pub runner: RunnerCommand,
+}
+pub struct Problem {
+    pub file: String,
+    pub line: u64,
+    pub message: String,
+}
+
+/// Where holdsup's own files are: next to the program, or the source tree it was built in.
+pub fn home() -> PathBuf {
+    // Found once: if the program is replaced while it runs, the system no longer knows where it was.
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(find_home).clone()
+}
+fn find_home() -> PathBuf {
+    if let Some(h) = std::env::var_os("HOLDSUP_HOME") {
+        return h.into();
+    }
+    let exe = std::env::current_exe().and_then(|p| sys::real(&p)).unwrap_or_default();
+    // Without the rest around it, as in a library's package, it is the program's own folder. Never a relative path: that would be
+    // in the project, which could bring its own solver along.
+    let own = exe.parent().map_or_else(|| PathBuf::from("/nonexistent"), Path::to_path_buf);
+    exe.ancestors().skip(1).find(|d| d.join("frontends").is_dir()).map_or(own, Path::to_path_buf)
+}
+
+/// The folder of a language's own files. A library passes its own along, as `HOLDSUP_LIBRARY=python=/path`.
+fn folder(dir: &str) -> PathBuf {
+    let set = std::env::var("HOLDSUP_LIBRARY").ok();
+    let library = set.as_deref().and_then(|s| s.split_once('=')).filter(|(l, p)| *l == dir && Path::new(p).is_absolute());
+    library.map_or_else(|| home().join("frontends").join(dir), |(_, p)| PathBuf::from(p))
+}
+
+pub fn z3() -> PathBuf {
+    chosen("HOLDSUP_Z3").unwrap_or_else(|| own("z3"))
+}
+
+/// A program that came with holdsup. Otherwise the one on `PATH`, by its name.
+fn own(name: &str) -> PathBuf {
+    let found = ["bin", ".tools/bin"].iter().find_map(|d| sys::in_folder(&home().join(d), name));
+    found.or_else(|| sys::find(name)).unwrap_or_else(|| name.into())
+}
+
+/// The second solver, for `--two-solvers`.
+pub fn cvc5() -> PathBuf {
+    chosen("HOLDSUP_CVC5").unwrap_or_else(|| own("cvc5"))
+}
+
+/// A program that the user chose, by its path or by a name that is on `PATH`.
+fn chosen(variable: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os(variable)?);
+    Some(if p.components().count() == 1 { sys::find(&p.to_string_lossy()).unwrap_or(p) } else { p })
+}
+
+impl Language {
+    fn present(&self) -> Result<(), String> {
+        let dir = folder(self.dir);
+        if dir.is_dir() {
+            return Ok(());
+        }
+        Err(format!("there is no {} here ({}). Install all of holdsup, or run it through the library for {0}, which sets HOLDSUP_LIBRARY", self.name, dir.display()))
+    }
+
+    /// What reads the code, or runs it.
+    fn start(&self, parts: &[&str], root: &Path, files: &[PathBuf], what: &str) -> Result<Start, String> {
+        let dir = folder(self.dir);
+        if parts == BUILT {
+            return if self.dir == "go" { launch::go(&dir, what) } else { launch::runner(&dir, root, files) };
+        }
+        // The arguments that name one of holdsup's own files.
+        let mut args: Vec<String> = parts[1..].iter().map(|a| if a.contains('/') { dir.join(a).display().to_string() } else { (*a).to_owned() }).collect();
+        if self.frontend.is_empty() {
+            args.extend(files.iter().map(|f| sys::slashed(f)));
+        }
+        // A library names the interpreter that runs the tests, as `HOLDSUP_PYTHON3`, since another one may lack the project's packages.
+        let set = std::env::var_os(format!("HOLDSUP_{}", parts[0].to_uppercase())).map(PathBuf::from);
+        let program = set.unwrap_or_else(|| if parts[0] == "python3" { sys::python() } else { parts[0].into() });
+        Ok(Start { program, args, env: vec![] })
+    }
+
+    /// The runner for a language without a frontend, and the contracts that it declares.
+    pub fn describe(&self, root: &Path, files: &[PathBuf]) -> Result<(Vec<vir::Contract>, Runner), String> {
+        self.present()?;
+        let s = self.start(self.runner, root, files, "runner").map_err(|e| format!("can't load the {} proof files: {e}", self.name))?;
+        // Described once as the start-up message too, because loading the project may take a while.
+        let mut runner = Runner::new(RunnerCommand { limit_memory: true, apart: self.runner == BUILT, program: s.program, args: s.args, cwd: root.to_owned(), env: s.env, timeout: Duration::from_secs(5), setup: Some(serde_json::json!({"op": "describe"})) });
+        let j = runner.describe().map_err(|e| format!("can't load the {} proof files: {e}", self.name))?;
+        if let Some(e) = j["error"].as_str() {
+            return Err(format!("can't load the {} proof files: {e}", self.name));
+        }
+        if j["protocol"] != 1 {
+            return Err(format!("the {} runner speaks another version of the protocol", self.name));
+        }
+        let mut out = Vec::new();
+        for c in j["contracts"].as_array().into_iter().flatten() {
+            out.push(contract(c).map_err(|e| format!("a {} contract is written wrongly: {e}", self.name))?);
+        }
+        Ok((out, runner))
+    }
+
+    pub fn read(&self, root: &Path, files: &[PathBuf]) -> Result<Project, String> {
+        self.present()?;
+        let s = self.start(self.frontend, root, files, "frontend")?;
+        let program = s.program;
+        let out = sys::command(&program)
+            .args(s.args)
+            .envs(s.env)
+            .arg(root)
+            .args(files)
+            .output()
+            .map_err(|e| format!("can't start `{}` to read {} files: {e}", program.display(), self.name))?;
+        if !out.status.success() {
+            return Err(format!("the {} reader stopped with an error, which is a bug in holdsup:\n{}", self.name, String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let mut j: Json = serde_json::from_slice(&out.stdout).map_err(|e| format!("the {} reader printed invalid JSON: {e}", self.name))?;
+        let module = vir::parse_project(&j["module"]).map_err(|e| format!("the {} reader made a mistake, which is a bug in holdsup: {e}", self.name))?;
+        let errors = j["errors"].as_array().into_iter().flatten().map(|e| Problem {
+            file: e["file"].as_str().unwrap_or("").to_owned(),
+            line: e["line"].as_u64().unwrap_or(1),
+            message: e["message"].as_str().unwrap_or("").to_owned(),
+        });
+        let s = self.start(self.runner, root, files, "runner")?;
+        Ok(Project {
+            module,
+            errors: errors.collect(),
+            sources: j["sources"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(PathBuf::from)).collect(),
+            runner: RunnerCommand { limit_memory: true, apart: false, program: s.program, args: s.args, cwd: root.to_owned(), env: s.env, timeout: Duration::from_secs(5), setup: j.get("setup").cloned() },
+            raw: j["module"].take(),
+        })
+    }
+}
+
+fn contract(c: &Json) -> Result<vir::Contract, String> {
+    let text = |j: &Json, k: &str| j[k].as_str().map(str::to_owned).ok_or_else(|| format!("`{k}` is missing in {j}"));
+    let nothing = |why: &str| vir::Refusal { function: String::new(), file: String::new(), line: 0, reason: why.to_owned() };
+    let rules = |k: &str| -> Result<Vec<vir::Rule>, String> {
+        let all = c[k].as_array().into_iter().flatten();
+        all.map(|r| Ok(vir::Rule { name: text(r, "name")?, text: text(r, "text")?, function: Err(nothing("only tested")) })).collect()
+    };
+    let inputs = c["inputs"].as_array().into_iter().flatten().map(|p| {
+        let name = p[0].as_str().ok_or("an input has no name")?;
+        Ok((name.to_owned(), vir::parse_domain(&p[1]).map_err(|e| format!("the range for `{name}`: {e}"))?))
+    });
+    let label = text(c, "label")?;
+    Ok(vir::Contract {
+        id: text(c, "id")?,
+        function_name: label.clone(),
+        label,
+        function: Err(nothing("only tested")),
+        file: text(c, "file")?,
+        line: c["line"].as_u64().unwrap_or(1) as u32,
+        inputs: inputs.collect::<Result<_, String>>()?,
+        requires: rules("requires")?,
+        ensures: rules("ensures")?,
+        may_fail: c["may_fail"].as_str().map(|t| vir::Rule { name: "may fail".into(), text: t.to_owned(), function: Err(nothing("only tested")) }),
+        unroll: 0,
+        timeout_ms: 0,
+        trusted: vec![],
+    })
+}
+
+/// Proof files under `paths`, by language, or only those of one language. Each path must have some.
+pub fn find(root: &Path, paths: &[String], only: Option<&str>) -> Result<Vec<(&'static Language, Vec<PathBuf>)>, String> {
+    let mut files = Vec::new();
+    let all = [".".to_owned()];
+    for p in if paths.is_empty() { &all[..] } else { paths } {
+        let full = root.join(p);
+        if !full.exists() {
+            return Err(format!("there is no `{p}`"));
+        }
+        if full.is_file() && language_of(&full).is_none() {
+            return Err(format!("`{p}` is not a proof file. Their names end with one of: {}", LANGUAGES.iter().map(|l| l.endings[0]).collect::<Vec<_>>().join(", ")));
+        }
+        let before = files.len();
+        let project = sys::real(root).map_err(|e| format!("can't read {}: {e}", root.display()))?;
+        walk(&full, only, &mut vec![project], &mut files)?;
+        if files.len() == before && !paths.is_empty() {
+            return Err(format!("there are no proof files in `{p}`"));
+        }
+    }
+    files.sort();
+    files.dedup();
+    // Links can lead to a file twice. In one Rust package that is still one file, while other packages have their own contracts from it.
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|f| {
+        let package = f.ancestors().find(|d| d.join("Cargo.toml").is_file());
+        language_of(f).is_none_or(|l| l.dir != "rust") || sys::real(f).map_or(true, |real| seen.insert((package.map(Path::to_owned), real)))
+    });
+    let mut out: Vec<(&Language, Vec<PathBuf>)> = Vec::new();
+    for f in files {
+        let l = language_of(&f).expect("only proof files are kept");
+        match out.iter_mut().find(|(o, _)| o.dir == l.dir) {
+            Some((_, fs)) => fs.push(f),
+            None => out.push((l, vec![f])),
+        }
+    }
+    Ok(out)
+}
+
+pub fn is_proof(p: &Path) -> bool {
+    language_of(p).is_some()
+}
+
+fn language_of(p: &Path) -> Option<&'static Language> {
+    let name = p.file_name()?.to_str()?;
+    LANGUAGES.iter().find(|l| l.endings.iter().any(|e| name.ends_with(e)))
+}
+
+/// Next to these settings, tools write folders with these names, and put other people's code into those. Anywhere else, a folder with
+/// such a name is the project's own.
+const MADE: &[(&str, &[&str], &[&str])] = &[
+    ("package.json", &["build", "dist"], &[]),
+    ("pyproject.toml", &["build", "dist"], &[]),
+    ("setup.py", &["build", "dist"], &[]),
+    ("go.mod", &[], &["vendor"]),
+    ("composer.json", &[], &["vendor"]),
+    ("Cargo.toml", &["target"], &["vendor"]),
+    ("pom.xml", &["target"], &[]),
+    ("build.sbt", &["target"], &[]),
+    ("build.gradle", &["build"], &[]),
+    ("build.gradle.kts", &["build"], &[]),
+    ("CMakeLists.txt", &["build"], &[]),
+    ("Makefile", &["build"], &[]),
+    ("pubspec.yaml", &["build"], &[]),
+    ("dune-project", &["_build"], &[]),
+    ("mix.exs", &["_build"], &["deps"]),
+];
+
+/// Whether git has files of this folder. Then people wrote them, whatever it is called.
+fn tracked(p: &Path, folder: &str) -> bool {
+    let out = sys::command("git").arg("-C").arg(p).args(["ls-files", "-z", "--", folder]).output();
+    out.is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
+}
+
+/// The language of a file with contracts that doesn't have the name of a proof file, such as `price_proofs.py` or `price.contract.ts`.
+fn misnamed(p: &Path, only: Option<&str>) -> Option<&'static Language> {
+    let name = p.file_name()?.to_str()?;
+    let end = &name[name.rfind('.')?..];
+    let l = LANGUAGES.iter().find(|l| l.endings.iter().any(|e| e.ends_with(end))).filter(|l| only.is_none_or(|o| o == l.dir))?;
+    let has = |text: &str, word: &str| text.to_ascii_lowercase().contains(word);
+    let (proof, java) = (has(name, "proof"), end == ".java");
+    let text = String::from_utf8(std::fs::read(p).ok()?).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    (text.contains("oldsup") && (proof && has(&text, "contract") || if java { java_contract(&text) } else { any_contract(&text, l.dir) })).then_some(l)
+}
+
+/// Whether a file gets holdsup's library, and a line of it starts with a contract. Helpers that proof files share don't have such a line.
+// ponytail: only looks at how lines start. Zig's contracts have no word of their own, so those aren't found.
+fn any_contract(text: &str, dir: &str) -> bool {
+    // Elsewhere, an indented line is in a helper, or in a text.
+    let inside = ["kotlin", "dart", "swift", "scala", "ocaml", "haskell", "csharp"].contains(&dir);
+    let library = |line: &str| {
+        let l = line.trim_start().to_ascii_lowercase();
+        let comment = ["//", "/*", "*", "--", "%"].iter().any(|c| l.starts_with(c)) || l.starts_with('#') && !l.starts_with("#include");
+        let gets = ["import", "from ", "use ", "using ", "require", "include", "library(", "open "].iter().any(|w| l.contains(w));
+        !comment && l.contains("holdsup") && (gets || l.trim_end() == "\"holdsup\"")
+    };
+    let contract = |line: &str| {
+        let l = if inside { line.trim_start_matches([' ', '\t', '[', ',']) } else { line };
+        if dir == "csharp" && l.starts_with("Proof]") {
+            return true;
+        }
+        let l = l.strip_prefix("var _ = ").unwrap_or(l);
+        // `h.contract(` and `holdsup.Contract(`
+        let l = l.split_once('.').filter(|(m, _)| !m.is_empty() && m.chars().all(|c| c.is_alphanumeric() || c == '_')).map_or(l, |(_, rest)| rest);
+        let Some(rest) = ["contract", "Contract", "CONTRACT"].iter().find_map(|w| l.strip_prefix(w)) else { return false };
+        ["(", "!(", "!{", "! {", " \"", " &", " \\&", " method(", " method "].iter().any(|s| rest.starts_with(s))
+    };
+    text.lines().any(library) && text.lines().any(contract)
+}
+
+/// Whether there is an annotation `@Contract` from holdsup outside of comments and texts.
+fn java_contract(text: &str) -> bool {
+    let named = |rest: &str| {
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("holdsup").map_or(rest, |r| r.trim_start().trim_start_matches('.').trim_start());
+        rest.strip_prefix("Contract").is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$'))
+    };
+    let code = |before: &str| {
+        let line = before.rsplit('\n').next().unwrap_or("").trim_start();
+        !["*", "/*", "//"].iter().any(|c| line.starts_with(c)) && !line.contains('"')
+    };
+    text.contains("holdsup") && text.match_indices('@').any(|(i, _)| named(&text[i + 1..]) && code(&text[..i]))
+}
+
+/// A proof file in a folder that is skipped, if one turns up soon. What a package manager fetched has those of other people.
+// ponytail: gives up after 5000 files, because a link can lead to the whole disk.
+fn skipped_proof(p: &Path, only: Option<&str>, left: &mut usize) -> Option<PathBuf> {
+    let mut inner = Vec::new();
+    for e in std::fs::read_dir(p).ok()?.flatten() {
+        *left = left.checked_sub(1)?;
+        let (path, name) = (e.path(), e.file_name());
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            let name = name.to_string_lossy();
+            if !name.starts_with('.') && !["node_modules", "__pycache__", "site-packages", "vendor", "deps"].contains(&&*name) && !path.join("pyvenv.cfg").is_file() {
+                inner.push(path);
+            }
+        } else if language_of(&path).is_some_and(|l| only.is_none_or(|o| o == l.dir)) {
+            return Some(path);
+        }
+    }
+    inner.sort();
+    inner.iter().find_map(|d| skipped_proof(d, only, left))
+}
+
+/// `above` are the real places of the project and of the folders on the way to this one. A link back to one of them would lead in circles.
+fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    if p.is_file() {
+        if language_of(p).is_some_and(|l| only.is_none_or(|o| o == l.dir)) {
+            out.push(p.components().collect());
+        }
+        return Ok(());
+    }
+    let unread = |e: std::io::Error| format!("can't look for proof files in {}: {e}", p.display());
+    above.push(sys::real(p).map_err(unread)?);
+    let by = |name: &str, fetched: bool| MADE.iter().any(|m| (if fetched { m.2 } else { m.1 }).contains(&name) && p.join(m.0).is_file());
+    let installed = |name: &str| ["node_modules", "__pycache__"].contains(&name) || by(name, true) || p.join(name).join("pyvenv.cfg").is_file();
+    for e in std::fs::read_dir(p).map_err(unread)? {
+        let e = e.map_err(unread)?;
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        // A link to a folder counts if that is in the same project. Anywhere else, it could lead to the whole disk.
+        let link = e.file_type().is_ok_and(|t| t.is_symlink()) && !e.path().is_file();
+        let to = if link { sys::real(&e.path()).ok() } else { None };
+        // CI often keeps caches in the project, and holdsup's own has copies of proof files.
+        let cache = crate::work::cache_dir().is_some_and(|c| c.file_name() == Some(&e.file_name()) && sys::real(&c).is_ok_and(|c| sys::real(&e.path()).is_ok_and(|e| e == c)));
+        if name == ".git" || cache || installed(&name) || link && to.as_ref().is_none_or(|to| above.iter().any(|d| d.starts_with(to))) {
+            continue;
+        }
+        let away = to.is_some_and(|to| !to.starts_with(&above[0]));
+        let hidden = name.starts_with('.');
+        if hidden && !(e.path().is_dir() && tracked(p, &name)) {
+            continue;
+        }
+        if away || hidden || by(&name, false) && !tracked(p, &name) {
+            if let Some(f) = skipped_proof(&e.path(), only, &mut 5000) {
+                let why = if away { "that is a link out of the project" } else if hidden { "it is in a hidden folder" } else { "a build tool made that folder, as far as git knows" };
+                eprintln!("holdsup: `{}` is not checked, because {why}. Name it to check it", sys::slashed(&f));
+            }
+            continue;
+        }
+        if e.path().is_dir() || language_of(&e.path()).is_some() {
+            walk(&e.path(), only, above, out)?;
+        } else if let Some(l) = misnamed(&e.path(), only) {
+            let p = above.last().map_or(p, |d| d).join(&*name);
+            let p = p.strip_prefix(&above[0]).unwrap_or(&p);
+            let proof = name.to_ascii_lowercase().contains("proof");
+            let hint = if proof { "If it isn't one, take `proof` out of its name" } else { "It has a contract" };
+            return Err(format!("`{}` looks like a proof file, but nothing in it would be checked: the names of those for {} must end with `{}`. {hint}", sys::slashed(p), l.name, l.endings[0]));
+        }
+    }
+    above.pop();
+    Ok(())
+}

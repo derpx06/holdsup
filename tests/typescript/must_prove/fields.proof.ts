@@ -1,0 +1,30 @@
+import { array, boolean, contract, int, nullable, object, optional } from "holdsup";
+import { chained, deeper, eitherOne, given, hasField, items, keeps, late, maybeAll, nullStays, oneOfTwo, orNothing, patternDefault, rest, shapes, sorts, sortsLast, there, twoOfADefault, twoOfAParameter, unused, when, whenAnd } from "./fields";
+
+const n = int(-3, 9);
+const some = object({ a: optional(n), b: n });
+const xs = array(n, { max: 3 });
+
+contract(given, { inputs: { o: some }, ensures: { "is a or 4": (r, { o }) => r === (o.a ?? 4) * 10 + o.b } });
+contract(chained, { inputs: { o: object({ a: optional(n), b: optional(n) }) }, ensures: { "b follows a": (r, { o }) => r === (o.a ?? 1) * 10 + (o.b ?? (o.a ?? 1) + 1) } });
+contract(deeper, { inputs: { o: object({ p: optional(object({ q: optional(n) })) }) }, ensures: { "is q or 3": (r, { o }) => r === (o.p?.q ?? 3) } });
+contract(nullStays, { inputs: { o: object({ a: nullable(n) }) }, ensures: { "null has no default": (r, { o }) => r === (o.a === null ? -1 : o.a) } });
+contract(late, { inputs: { o: some }, mayThrow: ({ o }) => o.a === undefined && o.b < 1, ensures: { "is a or b": (r, { o }) => r === (o.a ?? o.b) } });
+contract(items, { inputs: { xs }, ensures: { "by place": (r, { xs }) => r === (xs.length > 0 ? xs[0] : 5) * 100 + (xs.length > 2 ? xs[2] : xs.length > 0 ? xs[0] : 5) } });
+contract(rest, { inputs: { o: optional(object({ a: optional(n) })) }, ensures: { "is a or 4": (r, { o }) => r === (o?.a ?? 4) } });
+contract(when, { inputs: { c: boolean(), n }, ensures: { "a if c": (r, { c, n }) => r.a === (c ? n : undefined) && r.b === 1 } });
+contract(whenAnd, { inputs: { n }, ensures: { "a unless it is 0": (r, { n }) => r.a === (n === 0 ? undefined : n) } });
+contract(keeps, { inputs: { c: boolean(), n }, ensures: { "n or the first one": (r, { c, n }) => r.n === (c ? n : 1) } });
+contract(eitherOne, { inputs: { c: boolean(), n }, ensures: { "one of them": (r, { c, n }) => (c ? r.a === n && r.c === undefined : r.c === n && r.a === undefined) } });
+contract(maybeAll, { inputs: { o: nullable(object({ n })) }, ensures: { "n or the first one": (r, { o }) => r.n === (o === null ? 1 : o.n) && r.k === 2 } });
+contract(orNothing, { inputs: { o: optional(object({ n })) }, ensures: { "n or the first one": (r, { o }) => r.n === (o === undefined ? 1 : o.n) } });
+contract(there, { inputs: { c: boolean(), n }, ensures: { "only if c": (r, { c }) => r === c } });
+contract(sorts, { inputs: { xs }, ensures: { "in order, with 9 at the end": (r, { xs }) => r.length === xs.length + 1 && r.every((x, i) => i === 0 || r[i - 1] <= x) } });
+contract(sortsLast, { inputs: { xs }, ensures: { "in the other order": (r) => r.every((x, i) => i === 0 || r[i - 1] >= x) } });
+contract(shapes, { inputs: { xs }, ensures: { "a kind for each": (r, { xs }) => r.length === xs.length && r.every((s, i) => (s.kind === "dot" ? xs[i] <= 3 : s.n === xs[i] && (s.kind === "disc") === xs[i] > 5)) } });
+contract(unused, { inputs: { x: n }, ensures: { "one more": (r, { x }) => r === x + 1 } });
+contract(hasField, { inputs: { x: n }, ensures: { "is true": (r) => r } });
+contract(patternDefault, { inputs: { o: object({ a: optional(int(0, 5)) }) }, ensures: { "not negative": (r) => r >= 0 } });
+contract(twoOfADefault, { inputs: { o: object({ a: optional(object({ n, k: optional(n) })) }) }, ensures: { "both": (r, { o }) => r === (o.a ? o.a.n + (o.a.k ?? 4) : 5) } });
+contract(twoOfAParameter, { inputs: { o: optional(object({ n, k: n })) }, ensures: { "both": (r, { o }) => r === (o ? o.n + o.k : 5) } });
+contract(oneOfTwo, { inputs: { n: int(0, 9), c: boolean() }, ensures: { "the sum": (r, { n, c }) => r === (n < 2 ? n + 1 : 5) + (c ? n : 1) } });

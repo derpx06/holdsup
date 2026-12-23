@@ -1,0 +1,21 @@
+[package]
+name = "cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+backends.workspace = true
+backend-kani.workspace = true
+sys.workspace = true
+vir.workspace = true
+vir-interp.workspace = true
+engine.workspace = true
+smt.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+
+[[bin]]
+name = "holdsup"
+path = "src/main.rs"

@@ -1,0 +1,7 @@
+name: shop
+environment:
+  sdk: ^3.0.0
+dev_dependencies:
+  test: ^1.25.0
+  holdsup:
+    path: ../source

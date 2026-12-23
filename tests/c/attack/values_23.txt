@@ -1,0 +1,10 @@
+auto x=1.5; return x*2; => 2
+auto x=5000000000L; return x; => 705032704
+return 1'000'000; => 0
+return sizeof(u8"abc"[0])*10+(u8"\xff"[0]>0); => 10
+return sizeof(true); => 4
+return sizeof(nullptr); => 4
+bool b=true; return b+true == 2; => 0
+return sizeof(u8'a'); => 4
+enum E:unsigned char{A,B=255};@@ enum E e=(enum E)300; return e; => 300
+auto x=1.5; return x*2; => 2

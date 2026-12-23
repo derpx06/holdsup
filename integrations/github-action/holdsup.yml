@@ -1,0 +1,63 @@
+# Checks contracts on every pull request, and stops changes that weaken an approved contract.
+#
+# This only protects you together with the repository settings in docs/CI.md of holdsup. Without them, anyone who can write
+# to the repository can get around it.
+name: holdsup
+
+# Not `pull_request_target`: the proposed code runs here, so it must not see any secrets.
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: holdsup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps: &steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request merged into its base. The first parent is the base branch, whatever the pull request says.
+          fetch-depth: 2
+          persist-credentials: false
+      # Add the steps that install your project's own packages here, such as `npm ci --ignore-scripts`.
+      - name: Install holdsup
+        env:
+          # Repository variables (not secrets): where to get the Linux release archive, and its SHA-256.
+          URL: ${{ vars.HOLDSUP_URL }}
+          SHA256: ${{ vars.HOLDSUP_SHA256 }}
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --output "$RUNNER_TEMP/holdsup.tar.gz" "$URL"
+          echo "$SHA256  $RUNNER_TEMP/holdsup.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/holdsup"
+          tar -xzf "$RUNNER_TEMP/holdsup.tar.gz" -C "$RUNNER_TEMP/holdsup" --strip-components=1
+      - name: Check the contracts
+        env:
+          APPROVED: ${{ github.job == 'approved' && '--allow-contract-changes' || '' }}
+        # `$APPROVED` is empty or one fixed option.
+        run: '"$RUNNER_TEMP/holdsup/holdsup" gate --base HEAD^1 $APPROVED'
+
+  # Asks a person, when something was blocked. The environment `contract-changes` needs required reviewers.
+  # Broken code stays blocked, whatever they say.
+  approved:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.result == 'failure' }}
+    environment: contract-changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps: *steps
+
+  # Make this one the required check.
+  holdsup:
+    needs: [gate, approved]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GATE: ${{ needs.gate.result }}
+          APPROVED: ${{ needs.approved.result }}
+        run: test "$GATE" = success || test "$APPROVED" = success

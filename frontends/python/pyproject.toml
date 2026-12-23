@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "holdsup"
+version = "0.1.0"
+description = "Contracts for Python functions, proven for every input by holdsup"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+classifiers = ["Typing :: Typed"]
+
+[project.scripts]
+holdsup = "holdsup.__main__:main"
+
+[tool.setuptools]
+packages = ["holdsup"]
+
+[tool.setuptools.package-data]
+# The engine is only there in the packages that scripts/packages.sh makes.
+holdsup = ["py.typed", "_engine/*", "_engine/*/*"]

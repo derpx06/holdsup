@@ -1,0 +1,16 @@
+cabal-version:   2.4
+name:            holdsup
+version:         0.1.0
+synopsis:        Contracts for functions, checked by holdsup
+description:     Write what a function must always do in a proof file next to it, and check it as an ordinary test. holdsup runs the
+                 function with many inputs and reports the first one that breaks a rule.
+license:         Apache-2.0
+maintainer:      The holdsup authors
+category:        Testing
+build-type:      Simple
+
+library
+  exposed-modules:  Holdsup, Holdsup.Testing
+  other-modules:    Holdsup.Json
+  build-depends:    base >=4.16 && <5, process >=1.6 && <1.7
+  default-language: Haskell2010

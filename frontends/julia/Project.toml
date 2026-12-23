@@ -1,0 +1,6 @@
+name = "Holdsup"
+uuid = "5d0f6c8e-3a5b-4c0f-9d3c-7a4f0a7f2b61"
+version = "0.1.0"
+
+[compat]
+julia = "1.10"

@@ -1,0 +1,14 @@
+import { boolean, contract, int, oneOf } from "holdsup";
+import { fits, isKind, known, missing, more, pair, price, small, step, total, upgrade } from "./tables";
+const kind = oneOf("small", "large", "huge");
+contract(price, { inputs: { kind, n: int(0, 9) }, ensures: { "is its price": (r, { kind, n }) => r === (kind === "small" ? 5 : kind === "large" ? 9 : 20) * n } });
+contract(fits, { inputs: { kind, n: int(0, 9) }, ensures: { "is right": (r, { kind, n }) => r === (kind === "small" || n <= (kind === "large" ? 2 : 1)) } });
+contract(small, { inputs: {}, ensures: { "is 15": (r) => r === 15 } });
+contract(step, { inputs: { i: int(-2, 5) }, ensures: { "is there or zero": (r, { i }) => r === (i === 0 ? 1 : i === 1 ? 5 : i === 2 ? 10 : 0) } });
+contract(known, { inputs: { n: int(0, 20) }, ensures: { "is one of them": (r, { n }) => r === (n === 1 || n === 5 || n === 10) } });
+contract(total, { inputs: {}, ensures: { "is 23": (r) => r === 23 } });
+contract(upgrade, { inputs: { kind }, ensures: { "ends at huge": (r) => r !== "small", "one step": (r, { kind }) => (kind === "small" ? r === "large" : r === "huge") } });
+contract(more, { inputs: { kind, last: boolean() }, ensures: { "is right": (r, { kind, last }) => r === (kind === "small" ? (last ? 14 : 2) : kind === "large" ? (last ? -0.5 : -5) : 0) } });
+contract(pair, { inputs: { go: boolean(), n: int(0, 9) }, ensures: { "is right": (r, { go, n }) => r === n + (go ? 1 : 2) } });
+contract(missing, { inputs: {}, ensures: { "is 7": (r) => r === 7 } });
+contract(isKind, { inputs: {}, ensures: { "is": (r) => r } });

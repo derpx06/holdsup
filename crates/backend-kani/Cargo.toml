@@ -1,0 +1,15 @@
+[package]
+name = "backend-kani"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+backends.workspace = true
+engine.workspace = true
+sys.workspace = true
+vir.workspace = true
+vir-interp.workspace = true
+num-bigint.workspace = true
+serde_json.workspace = true

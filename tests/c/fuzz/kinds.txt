@@ -1,0 +1,249 @@
+== old
+\) \+ \(uint32_t\)
+\) - \(uint32_t\)
+\) \* \(uint32_t\)
+\(uint32_t\)\(.*\) & \(uint32_t\)
+\(uint32_t\)\(.*\) \| \(uint32_t\)
+\(uint32_t\)\(.*\) \^ \(uint32_t\)
+\([a-z]\w* [&|^] [a-z]\w*\)
+ / \(\(
+ % \(\(
+\(uint32_t\).* << \(.* & 31
+\(uint32_t\).* >> \(.* & 31
+\(\(int32_t\)\([a-z]+\) >> 
+ \? .* : (?!&t)
+\(xs\[\(
+\(int8_t\)\(
+\(uint16_t\)\((?!.*/ 4)
+\(int16_t\)\((?!.* / (4|3|0\.7)\)\))
+h0\(
+h1\(
+\(uint64_t\)\(.*\) \* \(uint32_t\)\(.*>> 9
+&&
+\|\|
+\(int\)\(floor\(
+\(int\)\(ceil\(
+\(int\)\(trunc\(
+\(int\)\(round\(
+\(int\)\(rint\(
+\(int\)\(fabs\(
+\* 0\.37 > \(float\)
+\*\(xs \+ 
+\(~\(
+\(!\(
+sizeof\(
+\) < \(
+\) <= \(
+\) == \(
+\) != \(
+\) > \(
+(^|[;{}] )r = 
+[;{}] ?s\.a = 
+xs\[.* & 3\] = 
+p = \(.*\? &s : &t; p->b = 
+gs \+= 
+if \(.*\) \{ .* \} else \{
+for \(int j = 0
+if \(r == 3\) break;
+if \(r & 1\) continue;
+switch \(.* case 0: .* break; case 2: .* default: 
+t = s; t\.a\+\+
+memcpy\(ys, xs
+d = \(double\)\(uint16_t\).* / 4; r \+= 
+/ 4; r -= 
+/ 4; r \^= 
+/ 4; r \|= 
+== wide
+\(uint32_t\)\(.*\) \+ \(uint32_t\)
+\(uint32_t\)\(.*\) - \(uint32_t\)
+\(uint32_t\)\(.*\) \* \(uint32_t\)
+% 1000\) \+ \(int\)
+% 1000\) - \(int\)
+% 1000\) \* \(int\)
+% 1000\) & \(int\)
+% 1000\) \| \(int\)
+% 1000\) \^ \(int\)
+\(\(uint64_t\)\(.*\) \* 
+ / \(\(.* & 7\) \+ 1\)
+ % \(\(.* & 7\) \+ 1\)
+% 1000\) / (-3|7|-10)
+% 1000\) % (-3|7|-10)
+\(uint32_t\)\(.*\) << \(.* & 31\)
+\(uint32_t\)\(.*\) >> \(.* & 31\)
+\(\(long long\)\(.*\) >> \(.* & 63\)
+\(~\(
+\(-\(int\)\(\(
+\(\+\(
+\(!\([\w.]+\)\)
+\([a-z0-9]\w* [&|^] [a-z0-9]\w*\)
+\(unsigned\)clip\(
+(int|int8_t|long)>?\)?\(clip\(
+TABLE\[\(.* & 3\]
+\(int\)WORDS\[
+strlen\(WORDS\[
+strcmp\(WORDS
+sizeof\((?!xs|s\.xs|grid|r\))
+\(int\)\(level\(
+\(\(int\)level\(.*[-+*] 3\)
+STEPS\[
+mix\(
+twist\(
+depth\(
+__builtin_isnan
+\((d|e|s\.d) (<|<=|>|>=|==|!=) (d|e|s\.d|\d*\.\d\S*)\)
+__builtin_popcount\(
+__builtin_popcountl\(
+__builtin_popcountll\(
+__builtin_bswap16
+__builtin_bswap32
+__builtin_bswap64
+__builtin_expect
+__builtin_inff?\(
+__builtin_huge_valf?\(
+__builtin_nanf?\(
+\(xs\[\(
+\*\(xs \+ 
+grid\[\(.*\) & 1\]\[\(
+\(int\)\(&xs\[.* - xs\)
+\(int\)\(q == xs \+ 
+\(int\)\(p [=!]= &s\.in\)
+sizeof\((xs|xs\[0\]|s\.xs|grid\[0\]|grid|r)\)
+\(int\)\(s\.l == 
+sum\(xs, 4\)
+first\(&s\)
+flip\(
+memcmp\(xs, more
+\) && \(
+\) \|\| \(
+\(!\([\w.]+ [<=>]
+\(double\)\((a|b|r|k|gs)\)
+\(float\)\((a|b|r|k|gs)\)
+\(float\)\((d|e|s\.d)\)
+(d|e|s\.d|\.\d+f?) [-+*] (d|e|s\.d|\d*\.\d)
+\(-(d|e|s\.d)\)
+ / (4|0\.5|3\.0|-2\.0f)\)
+\? \(double\).* : \(double\)
+[;{}] r = |^r = 
+r \+= .*;
+r -= 
+r \*= 
+r &= 
+r \|= 
+r \^= 
+r <<= 
+r >>= 
+k /= 
+k %= 
+(^|[;{}] )k (\+=|\|=) 
+xs\[\(.* & 3\] = 
+grid\[1\]\[\(.*\) & 1\] = 
+s\.in\.[ab] = 
+(^|[;{}] )s\.xs\[
+p = .*\? &s\.in : &t\.in; p->b = 
+gs (=|\+=|\^=) 
+t = s; t\.in\.a\+\+
+(^|[;{}] )(r\+\+|\+\+r|k--|--k|xs\[1\]\+\+|p->a--);
+r \+= xs\[1\](\+\+|--);
+(put\(&|k = |xs\[3\] = |grid\[0\]\[1\] = )
+grid\[0\]\[1\] = 
+(^|[;{}] )d = 
+(^|[;{}] )e (\+=|\*=|=) \(float\)
+k = clip\(
+flag = 
+memcpy\(more, xs
+(memcpy\(&t, &s|[;{}] t = s; (?!t\.in)|^t = s;$)
+memset\(more
+s\.l = level\(
+heap\[\(.*\) & 1\] = 
+q = &xs\[
+assert\(
+\{ [\w ]+ v = .*; [\w ]+ k = v; r \+= k; \}
+memmove\(
+strcpy\(.*strcat\(
+strncpy\(
+strncmp\(
+_add_overflow
+_sub_overflow
+_mul_overflow
+if \(.* && (p|!q|heap)\) r\+\+;
+fallthrough
+for \(int i = 0, j = 5
+if \(.*\) \{ .* \}(?! else)
+\} else \{
+for \(int j = 0
+if \(.*\) break;
+if \(.*\) continue;
+while \(n < 3\)
+do \{
+switch \(.* & 3\) \{ case 0: 
+switch \(level\(
+free\(heap\); return 
+(\(bool\)|<bool>)\(
+stepped\(
+\*&xs\[
+\{ (int8_t|short|signed char|char|uint8_t) w = .*(\+\+|--)
+xs_t \*z = &xs\[
+struct Inner v = flip
+__builtin_nan
+== wide c
+isinf\(
+NAN
+\*item\(grid
+(?<![\w\]])\(gs, 
+flag = \(?-?(d|e|s\.d|\d*\.\d)
+\(int\)s\.l\b(?! ==)
+\b(abs|labs|llabs)\(
+isnan\(
+floor\(
+ceil\(
+trunc\(
+round\(
+rint\(
+nearbyint\(
+fabs\(
+(floorf|ceilf|fabsf|truncf|roundf|rintf|nearbyintf)\(
+(fmin|fmax)\(
+(fminf|fmaxf)\(
+u\.i = .*; r \^= u\.bytes\[
+u\.bytes\[.*\] = .*; k \^= u\.i
+u\.i = .*; r \+= u\.high
+calloc\(.*realloc\(
+t = \(struct Outer\)
+swap\(&xs
+put\(&xs
+goto end
+\? [a-z]\w* : 
+== wide c++
+__builtin_isinf\(
+static_cast<
+__builtin_fabs\(
+__builtin_fabsf\(
+c\.get\(
+c\.size\(
+kind == Kind::
+static_cast<int>\(kind\)
+inner::plus\(\w+\)
+, 3\)
+LIMIT
+int\(xs\[1\]\)
+unwrap\(
+Counter\(.*\)\.get\(1\)
+flag = (true|false);
+times\(2u\)
+c\.add\(
+bump\(k
+kind = .*\? Kind::A : Kind::B
+Counter c2 = c
+\? (static_cast<int>|\(int\))\(
+cell\(.*\) (=|\+=|\^=) 
+uint32_t &z = cell\(
+kind = static_cast<Kind>\(
+\? r : cell\(1\)\) \+= 7
+0\.5 \+ \(.* \? 
+== wide c23
+\+ (true|false)\)
+-(true|false) \* 3
+\? true : false
+!= nullptr
+n = nullptr
+flag = (true|false);

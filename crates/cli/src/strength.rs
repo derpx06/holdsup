@@ -1,0 +1,291 @@
+//! How much does a contract notice? Plants small bugs in the model of the function, one at a time, and checks the contract again.
+
+use crate::show::{Style, value};
+use crate::work::{Found, Settings};
+use engine::check::{breaks_on_samples, check_contract};
+use engine::relate::{Difference, differ};
+use engine::runner::ModelProgram;
+use engine::{Options, Verdict};
+use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// More than this per contract takes long and says little more.
+const MOST: usize = 60;
+
+pub struct Strength {
+    pub id: String,
+    pub function: String,
+    /// Why nothing was tried.
+    pub skipped: Option<String>,
+    pub caught: usize,
+    pub undecided: usize,
+    /// Changes that make no difference for any allowed input.
+    pub harmless: usize,
+    pub missed: Vec<Missed>,
+}
+pub struct Missed {
+    pub line: u64,
+    pub change: String,
+    pub example: Difference,
+}
+
+impl Strength {
+    fn tried(&self) -> usize {
+        self.caught + self.missed.len()
+    }
+    pub fn to_json(&self) -> Json {
+        let missed: Vec<Json> = self.missed.iter().map(|m| json!({"line": m.line, "change": m.change, "input": m.example.input, "correct": m.example.results.0, "accepted": m.example.results.1})).collect();
+        json!({"id": self.id, "function": self.function, "skipped": self.skipped, "caught": self.caught, "missed": missed, "undecided": self.undecided, "harmless": self.harmless})
+    }
+    pub fn text(&self, st: Style) -> String {
+        if let Some(why) = &self.skipped {
+            return format!("{} {}\n    {why}\n", st.dim("· SKIPPED"), st.bold(&self.id));
+        }
+        let (v, word) = if self.missed.is_empty() { (Verdict::Proven, "✓ STRONG ") } else { (Verdict::Bounded, "~ WEAK   ") };
+        let mut out = format!("{} {}\n    {} of {} deliberate bugs caught", st.verdict(v, word), st.bold(&self.id), self.caught, self.tried());
+        if self.undecided > 0 {
+            out += &format!(", {} undecided", self.undecided);
+        }
+        out.push('\n');
+        // One example per line of code says enough.
+        let mut lines = BTreeSet::new();
+        for m in self.missed.iter().filter(|m| lines.insert(m.line)).take(5) {
+            let args = m.example.input.as_object().into_iter().flatten().map(|(k, v)| format!("{k}: {}", value(v))).collect::<Vec<_>>().join(", ");
+            let did = |r: &Option<Json>| r.as_ref().map_or("failed".to_owned(), |r| format!("returned {}", value(r)));
+            out += &format!("    If {}({args}) {}, this contract would still pass. Now it {}.\n", self.function, did(&m.example.results.1), did(&m.example.results.0));
+            out += &format!("      {}\n", st.dim(&format!("line {}: {}", m.line, m.change)));
+        }
+        out
+    }
+}
+
+pub fn run(found: Found, set: &Settings) -> Result<Vec<Strength>, String> {
+    let o = Options { solver: set.solver()?, timeout: Some(set.timeout.unwrap_or(Duration::from_secs(3))), samples: 200, agreement: 1, exhaustive: 20_000, try_unread: 0 };
+    let mut out = Vec::new();
+    for (lang, files) in found {
+        if lang.frontend.is_empty() {
+            out.push(Strength { id: lang.name.into(), function: String::new(), skipped: Some("holdsup can't read this language, so it can't change the code".into()), caught: 0, undecided: 0, harmless: 0, missed: vec![] });
+            continue;
+        }
+        let p = lang.read(&set.root, &files)?;
+        for i in 0..p.module.contracts.len() {
+            out.push(one(&p.raw, &p.module, i, &o));
+        }
+    }
+    Ok(out)
+}
+
+fn one(raw: &Json, m: &vir::Module, index: usize, o: &Options) -> Strength {
+    let c = &m.contracts[index];
+    let mut s = Strength { id: c.id.clone(), function: c.label.clone(), skipped: None, caught: 0, undecided: 0, harmless: 0, missed: vec![] };
+    let holds = |v: Verdict| matches!(v, Verdict::Proven | Verdict::Bounded);
+    let first = check_contract(m, c, o, &mut ModelProgram(m));
+    if let Some(r) = first.iter().find(|r| !holds(r.verdict)) {
+        s.skipped = Some(format!("\"{}\" is {}, so there is nothing to measure yet", r.rule, r.verdict.name()));
+        return s;
+    }
+    let mut changes = mutations(raw, &c.function_name);
+    let step = changes.len().div_ceil(MOST).max(1);
+    changes = changes.into_iter().step_by(step).collect();
+
+    let (next, tally) = (AtomicUsize::new(0), Mutex::new(&mut s));
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while let Some(ch) = changes.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let result = attempt(raw, c, ch, index, o);
+                    let mut s = tally.lock().expect("no panic");
+                    match result {
+                        Outcome::Caught => s.caught += 1,
+                        Outcome::Harmless => s.harmless += 1,
+                        Outcome::Undecided => s.undecided += 1,
+                        Outcome::Missed(example) => s.missed.push(Missed { line: ch.line, change: ch.what.clone(), example }),
+                    }
+                }
+            });
+        }
+    });
+    s.missed.sort_by(|a, b| (a.line, &a.change).cmp(&(b.line, &b.change)));
+    if s.tried() + s.undecided == 0 {
+        s.skipped = Some("there is nothing in this function to change that would make a difference".into());
+    }
+    s
+}
+
+enum Outcome {
+    Caught,
+    Harmless,
+    Undecided,
+    Missed(Difference),
+}
+
+fn attempt(raw: &Json, c: &vir::Contract, ch: &Change, index: usize, o: &Options) -> Outcome {
+    // The changed copy gets names of its own, so that rules which call the same helpers keep the real ones.
+    let mut j = raw.clone();
+    let functions = j["functions"].as_array_mut().expect("a list");
+    let mut copies: Vec<Json> = functions.iter().filter(|f| ch.reach.iter().any(|r| f["name"] == r.as_str())).cloned().collect();
+    for f in &mut copies {
+        if f["name"] == ch.function.as_str() {
+            *f.pointer_mut(&ch.at).expect("found there") = ch.new.clone();
+        }
+        let name = format!("{}\u{1}", f["name"].as_str().unwrap_or(""));
+        f["name"] = json!(name);
+        point_to_copies(&mut f["body"], &ch.reach);
+    }
+    let changed = format!("{}\u{1}", c.function_name);
+    functions.extend(copies);
+    let Ok(both) = vir::parse_module(&j) else { return Outcome::Undecided };
+    let Some(g) = both.functions.iter().position(|f| f.name == changed) else { return Outcome::Undecided };
+    let original = &both.contracts[index];
+    let mutant = vir::Contract { function: Ok(g), ..original.clone() };
+    let mut m2 = both.clone();
+    m2.contracts[index] = mutant.clone();
+    match breaks_on_samples(&m2, &mutant, 500) {
+        Some(true) => return Outcome::Caught,
+        None => return Outcome::Undecided,
+        Some(false) => {}
+    }
+    let reports = check_contract(&m2, &mutant, o, &mut ModelProgram(&m2));
+    if reports.iter().any(|r| r.verdict == Verdict::Broken) {
+        return Outcome::Caught;
+    }
+    match differ(&both, original, g, &o.solver, o.timeout.expect("set"), o.exhaustive) {
+        Some(None) => Outcome::Harmless,
+        Some(Some(d)) if reports.iter().all(|r| r.verdict == Verdict::Proven) => Outcome::Missed(d),
+        _ => Outcome::Undecided,
+    }
+}
+
+fn point_to_copies(j: &mut Json, reach: &[String]) {
+    match j {
+        Json::Array(xs) => xs.iter_mut().for_each(|x| point_to_copies(x, reach)),
+        Json::Object(o) => {
+            for (k, v) in o.iter_mut() {
+                match v {
+                    Json::String(f) if k == "call" && reach.contains(f) => f.push('\u{1}'),
+                    _ => point_to_copies(v, reach),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+struct Change {
+    function: String,
+    /// Every function that the changed one is reached through.
+    reach: Vec<String>,
+    /// Where in the function's JSON.
+    at: String,
+    new: Json,
+    line: u64,
+    what: String,
+}
+
+fn mutations(raw: &Json, target: &str) -> Vec<Change> {
+    let functions = raw["functions"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut reach = vec![target.to_owned()];
+    let mut i = 0;
+    while i < reach.len() {
+        if let Some(f) = functions.iter().find(|f| f["name"] == reach[i].as_str()) {
+            calls(&f["body"], &mut reach);
+        }
+        i += 1;
+    }
+    let mut out = Vec::new();
+    for f in functions.iter().filter(|f| reach.iter().any(|r| f["name"] == r.as_str())) {
+        let mut found = Vec::new();
+        visit(&f["body"], "/body".into(), f["line"].as_u64().unwrap_or(0), &mut found);
+        out.extend(found.into_iter().map(|(at, new, line, what)| Change { function: f["name"].as_str().unwrap_or("").to_owned(), reach: reach.clone(), at, new, line, what }));
+    }
+    out
+}
+
+fn calls(j: &Json, out: &mut Vec<String>) {
+    match j {
+        Json::Array(xs) => xs.iter().for_each(|x| calls(x, out)),
+        Json::Object(o) => {
+            if let Some(f) = o.get("call").and_then(Json::as_str)
+                && !out.iter().any(|x| x == f)
+            {
+                out.push(f.to_owned());
+            }
+            o.values().for_each(|v| calls(v, out));
+        }
+        _ => {}
+    }
+}
+
+const SWAPS: &[(&str, &str, &str)] = &[
+    ("lt", "le", "`<=` instead of `<`"),
+    ("le", "lt", "`<` instead of `<=`"),
+    ("add", "sub", "`-` instead of `+`"),
+    ("sub", "add", "`+` instead of `-`"),
+    ("mul", "add", "`+` instead of `*`"),
+    ("div", "mul", "`*` instead of `/`"),
+    ("floor", "ceil", "rounding up instead of down"),
+    ("ceil", "floor", "rounding down instead of up"),
+    ("js_round", "floor", "rounding down instead of to the nearest"),
+    ("js_min", "js_max", "the larger instead of the smaller"),
+    ("js_max", "js_min", "the smaller instead of the larger"),
+];
+
+type Spot = (String, Json, u64, String);
+
+fn visit(j: &Json, at: String, line: u64, out: &mut Vec<Spot>) {
+    match j {
+        Json::Array(xs) => xs.iter().enumerate().for_each(|(i, x)| visit(x, format!("{at}/{i}"), line, out)),
+        Json::Object(o) => {
+            let line = o.get("line").and_then(Json::as_u64).unwrap_or(line);
+            let mut add = |new: Json, what: &str| out.push((at.clone(), new, line, what.to_owned()));
+            let with = |k: &str, v: Json| {
+                let mut n = o.clone();
+                n.insert(k.into(), v);
+                Json::Object(n)
+            };
+            if let Some((kind, name)) = o.get("op").and_then(Json::as_str).and_then(|s| s.split_once('.')) {
+                if let Some((_, new, what)) = SWAPS.iter().find(|s| s.0 == name) {
+                    add(with("op", json!(format!("{kind}.{new}"))), what);
+                }
+                if name == "eq" {
+                    add(json!({"op": "bool.not", "args": [j]}), "\"different\" instead of \"equal\"");
+                }
+            }
+            for (k, other, what) in [("and", "or", "\"or\" instead of \"and\""), ("or", "and", "\"and\" instead of \"or\"")] {
+                if let Some(x) = o.get(k) {
+                    add(json!({other: x}), what);
+                }
+            }
+            if let Some(Json::Array(x)) = o.get("cond") {
+                add(json!({"cond": [x[0], x[2], x[1]]}), "a choice the wrong way round");
+            }
+            if o.contains_key("then") {
+                add(with("then", o.get("else").cloned().unwrap_or(json!([]))), "a branch left out");
+            }
+            if let Some(b) = o.get("bool").and_then(Json::as_bool) {
+                add(json!({"bool": !b}), "true and false swapped");
+            }
+            if let Some(i) = o.get("int").and_then(Json::as_str).and_then(|s| s.parse::<i64>().ok()).and_then(|i| i.checked_add(1)) {
+                add(json!({"int": i.to_string()}), &format!("{i} instead of {}", i - 1));
+            }
+            if let Some(x) = o.get("f64").and_then(Json::as_str).and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok()).map(f64::from_bits)
+                && x + 1.0 != x
+            {
+                add(json!({"f64": format!("0x{:016x}", (x + 1.0).to_bits())}), &format!("{} instead of {x}", x + 1.0));
+            }
+            if let (Some(x), Some(_)) = (o.get("set"), o.get("value")) {
+                add(with("value", json!({"var": x})), "an assignment left out");
+            }
+            for (k, v) in o {
+                // A loop that never moves on would only tell us that it never ends.
+                if !matches!(k.as_str(), "step" | "type" | "elem" | "none") {
+                    visit(v, format!("{at}/{}", k.replace('~', "~0").replace('/', "~1")), line, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}

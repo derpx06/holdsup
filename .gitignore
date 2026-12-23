@@ -1,0 +1,8 @@
+.tools/
+target/
+node_modules/
+.holdsup/
+__pycache__/
+*.log
+dist/
+obj/

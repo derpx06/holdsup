@@ -1,0 +1,9 @@
+(lang dune 3.0)
+(name holdsup)
+(version 0.1.0)
+(license Apache-2.0)
+(generate_opam_files true)
+(package
+ (name holdsup)
+ (synopsis "Contracts for functions, checked by holdsup")
+ (depends (ocaml (>= 4.14))))

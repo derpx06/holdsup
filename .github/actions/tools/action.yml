@@ -1,0 +1,90 @@
+# The tools of every language, on every system that has them. What GitHub's machines bring along is used as it is: Node, Python, Go, Ruby,
+# Perl, .NET, Java and Kotlin everywhere, Swift on Linux and macOS, Julia and PHP on most.
+name: tools
+description: Installs the tools of every language
+runs:
+  using: composite
+  steps:
+    - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+    - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+      with:
+        otp-version: "28"
+        elixir-version: "1.19"
+    - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+      with:
+        version: "1.12"
+    - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        version: 0.17.1
+        use-cache: false
+    - uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3.9.1
+      with:
+        ocaml-compiler: "5.3"
+        dune-cache: false
+    - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+      if: runner.os == 'macOS' || runner.arch == 'ARM64'
+      with:
+        ghc-version: "9.10"
+    - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
+      if: runner.os == 'macOS'
+    - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+      if: runner.os == 'Windows'
+      with:
+        swift-version: swift-6.2-release
+        swift-build: 6.2-RELEASE
+    - name: Go on with what setup-ocaml installed, outside of opam
+      shell: bash
+      run: |
+        for p in ocamlopt x86_64-w64-mingw32-gcc; do
+          at=$(opam exec -- bash -c "command -v $p") || continue
+          at=$(dirname "$at")
+          if [ "$RUNNER_OS" = Windows ]; then at=$(cygpath -w "$at"); fi
+          echo "$at" >> "$GITHUB_PATH"
+        done
+    - name: Lua, PHP and R
+      shell: bash
+      run: |
+        case $RUNNER_OS in
+          Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends lua5.4 r-base-core ;;
+          macOS) brew install lua && { command -v php || brew install php; } ;;
+          Windows)
+            'C:\msys64\usr\bin\pacman.exe' -Sy --noconfirm mingw-w64-ucrt-x86_64-lua
+            mkdir -p "$RUNNER_TEMP/lua" && cp /c/msys64/ucrt64/bin/lua*.{exe,dll} "$RUNNER_TEMP/lua/"
+            cygpath -w "$RUNNER_TEMP/lua" >> "$GITHUB_PATH"
+            ;;
+        esac
+    - name: Scala
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP"
+        curl --fail --silent --show-error --location --proto '=https' --retry 5 -o scala.tar.gz https://github.com/scala/scala3/releases/download/3.7.4/scala3-3.7.4.tar.gz
+        echo "0f901a029dea183c42d674de6676fc3c5aae7ffd1db95accceada49ea6901e59  scala.tar.gz" > scala.sum
+        if command -v sha256sum > /dev/null; then sha256sum -c scala.sum; else shasum -a 256 -c scala.sum; fi
+        tar -xzf scala.tar.gz
+        at=$PWD/scala3-3.7.4/bin
+        if [ "$RUNNER_OS" = Windows ]; then at=$(cygpath -w "$at"); fi
+        echo "$at" >> "$GITHUB_PATH"
+    - name: CBMC and JBMC
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP"
+        get() {
+          curl --fail --silent --show-error --location --proto '=https' --retry 5 -o "$1" "https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/$1"
+          echo "$2  $1" | sha256sum -c -
+        }
+        case $RUNNER_OS-$RUNNER_ARCH in
+          Linux-X64) file=ubuntu-24.04-cbmc-6.11.0-Linux.deb sum=b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8 ;;
+          Linux-ARM64) file=ubuntu-24.04-arm64-cbmc-6.11.0-Linux.deb sum=9eb8f41a7dcda8eac6338b8367d77831431f767691e4535209925bd85e315ae7 ;;
+          Windows-X64) file=cbmc-6.11.0-win64.msi sum=8dcb29c2e91329898ecde5b79198dad2f4b5ebc5cb6b7d15e892c4fe26c6ea53 ;;
+          macOS-*) brew install cbmc; exit ;;
+        esac
+        get "$file" "$sum"
+        if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y "./$file"; exit; fi
+        # Unpacks it without installing anything.
+        MSYS2_ARG_CONV_EXCL='*' msiexec.exe /a "$(cygpath -w "$file")" /qn "TARGETDIR=$(cygpath -w "$PWD/cbmc")"
+        cygpath -w "$(dirname "$(find "$PWD/cbmc" -name jbmc.exe)")" >> "$GITHUB_PATH"
+    - name: Kani
+      # It has no version for Windows.
+      if: runner.os != 'Windows'
+      shell: bash
+      run: cargo install --locked --version 0.68.0 kani-verifier && cargo kani setup

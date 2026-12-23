@@ -1,0 +1,474 @@
+//! The commands around `check`: replay and the tests it leaves behind, explain, init, doctor and the MCP server.
+
+use serde_json::{Value as Json, json};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn project(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("commands-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("price.ts"), "export function off(price: number, cut: number): number {\n  return price - cut;\n}\n").unwrap();
+    std::fs::write(
+        dir.join("price.proof.ts"),
+        "import { contract, int } from \"holdsup\";\nimport { off } from \"./price\";\ncontract(off, { inputs: { price: int(0, 9), cut: int(0, 9) }, ensures: { \"it's \\\"never\\\" negative\": (r) => r >= 0, \"a number\": (r) => r === r } });\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("price.py"), "def off(price: int, cut: int) -> int:\n    return price - cut\n").unwrap();
+    std::fs::write(
+        dir.join("price_proof.py"),
+        "from holdsup import contract, ints\nfrom price import off\n\ncontract(off, inputs={\"price\": ints(0, 9), \"cut\": ints(0, 9)}, ensures={\"never negative\": lambda result: result >= 0})\n",
+    )
+    .unwrap();
+    dir
+}
+
+fn holdsup(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(dir).args(args).output().unwrap();
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+/// Runs a generated test as a user would, with `holdsup` on the path.
+fn passes(dir: &Path, program: &str, args: &[&str]) -> bool {
+    // With a drive letter, which Node needs and a Windows program that was built on Linux doesn't have here.
+    let bin = std::path::absolute(env!("CARGO_BIN_EXE_holdsup")).unwrap();
+    let bin = bin.parent().unwrap();
+    let path = std::env::join_paths([bin.to_path_buf()].into_iter().chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let out = Command::new(program).current_dir(dir).env("PATH", path).args(args).output().unwrap();
+    println!("{program}: {}\n{}{}", out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    out.status.success()
+}
+
+#[test]
+fn a_failing_input_becomes_a_test_that_passes_once_the_code_is_fixed() {
+    let d = project("tests");
+    let (code, text, _) = holdsup(&d, &["check"]);
+    assert_eq!(code, 1);
+    assert!(text.contains(".holdsup/repro/off-1.test.mjs") && text.contains(".holdsup/repro/off_2_test.py"), "{text}");
+    let js = ["--test", ".holdsup/repro/off-1.test.mjs"];
+    let py = "import runpy\nfor k, f in runpy.run_path('.holdsup/repro/off_2_test.py').items():\n    if k.startswith('test_'): f()";
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    assert!(!passes(&d, "node", &js) && !passes(&d, python, &["-c", py]));
+    std::fs::write(d.join("price.ts"), "export function off(price: number, cut: number): number {\n  return Math.max(0, price - cut);\n}\n").unwrap();
+    std::fs::write(d.join("price.py"), "def off(price: int, cut: int) -> int:\n    return max(0, price - cut)\n").unwrap();
+    assert!(passes(&d, "node", &js) && passes(&d, python, &["-c", py]));
+}
+
+#[test]
+fn replay_refuses_what_it_can_not_judge() {
+    let d = project("replay");
+    let id = "price.proof.ts#off/it-s-never-negative";
+    assert_eq!(holdsup(&d, &["replay", id, r#"{"price": 1, "cut": 2}"#]).0, 1);
+    assert_eq!(holdsup(&d, &["replay", id, r#"{"price": 2, "cut": 1}"#]).0, 0);
+    assert_eq!(holdsup(&d, &["replay", "price.proof.ts#off/never-fails", r#"{"price": 1, "cut": 2}"#]).0, 0);
+    // From standard input, too.
+    let piped = |text: &str| {
+        let mut p = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).args(["replay", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        p.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        p.wait().unwrap().code().unwrap()
+    };
+    assert_eq!(piped(&json!([id, {"price": 1, "cut": 2}]).to_string()), 1);
+    assert_eq!(piped(&json!([id, {"price": 2, "cut": 1}]).to_string()), 0);
+    for bad in ["", "[]", "{", &json!([id]).to_string(), &json!([id, {}]).to_string()] {
+        assert_eq!(piped(bad), 3, "{bad}");
+    }
+    for (id, input) in [(id, "{"), (id, "{}"), (id, r#"{"price": "x", "cut": 1}"#), (id, r#"{"price": 1}"#), (id, r#"{"price": 1, "cut": 1, "more": 1}"#), (id, r#"{"price": 1, "cut": 10}"#), (id, "[1, 2]"), ("price.proof.ts#off/gone", r#"{"price": 1, "cut": 1}"#), ("price.proof.ts#gone/x", r#"{"price": 1, "cut": 1}"#), ("off", "{}")] {
+        let (code, out, err) = holdsup(&d, &["replay", id, input]);
+        assert!(code == 3 && out.is_empty() && !err.is_empty(), "{id} {input}: {code} {out} {err}");
+    }
+}
+
+/// Languages whose proofs another verifier does. It isn't needed for this.
+fn replays(language: &str, contract: &str) {
+    let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(language);
+    let run = |id: &str, input: &str| holdsup(&d, &["replay", &format!("{contract}{id}"), input]);
+    let (code, out, err) = run("/never-negative", r#"{"price": 0, "off": 1}"#);
+    assert!(code == 1 && out.contains("returned -1"), "{code} {out} {err}");
+    assert_eq!(run("/never-negative", r#"{"price": 5, "off": 1}"#).0, 0);
+    assert_eq!(run("/never-fails", r#"{"price": 0, "off": 1}"#).0, 0);
+    for (id, input) in [("/gone", r#"{"price": 5, "off": 1}"#), ("x/never-negative", r#"{"price": 5, "off": 1}"#), ("/never-negative", r#"{"price": -1, "off": 1}"#), ("/never-negative", r#"{"price": 5}"#)] {
+        let (code, out, err) = run(id, input);
+        assert!(code == 3 && out.is_empty() && !err.is_empty(), "{id} {input}: {code} {out} {err}");
+    }
+}
+
+#[test]
+fn replays_rust() {
+    replays("rust", "src/discount_proof.rs#apply_discount");
+}
+
+#[test]
+fn replays_java() {
+    replays("java", "src/test/java/shop/DiscountProof.java#apply");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn replays_c() {
+    replays("c", "discount.proof.c#apply_discount");
+    let d = project("replay_c");
+    let proof = "#include <holdsup.h>\nstatic int at(const int *xs, int i) { return xs[i]; }\n\
+        CONTRACT(read) { INT(int, i, 0, 9); int xs[4] = {1, 2, 3, 4}; CALL(r, at(xs, i)); ENSURES(\"positive\", r > 0); }\n\
+        CONTRACT(half) { INT(int, x, -3, 3); CALL(r, 12 / x); ENSURES(\"any\", r == r); }\n";
+    std::fs::write(d.join("read.proof.c"), proof).unwrap();
+    // No prover is needed.
+    let run = |id: &str, input: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("HOLDSUP_CBMC", "/nowhere/cbmc").args(["replay", id, input]).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    for (id, input, code, says) in [
+        ("read.proof.c#read/never-fails", r#"{"i": 3}"#, 0, "returned 4"),
+        ("read.proof.c#read/never-fails", r#"{"i": 4}"#, 1, "failed with"),
+        ("read.proof.c#read/positive", r#"{"i": 3}"#, 0, "returned 4"),
+        ("read.proof.c#half/never-fails", r#"{"x": 0}"#, 1, "division by zero"),
+        ("read.proof.c#half/never-fails", r#"{"x": 5}"#, 3, ""),
+    ] {
+        let (c, out, err) = run(id, input);
+        assert!(c == code && out.contains(says), "{id} {input}: {c} {out} {err}");
+    }
+    // The runner alone can't be trusted with code that is refused.
+    std::fs::write(d.join("read.proof.c"), proof.replace("return xs[i];", "__asm__(\"\"); return xs[i];")).unwrap();
+    let (code, out, err) = run("read.proof.c#read/never-fails", r#"{"i": 3}"#);
+    assert!(code == 3 && out.is_empty() && err.contains("assembly"), "{code} {out} {err}");
+}
+
+#[test]
+fn explain_says_what_happened_and_lists_ids_when_there_is_no_such_result() {
+    let d = project("explain");
+    let (code, text, _) = holdsup(&d, &["explain", "price.proof.ts#off/it-s-never-negative"]);
+    assert!(code == 0 && text.contains("off(price: 0, cut: 1) returned -1") && text.contains("fix the function"), "{text}");
+    let (code, text, _) = holdsup(&d, &["explain", "price.proof.ts#off"]);
+    assert!(code == 0 && text.contains("PROVEN") && text.contains("BROKEN"), "{text}");
+    let (code, _, err) = holdsup(&d, &["explain", "price.proof.ts#nothing"]);
+    assert!(code == 3 && err.contains("price.proof.ts#off/never-fails"), "{err}");
+}
+
+#[test]
+fn init_never_overwrites() {
+    let d = project("init");
+    std::fs::write(d.join("package.json"), "{}").unwrap();
+    std::fs::write(d.join(".gitignore"), "node_modules").unwrap();
+    std::fs::write(d.join("AGENTS.md"), "mine").unwrap();
+    for _ in 0..2 {
+        let (code, text, err) = holdsup(&d, &["init", "--ci", "--agents"]);
+        assert!(code == 0 && text.contains(".proof.ts") && text.contains("Fix the function, not the contract"), "{text}{err}");
+    }
+    assert_eq!(std::fs::read_to_string(d.join(".gitignore")).unwrap(), "node_modules\n.holdsup/\n");
+    assert_eq!(std::fs::read_to_string(d.join("AGENTS.md")).unwrap(), "mine");
+    assert!(d.join(".github/workflows/holdsup.yml").is_file());
+    // Every page of the skill is there, so that none is forgotten when a language is added.
+    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/skills/holdsup");
+    for page in std::fs::read_dir(skill.join("references")).unwrap().map(|e| Path::new("references").join(e.unwrap().file_name())).chain(["SKILL.md".into()]) {
+        assert_eq!(std::fs::read(d.join(".claude/skills/holdsup").join(&page)).ok(), std::fs::read(skill.join(&page)).ok(), "{}", page.display());
+    }
+}
+
+#[test]
+fn doctor_notices_a_missing_solver() {
+    let d = project("doctor");
+    let (code, text, _) = holdsup(&d, &["doctor", "--json"]);
+    assert_eq!(code, 0, "{text}");
+    let o = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("HOLDSUP_Z3", "/nowhere/z3").arg("doctor").output().unwrap();
+    assert_eq!(o.status.code(), Some(3));
+}
+
+/// Languages that are only tested never ask the solver.
+#[test]
+fn a_solver_is_only_needed_for_proofs() {
+    if sys::find("perl").is_none() {
+        return;
+    }
+    let d = project("solverless");
+    std::fs::write(d.join("Off.pm"), "package Off;\nsub off { return $_[0] }\n1;\n").unwrap();
+    std::fs::write(d.join("off.proof.pl"), "use strict;\nuse Holdsup;\nuse Off;\ncontract \\&Off::off,\n    inputs  => [p => integer(0, 9)],\n    ensures => ['the same' => sub { my ($r, %in) = @_; $r == $in{p} }];\n").unwrap();
+    let check = |file: &str| Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("HOLDSUP_Z3", "/nowhere/z3").args(["check", file]).output().unwrap();
+    assert_eq!(check("off.proof.pl").status.code(), Some(2));
+    assert_eq!(check(".").status.code(), Some(3));
+}
+
+#[test]
+fn the_mcp_server_offers_three_tools_and_no_approval() {
+    let d = project("mcp");
+    let mut p = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let call = |id: u32, name: &str, args: Json| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}}).to_string();
+    let lines = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}).to_string(),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string(),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}).to_string(),
+        call(3, "check", json!({"path": "price.proof.ts"})),
+        call(4, "lock", json!({})),
+        call(5, "gate", json!({"base": "main"})),
+        call(6, "check", json!({"path": "../"})),
+        call(7, "check", json!({"path": "--no-cache"})),
+        call(8, "check", json!({"allow-contract-changes": true})),
+        call(9, "explain", json!({"id": "price.proof.ts#off/a-number"})),
+        "not json".into(),
+        json!({"jsonrpc": "2.0", "id": 10, "method": "nope"}).to_string(),
+    ];
+    p.stdin.take().unwrap().write_all((lines.join("\n") + "\n").as_bytes()).unwrap();
+    let out = p.wait_with_output().unwrap();
+    let all: Vec<Json> = String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let get = |id: u32| all.iter().find(|m| m["id"] == id).unwrap();
+    assert_eq!(all.len(), 11);
+    assert_eq!(get(1)["result"]["protocolVersion"], "2025-03-26");
+    let names: Vec<&str> = get(2)["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["check", "explain", "strength"]);
+    let check: Json = serde_json::from_str(get(3)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(get(3)["result"]["isError"] == false && check["exit"] == 1, "{check}");
+    for id in 4..=8 {
+        assert_eq!(get(id)["result"]["isError"], true, "{}", get(id));
+    }
+    assert!(get(9)["result"]["content"][0]["text"].as_str().unwrap().contains("PROVEN"));
+    assert_eq!(get(10)["error"]["code"], -32601);
+    assert!(!d.join("holdsup.lock").exists());
+}
+
+/// What every library builds its tests on.
+#[test]
+fn accept_and_language_for_the_libraries() {
+    let d = project("accept");
+    let check = |more: &[&str]| {
+        let (code, out, err) = holdsup(&d, &[&["check", "--json"], more].concat());
+        (code, serde_json::from_str::<Json>(&out).unwrap_or(Json::Null), err)
+    };
+    // Broken code never passes, whatever is accepted.
+    let (code, j, _) = check(&["--accept", "UNKNOWN", "--accept", "TESTED", "--accept", "BOUNDED", "--language", "python"]);
+    assert_eq!(code, 1);
+    let rs = j["results"].as_array().unwrap();
+    assert!(rs.iter().all(|r| r["id"].as_str().unwrap().starts_with("price_proof.py")), "{j}");
+    assert_eq!(rs.iter().map(|r| r["ok"].as_bool().unwrap()).collect::<Vec<_>>(), [true, false]);
+    assert!(rs[1]["message"].as_str().unwrap().starts_with("BROKEN: off(price: 0, cut: 1) returned -1\n  expected result >= 0\n  price.py:1"), "{j}");
+    // What holdsup can't read passes only when that is asked for.
+    std::fs::write(d.join("price.py"), "def off(price: int, cut: int) -> int:\n    return len(open(__file__).read())\n").unwrap();
+    assert_eq!(check(&["price_proof.py"]).0, 2);
+    let (code, j, _) = check(&["price_proof.py", "--accept", "UNKNOWN"]);
+    assert_eq!((code, j["results"][1]["ok"].as_bool()), (0, Some(true)), "{j}");
+    assert!(j["results"][1]["message"].as_str().unwrap().starts_with("UNKNOWN: "), "{j}");
+    // Nothing to check is an error, and so is an option that would be ignored.
+    assert_eq!(check(&["--language", "ruby"]).0, 3);
+    for bad in [&["check", "--accept", "BROKEN"][..], &["check", "--accept", "PROVEN"], &["check", "--accept"], &["check", "--language", "x"], &["gate", "--base", "HEAD", "--accept", "UNKNOWN"], &["lock", "--accept", "UNKNOWN"]] {
+        let (code, _, err) = holdsup(&d, bad);
+        assert!(code == 3 && err.contains("--accept") || err.contains("--language"), "{bad:?}: {code} {err}");
+    }
+}
+
+/// As in `holdsup check | head`.
+#[test]
+fn a_reader_that_leaves_early_is_no_crash() {
+    let d = project("pipe");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).args(["check", "--no-cache"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(c.stdout.take());
+    let o = c.wait_with_output().unwrap();
+    // Never a success: nobody saw the answer.
+    assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stderr).contains("panicked")), (Some(3), false));
+}
+
+/// Two checks must not compile in the same folder, and one that was killed must not be in the way for ever.
+#[test]
+fn a_killed_check_makes_room_for_the_next() {
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+    let d = std::path::absolute(env!("CARGO_TARGET_TMPDIR")).unwrap().join("commands-lock");
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("bin")).unwrap();
+    std::fs::write(d.join("a_proof.exs"), "").unwrap();
+    // Stands in for Elixir: the first one never answers, the second one ends at once.
+    if cfg!(windows) {
+        std::fs::write(d.join("bin/elixir.cmd"), "@if exist started exit /b 1\r\n@echo x>started\r\n@ping -n 60 127.0.0.1 >nul\r\n").unwrap();
+    } else {
+        std::fs::write(d.join("bin/elixir"), "#!/bin/sh\n[ -e started ] && exit 1\necho x > started\nexec sleep 60\n").unwrap();
+    }
+    #[cfg(unix)]
+    std::fs::set_permissions(d.join("bin/elixir"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([d.join("bin")].into_iter().chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let check = || Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("PATH", &path).args(["check", "a_proof.exs"]).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = check();
+    let begin = Instant::now();
+    while !d.join("started").exists() {
+        assert!(begin.elapsed() < Duration::from_secs(30), "it did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut second = check();
+    let mut said = String::new();
+    BufReader::new(second.stderr.take().unwrap()).read_line(&mut said).unwrap();
+    assert!(said.starts_with("waiting for another check"), "{said}");
+    assert!(second.try_wait().unwrap().is_none());
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let begin = Instant::now();
+    assert_eq!(second.wait().unwrap().code(), Some(3));
+    assert!(begin.elapsed() < Duration::from_secs(20));
+}
+
+/// A wrapper around the Python reader spoils its translation of one function.
+#[test]
+fn a_function_that_is_translated_wrongly_spares_the_others() {
+    let d = project("spoiled");
+    std::fs::write(d.join("price.py"), "def off(price: int, cut: int) -> int:\n    return price - cut\n\n\ndef add(price: int, cut: int) -> int:\n    return price + cut\n").unwrap();
+    let line = |f: &str| format!("contract({f}, inputs={{\"price\": ints(0, 9), \"cut\": ints(0, 9)}}, ensures={{\"never negative\": lambda result: result >= 0}})\n");
+    std::fs::write(d.join("price_proof.py"), format!("from holdsup import contract, ints\nfrom price import add, off\n\n{}{}", line("add"), line("off"))).unwrap();
+
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/python/holdsup");
+    let library = d.join("library");
+    std::fs::create_dir_all(library.join("holdsup")).unwrap();
+    for f in std::fs::read_dir(&real).unwrap().map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
+        std::fs::copy(&f, library.join("holdsup").join(f.file_name().unwrap())).unwrap();
+    }
+    std::fs::rename(library.join("holdsup/_frontend.py"), library.join("holdsup/_real.py")).unwrap();
+    std::fs::write(
+        library.join("holdsup/_frontend.py"),
+        "import json, os, subprocess, sys\nreal = os.path.join(os.path.dirname(os.path.abspath(__file__)), '_real.py')\nout = json.loads(subprocess.run([sys.executable, '-I', real, *sys.argv[1:]], stdout=subprocess.PIPE, check=True).stdout)\nspoiled = [f for f in out['module']['functions'] if '#off@' in f['name']]\nassert len(spoiled) == 1, [f['name'] for f in out['module']['functions']]\nspoiled[0]['body'] = [{'return': {'var': 'nope'}}]\nprint(json.dumps(out))\n",
+    )
+    .unwrap();
+    let set = format!("python={}", std::path::absolute(&library).unwrap().display());
+    let o = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("HOLDSUP_LIBRARY", set).args(["check", "--json", "price_proof.py"]).output().unwrap();
+    let j: Json = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
+    assert_eq!(o.status.code(), Some(2), "{j:#}");
+    for r in j["results"].as_array().unwrap() {
+        let spoiled = r["id"].as_str().unwrap().contains("#off/");
+        assert_eq!(r["verdict"], if spoiled { "UNKNOWN" } else { "PROVEN" }, "{j:#}");
+        assert_eq!(r["reason"].as_str().unwrap_or("").contains("a bug in holdsup"), spoiled, "{j:#}");
+    }
+}
+
+/// Whatever the reason, such as a form of import that the reader doesn't know: the contracts of a file must never go missing.
+#[test]
+fn a_proof_file_without_a_contract_is_an_error() {
+    let d = project("no_contract");
+    std::fs::write(d.join("price.py"), "def same(x: int) -> int:\n    return x\n").unwrap();
+    let rule = "inputs={\"x\": ints(0, 9)}, ensures={\"wrong\": lambda result: result < 0})\n";
+    std::fs::write(d.join("price_proof.py"), format!("from holdsup import contract, ints\nfrom price import *\nput = contract\nput(same, {rule}")).unwrap();
+    std::fs::write(d.join("price.ts"), "export function same(x: number): number { return x; }\n").unwrap();
+    std::fs::write(d.join("price.proof.ts"), "import { same } from \"./price\";\nsame(1);\n").unwrap();
+    std::fs::write(d.join("price_proof.rb"), "def same(x) = x\n").unwrap();
+    for f in ["price_proof.py", "price.proof.ts", "price_proof.rb"] {
+        let (code, out, err) = holdsup(&d, &["check", f]);
+        assert_eq!(code, 3, "{f}: {out}{err}");
+        assert!(out.contains(f) || err.contains(f), "{f}: {out}{err}");
+    }
+    // Files with contracts are fine, wherever they are.
+    let d = project("elsewhere");
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    let (code, out, err) = holdsup(&d.join("sub"), &["check", "../price_proof.py"]);
+    assert_eq!(code, 1, "{out}{err}");
+}
+
+/// `price_proofs.py` next to `price_proof.py`: nobody would notice that nothing in it is checked.
+#[test]
+fn a_proof_file_with_a_wrong_name_is_an_error() {
+    let d = project("misnamed");
+    let text = std::fs::read_to_string(d.join("price_proof.py")).unwrap();
+    for (name, text) in [("price_proofs.py", text.as_str()), ("proof_price.py", &text), ("price-proof.ts", "import { contract } from \"holdsup\";"), ("PriceProofs.java", "import holdsup.Contract;")] {
+        std::fs::write(d.join(name), text).unwrap();
+        let (code, out, err) = holdsup(&d, &["check"]);
+        assert_eq!(code, 3, "{name}: {out}{err}");
+        assert!(err.contains(name) && err.contains("must end with"), "{name}: {out}{err}");
+        std::fs::remove_file(d.join(name)).unwrap();
+    }
+    // In Java, the name of a class says nothing about what is in it.
+    for (name, line) in [("TaxContracts.java", "  @Contract static void tax(int x) {}"), ("TaxTest.java", "@Test @holdsup . Contract(unroll = 3)\nstatic void tax(int x) {}")] {
+        std::fs::write(d.join(name), format!("import holdsup.*;\nclass Tax {{\n{line}\n}}\n")).unwrap();
+        let (code, out, err) = holdsup(&d, &["check"]);
+        assert!(code == 3 && err.contains(name) && err.contains("`Proof.java`"), "{name}: {out}{err}");
+        std::fs::remove_file(d.join(name)).unwrap();
+    }
+    std::fs::write(d.join("Tax.java"), "/** holdsup checks this in TaxProof.java.\n * @Contract is there. */\n@Contracts(\"holdsup\") class Tax { String s = \"@Contract\"; }\n// @Contract\n").unwrap();
+    std::fs::write(d.join("Other.java"), "import org.jetbrains.annotations.Contract;\nclass Other { @Contract(pure = true) int f() { return 1; } }\n").unwrap();
+    // Nor does it in other languages.
+    for (name, text) in [
+        ("b.contract.ts", "import { contract, int } from \"holdsup\";\n\ncontract(off, { inputs: {}, ensures: {} });\n"),
+        ("b.cjs", "const h = require('holdsup');\nh.contract(off, {});\n"),
+        ("prices.py", "from holdsup import contract, ints\ncontract(off, inputs={}, ensures={})\n"),
+        ("fee_test.go", "package shop\nimport \"holdsup\"\nvar _ = holdsup.Contract(fee, holdsup.Spec{})\n"),
+        ("lib.rs", "use holdsup::contract;\ncontract!(fee, {});\n"),
+        ("fee.c", "#include <holdsup.h>\nCONTRACT(fee) {\n}\n"),
+        ("fee.rb", "require \"holdsup\"\ncontract method(:fee), inputs: {}\n"),
+        ("Fee.kt", "import holdsup.*\nobject Fees : Proof {\n  override fun contracts() {\n    contract(\"fee\") {\n"),
+        ("Fee.cs", "using Holdsup;\nstatic class Fees {\n    [Proof]\n    static void Fee() => Contract(Shop.Fee);\n"),
+        ("fee.jl", "using Holdsup\ncontract(fee; inputs = ())\n"),
+    ] {
+        std::fs::write(d.join(name), text).unwrap();
+        let (code, out, err) = holdsup(&d, &["check"]);
+        assert!(code == 3 && err.contains(name) && err.contains("must end with"), "{name}: {code} {out}{err}");
+        std::fs::remove_file(d.join(name)).unwrap();
+    }
+    for (name, text) in [
+        ("shared.py", "from holdsup import contract, ints\n# contract(off) is in price_proof.py\ndef money(f):\n    contract(f, inputs={})\nMONEY = ints(0, 9)\n"),
+        ("law.py", "from law import contract\n# as in holdsup\ncontract(1)\n"),
+        ("run.test.ts", "import { checkContracts } from \"holdsup/vitest\";\ncheckContracts(\"src\");\nconst contract = 1;\ncontract + 1;\n"),
+        ("contracts_test.go", "package shop\nimport \"holdsup/holdsuptest\"\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t) }\n"),
+    ] {
+        std::fs::write(d.join(name), text).unwrap();
+        let (code, out, err) = holdsup(&d, &["check"]);
+        assert_eq!(code, 1, "{name}: {out}{err}");
+    }
+    // None of these has contracts.
+    std::fs::write(d.join("proof_of_work.py"), "def contract(x):\n    return x\n").unwrap();
+    std::fs::write(d.join("proofs.md"), text).unwrap();
+    assert_eq!(holdsup(&d, &["check"]).0, 1);
+}
+
+/// A lock that is made on a Mac must hold in CI on Linux, although the report names the system that the code is built for.
+/// The contract is the same, so nobody has to approve it again.
+#[test]
+fn a_lock_does_not_depend_on_helpers() {
+    let d = project("helpers");
+    let lock = || {
+        let (code, _, err) = holdsup(&d, &["lock"]);
+        assert_eq!(code, 0, "{err}");
+        std::fs::read_to_string(d.join("holdsup.lock")).unwrap()
+    };
+    std::fs::write(d.join("price.py"), "def off(price: int, cut: int) -> int:\n    return max(0, price - cut)\n").unwrap();
+    std::fs::write(d.join("price.ts"), "export function off(price: number, cut: number): number {\n  return Math.max(0, price - cut);\n}\n").unwrap();
+    // Go names more that comes from the code: a fixed error, a size, and other modules with their versions.
+    let go = |rate: &str, code: &str| {
+        std::fs::create_dir_all(d.join(rate)).unwrap();
+        std::fs::write(d.join(rate).join("go.mod"), "module example.com/rate\n\ngo 1.22\n").unwrap();
+        std::fs::write(d.join(rate).join("rate.go"), "package rate\n\nconst Most uint = 9\n").unwrap();
+        std::fs::write(d.join("go.mod"), format!("module example.com/price\n\ngo 1.22\n\nrequire example.com/rate v1.0.0\n\nreplace example.com/rate => ./{rate}\n")).unwrap();
+        std::fs::write(d.join("price.go"), format!("package price\n\nimport (\n\t\"errors\"\n\n\t\"example.com/rate\"\n)\n\nvar ErrBad = errors.New(\"bad\")\n\nvar _ = rate.Most\n\n{code}")).unwrap();
+    };
+    std::fs::write(d.join("price_holdsup_test.go"), "package price\n\nimport \"holdsup\"\n\nvar _ = holdsup.Contract(Check, holdsup.Spec{Inputs: holdsup.Inputs{\"n\": holdsup.Int(0, 9)}, Ensures: holdsup.Rules{\"fine\": func(err error, n int8) bool { return err == nil }}})\n").unwrap();
+    go("rate1", "func Check(n int8) error { return nil }\n");
+    let one = lock();
+    assert!(one.contains("price_holdsup_test.go"), "{one}");
+    go("rate2", "func Check(n int8) error {\n\tif uint(n) > rate.Most {\n\t\treturn ErrBad\n\t}\n\treturn nil\n}\n");
+    assert_eq!(one, lock());
+    let (_, out, _) = holdsup(&d, &["check", "price_holdsup_test.go"]);
+    for text in ["example.com/rate is ./rate2", "uint has 64 bits", "no other package assigns to price.ErrBad"] {
+        assert!(out.contains(text), "{text}: {out}");
+    }
+    std::fs::write(d.join("price.py"), "NONE = 0\n\ndef less(price: int, cut: int) -> int:\n    assert price >= 0\n    return price - cut - NONE\n\ndef off(price: int, cut: int) -> int:\n    return max(0, less(price, cut))\n").unwrap();
+    std::fs::write(d.join("price.ts"), "export const NONE = { cut: 0 } as const;\nconst less = (a: number, b: number) => a - b - NONE.cut;\nexport function off(price: number, cut: number): number {\n  return Math.max(0, less(price, cut));\n}\n").unwrap();
+    assert_eq!(one, lock());
+    let (_, out, _) = holdsup(&d, &["check", "price_proof.py"]);
+    assert!(out.contains("less"), "{out}");
+    let (_, out, _) = holdsup(&d, &["check", "price.proof.ts"]);
+    for text in ["nobody changes these while the program runs: NONE (price.ts)", "nobody replaces the built-ins of JavaScript: Math.max"] {
+        assert!(out.contains(text), "{text}: {out}");
+    }
+}
+
+#[test]
+fn a_lock_does_not_depend_on_the_system() {
+    let d = project("system");
+    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/go");
+    let write = |f: &str, text: String| std::fs::write(d.join(f), text).unwrap();
+    write("go.mod", format!("module example.com/half\n\ngo 1.22\n\nrequire holdsup v0.0.0\n\nreplace holdsup => {:?}\n", library.canonicalize().unwrap()));
+    write("half.go", "package half\n\nfunc Half(n int) int { return n / 2 }\n".into());
+    write("half_holdsup_test.go", "package half\n\nimport \"holdsup\"\n\nvar _ = holdsup.Contract(Half, holdsup.Spec{Inputs: holdsup.Inputs{\"n\": holdsup.Int(0, 9)}, Ensures: holdsup.Rules{\"smaller\": func(result, n int) bool { return result <= n }}})\n".into());
+    for f in ["price.proof.ts", "price_proof.py"] {
+        std::fs::remove_file(d.join(f)).unwrap();
+    }
+    let lock = |arch: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("GOARCH", arch).env("GOFLAGS", "-mod=mod").arg("lock").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::read_to_string(d.join("holdsup.lock")).unwrap()
+    };
+    let one = lock("amd64");
+    assert!(one.contains("int has 64 bits") && !one.contains("amd64"), "{one}");
+    assert_eq!(one, lock("arm64"));
+    let (_, out, _) = holdsup(&d, &["check", "half_holdsup_test.go"]);
+    assert!(out.contains("the code is built for "), "{out}");
+}

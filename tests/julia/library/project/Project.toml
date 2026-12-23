@@ -1,0 +1,13 @@
+name = "Shop"
+uuid = "0b1f1d0e-7c1c-4d0a-9a5e-0d3f0f6f2a11"
+version = "0.1.0"
+
+[extras]
+Holdsup = "5d0f6c8e-3a5b-4c0f-9d3c-7a4f0a7f2b61"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[sources]
+Holdsup = {path = "../source"}
+
+[targets]
+test = ["Holdsup", "Test"]

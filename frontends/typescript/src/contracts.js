@@ -1,0 +1,814 @@
+// Finds the contracts in proof files and writes a VIR module for them.
+
+import ts from "typescript";
+import { fileURLToPath } from "node:url";
+import { isBuiltin } from "node:module";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { GENERIC, Lowerer, ambient, isCommonJs } from "./lower.js";
+import { isImport, isRequire, Modules } from "./modules.js";
+import { nameOf } from "./names.js";
+import { searcher } from "./search.js";
+import { BOOL, F64, INT, Refuse, fromTs, isType, only, option, parts, sameType, show, toVir, union } from "./types.js";
+
+const LIBRARY = fileURLToPath(new URL("../index.d.ts", import.meta.url));
+const SAFE = Number.MAX_SAFE_INTEGER + 1;
+
+/** A contract that is written wrongly. */
+class Mistake extends Error {
+  constructor(node, message) {
+    super(message);
+    this.node = node;
+  }
+}
+
+const modern = { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
+
+/** The endings that tools try for `./a`, in their order. TypeScript has another one. */
+const VITE = [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx"];
+const TRIED = { Vite: VITE, Vitest: VITE, Jest: [".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"], esbuild: [".tsx", ".ts", ".jsx", ".js"] };/** What React Native puts before the ending of a file that is only for some devices. */
+const PLATFORMS = ["native", "ios", "android", "web"];
+
+/** Some names, and how many more there are. */
+const few = (names) => (names.length > 6 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", "));
+
+/** What the tsconfig files of a project say. */
+class Configs {
+  constructor() {
+    this.all = new Map();
+  }
+
+  /** The settings of one file, the files that it includes, and the configs that it refers to. */
+  read(file) {
+    if (!this.all.has(file)) {
+      const read = ts.readConfigFile(file, ts.sys.readFile);
+      const { options = {}, fileNames = [], projectReferences = [] } = read.error ? {} : ts.parseJsonConfigFileContent(read.config, ts.sys, dirname(file));
+      this.all.set(file, { options, files: new Set(fileNames.map((f) => resolve(f))), others: projectReferences.map((r) => resolve(ts.resolveProjectReferencePath(r))) });
+    }
+    return this.all.get(file);
+  }
+
+  /** This config and those that it refers to, however indirectly. */
+  tree(file) {
+    const seen = new Set([file]);
+    for (const f of seen) for (const g of this.read(f).others) if (existsSync(g)) seen.add(g);
+    return [...seen];
+  }
+
+  /** The config for a run. One that has no files of its own, only `references`, leaves it to the one that has the proof files, or else their folders. */
+  main(root, proofs) {
+    const file = ts.findConfigFile(root, ts.sys.fileExists);
+    if (!file || this.read(file).files.size) return file;
+    const has = (test) => this.tree(file).find((c) => [...this.read(c).files].some(test));
+    const folders = new Set(proofs.map((f) => dirname(f)));
+    return has((f) => proofs.includes(f)) ?? has((f) => folders.has(dirname(f))) ?? file;
+  }
+
+  /** Every config that a tool may look at for a file. Some take the nearest `tsconfig.json`, whatever it includes. */
+  about(file) {
+    const near = ts.findConfigFile(dirname(file), ts.sys.fileExists);
+    return near ? [near, ...this.of(file)] : [];
+  }
+
+  /** The configs that a file is built with: those that include it, starting from the nearest `tsconfig.json`. */
+  of(file) {
+    const near = ts.findConfigFile(dirname(file), ts.sys.fileExists);
+    if (!near) return [];
+    const by = this.tree(near).filter((c) => this.read(c).files.has(resolve(file)));
+    return by.length ? by : [near];
+  }
+}
+
+function options(file, configs) {
+  const own = file ? configs.read(file).options : {};
+  return {
+    ...(file ? {} : modern),
+    ...own,
+    // The translation depends on exact types, whatever the project itself asks for.
+    strict: true,
+    strictNullChecks: true,
+    noImplicitAny: true,
+    allowJs: true,
+    checkJs: true,
+    allowImportingTsExtensions: true,
+    noEmit: true,
+    noCheck: false,
+    skipLibCheck: true,
+    composite: false,
+    incremental: false,
+    noUnusedLocals: false,
+    noUnusedParameters: false,
+    ignoreDeprecations: "6.0",
+  };
+}
+
+/** The JavaScript file next to a `.d.ts` file. Only that one runs, and nothing makes the two agree, so the other is not read at all. */
+function beside(module) {
+  const [, name, m] = /^(.*)\.d\.([cm]?)ts$/.exec(module.resolvedFileName) ?? [];
+  if (!name || module.isExternalLibraryImport || !existsSync(`${name}.${m}js`)) return module;
+  return { ...module, resolvedFileName: `${name}.${m}js`, extension: `.${m}js`, resolvedUsingTsExtension: false };
+}
+
+export function translate(root, files) {
+  const configs = new Configs();
+  const config = configs.main(root, files);
+  const opts = options(config, configs);
+  const host = ts.createCompilerHost(opts);
+  const cache = ts.createModuleResolutionCache(root, (f) => f, opts);
+  host.getCurrentDirectory = () => root;
+  const find = (n, from, o, redirect) => {
+    const found = ts.resolveModuleName(n, from, o, host, cache, redirect);
+    return { ...found, resolvedModule: found.resolvedModule && beside(found.resolvedModule) };
+  };
+  host.resolveModuleNameLiterals = (names, from, redirect, o) =>
+    names.map((n) => {
+      // The proof always means the library that belongs to this checker.
+      if (n.text === "holdsup") return { resolvedModule: { resolvedFileName: LIBRARY, extension: ".d.ts", isExternalLibraryImport: true } };
+      return find(n.text, from, o, redirect);
+    });
+  // Read once, so that both programs below see the same text.
+  const load = host.getSourceFile.bind(host);
+  const loaded = new Map();
+  const how = new Map();
+  host.getSourceFile = (f, ...o) => (loaded.has(f) || loaded.set(f, load(f, ...o)), how.set(f, o[0]), loaded.get(f));
+  let program = ts.createProgram(files, opts, host);
+  const name = (f) => relative(root, f).split(sep).join("/");
+  const lowerer = () => {
+    const lw = new Lowerer(program, root, name);
+    lw.modules = new Modules(program, (from, n) => find(n, from, opts).resolvedModule?.resolvedFileName, (f) => [opts, ...configs.about(f).map((c) => configs.read(c).options)]);
+    return lw;
+  };
+  const first = new Reader(lowerer(), program, new Set());
+  const edits = first.edits(files);
+  if (edits.size) {
+    for (const [f, changes] of edits) loaded.set(f, ts.createSourceFile(f, edited(program.getSourceFile(f).text, changes), how.get(f), true));
+    program = ts.createProgram(files, opts, host, program);
+  }
+  const lw = lowerer();
+  // A package can have a tsconfig of its own, by which the same import leads somewhere else when the package is built.
+  lw.elsewhere = (from, specifier, to) => {
+    for (const near of configs.of(from)) {
+      if (near === config) continue;
+      const other = plain(specifier, from, { ...modern, ...configs.read(near).options });
+      if (other && other !== to) return `\`${specifier}\` leads to ${name(to)} by the settings of this run, but to ${name(other)} by ${name(near)}. Run holdsup in that folder`;
+    }
+  };
+  const plain = (specifier, from, o) => {
+    const found = ts.resolveModuleName(specifier, from, { ...o, allowJs: true }, host).resolvedModule;
+    return found && beside(found).resolvedFileName;
+  };
+  // Tools that don't agree with TypeScript about which file a name means. What they load is not what was read.
+  lw.granted = (from, specifier, to) => {
+    const out = [];
+    const [, base, ext] = /^(.*)(\.[cm]?[jt]sx?)$/.exec(to) ?? [];
+    const first = new Map();
+    const written = /\.[cm]?[jt]sx?$/.exec(specifier)?.[0];
+    const add = (file, tool) => file !== to && existsSync(file) && first.set(file, [...(first.get(file) ?? []), tool]);
+    for (const [tool, all] of base && written !== ext ? Object.entries(TRIED) : []) {
+      const before = all.includes(ext) ? all.slice(0, all.indexOf(ext)) : all;
+      for (const e of written ? before.filter((e) => e === written) : before) add(base + e, tool);
+      // A file with the name of the folder comes before what is in the folder.
+      if (!written && /[\\/]index$/.test(base)) for (const e of all) add(dirname(base) + e, tool);
+    }
+    if (base && !written) {
+      for (const b of /[\\/]index$/.test(base) ? [base, dirname(base)] : [base]) for (const p of PLATFORMS) for (const e of TRIED.Jest) add(`${b}.${p}${e}`, "React Native");
+    }
+    for (const [file, tools] of first) out.push(`what runs is ${name(to)}, and not ${name(file)}, which ${tools.length > 1 ? `${tools.slice(0, -1).join(", ")} and ${tools.at(-1)} load` : `${tools[0]} loads`} first`);
+    if (/^[./]/.test(specifier)) return out;
+    if (isBuiltin(specifier)) return [...out, `${specifier} in ${name(from)} means ${name(to)}. Plain Node.js would load its own module of that name`];
+    const other = plain(specifier, from, { ...opts, paths: undefined, baseUrl: undefined });
+    if (other && realpathSync(other) !== realpathSync(to)) out.push(`${specifier} in ${name(from)} means ${name(to)}, as ${name(config)} says. Plain Node.js would load ${name(other)}`);
+    return out;
+  };
+  const reader = new Reader(lw, program, first.overloads);
+  const manifest = {};
+  for (const f of files) {
+    const source = program.getSourceFile(f);
+    if (!source) {
+      reader.errors.push({ file: name(f), line: 1, message: "the file can't be read" });
+      continue;
+    }
+    const ids = reader.file(source);
+    if (ids) manifest[f] = ids;
+  }
+  // A proof file can load others, and what they declare is in none of the results.
+  const proofs = new Set(files.map((f) => program.getSourceFile(f)));
+  for (const s of program.getSourceFiles()) if (lw.modules.project(s) && !proofs.has(s)) reader.hidden(s, new Set());
+  reader.unread();
+  reader.grant(root, name);
+  return {
+    module: { vir: 1, language: "typescript", frontend: "holdsup-typescript 0.1.0", functions: lw.functions, contracts: reader.contracts, refusals: lw.refusals },
+    errors: reader.errors,
+    // Every file whose text the result depends on.
+    sources: [...program.getSourceFiles().filter((f) => !program.isSourceFileDefaultLibrary(f)).map((f) => f.fileName), ...reader.sources],
+    setup: { op: "load", manifest: { config: config === ts.findConfigFile(root, ts.sys.fileExists) ? undefined : config, exact: first.exact, files: manifest, read: [...lw.files].map((f) => f.fileName), imports: [...lw.imports.values()], own: first.own, results: reader.results } },
+  };
+}
+
+/** A type as JSDoc writes it. Nothing for one with names that could mean something else there. */
+function typeText(t) {
+  switch (t.k) {
+    case "option": {
+      const of = typeText(t.of);
+      return of && `(${of} | ${t.absent})`;
+    }
+    case "array": {
+      const of = typeText(t.of);
+      return of && `Array<${of}>`;
+    }
+    case "union": {
+      const all = t.variants.map((v) => typeText(v[1]));
+      return all.every(Boolean) ? `(${all.join(" | ")})` : undefined;
+    }
+    case "enum":
+      return t.values.every((v) => /^[\w -]*$/.test(v)) ? `(${show(t)})` : undefined;
+    case "record": {
+      const fields = t.fields.map(([n, f]) => (f.gone ? [`${n}?`, typeText(f.of)] : [n, typeText(f)]));
+      if (fields.some(([n, f]) => !f || !/^\w+\??$/.test(n))) return undefined;
+      return t.tuple ? `[${fields.map((f) => f[1]).join(", ")}]` : `{${fields.map((f) => f.join(": ")).join(", ")}}`;
+    }
+    default:
+      return show(t);
+  }
+}
+
+/** The text with some places changed, given as `[start, end, text]`. Every line keeps its number. */
+function edited(text, changes) {
+  for (const [start, end, by] of changes.sort((a, b) => b[0] - a[0])) text = text.slice(0, start) + by + text.slice(end);
+  return text;
+}
+
+/** The pieces of some code, without its layout and comments, so that only a real change shows. */
+function tokens(node) {
+  const parts = node.getChildren().filter((n) => !ts.isJSDoc(n));
+  return parts.length ? parts.flatMap(tokens) : [node.getText()].filter(Boolean);
+}
+const code = (node) => tokens(node).reduce((all, t, i, ts) => all + (/^[)\],;.]$/.test(t) || /^[[(.]$/.test(ts[i - 1]) || (t === "(" && /[\w$]$/.test(all)) ? "" : " ") + t);
+
+const CUT = "nothing in the project replaces a built-in, but only a part of it was searched for that, because it is large";
+
+class Reader {
+  constructor(lw, program, overloads) {
+    this.lw = lw;
+    this.program = program;
+    // The functions under contract that had overloads, as `proof file#name`.
+    this.overloads = overloads;
+    // The functions from CommonJS files, by contract. The runner checks that they are what the file exports.
+    this.own = {};
+    this.contracts = [];
+    // Files that a result depends on although the program here doesn't have them.
+    this.sources = new Set();
+    // The type of what each function under contract returns, which says how the runner has to write it down.
+    this.results = {};
+    this.exact = !!program.getCompilerOptions().exactOptionalPropertyTypes;
+    // Every rule with its code.
+    this.rules = [];
+    this.errors = [];
+    this.ids = new Map();
+  }
+
+  error(node, message) {
+    this.errors.push({ ...this.lw.place(node), message });
+  }
+
+  /** A mention of the library's `contract` that isn't a call or an import. */
+  namesContract(id) {
+    let p = id.parent;
+    // `{ contract }`, and `const { contract: c } = all`
+    if (ts.isShorthandPropertyAssignment(p)) return this.isLibrary(this.program.getTypeChecker().getShorthandAssignmentValueSymbol(p));
+    if (ts.isBindingElement(p) && ts.isObjectBindingPattern(p.parent)) return id === (p.propertyName ?? p.name) && this.isLibrary(this.program.getTypeChecker().getTypeAtLocation(p.parent).getProperty(id.text));
+    if (ts.isPropertyAccessExpression(p) && p.name === id) p = p.parent;
+    return !ts.isCallExpression(p) && !ts.isImportSpecifier(p) && !ts.isExportSpecifier(p) && this.isLibraryContract(id);
+  }
+
+  isContract(call) {
+    if (!ts.isCallExpression(call)) return false;
+    let id = call.expression;
+    if (ts.isPropertyAccessExpression(id)) id = id.name;
+    return ts.isIdentifier(id) && this.isLibraryContract(id);
+  }
+
+  isLibrary(symbol) {
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.program.getTypeChecker().getAliasedSymbol(symbol);
+    const decl = symbol?.valueDeclaration;
+    return !!decl && ts.isFunctionDeclaration(decl) && decl.name?.text === "contract" && decl.getSourceFile().fileName === LIBRARY;
+  }
+
+  isLibraryContract(id) {
+    const { decl } = this.lw.declaration(id);
+    return !!decl && ts.isFunctionDeclaration(decl) && decl.name?.text === "contract" && decl.getSourceFile().fileName === LIBRARY;
+  }
+
+  /** The calls of `contract` that count: those at the top level. */
+  calls(source) {
+    return source.statements.filter((s) => ts.isExpressionStatement(s) && this.isContract(s.expression)).map((s) => s.expression);
+  }
+
+  /**
+   * Changes that make TypeScript check a function under contract as it runs. They only touch what JavaScript ignores.
+   * Overloads go, because `contract` would get the types of one of them, whichever function runs. Parameters in JavaScript that have
+   * no type get the one of their range, which TypeScript then checks the function with, like any other.
+   */
+  edits(files) {
+    const out = new Map();
+    const add = (node, start, end, text) => {
+      const file = node.getSourceFile().fileName;
+      const all = out.get(file) ?? out.set(file, new Map()).get(file);
+      // Two contracts that give one parameter different types cancel each other out.
+      const old = all.get(start);
+      all.set(start, old && old[2] !== text ? [start, start, ""] : [start, end, text]);
+    };
+    for (const source of files.map((f) => this.program.getSourceFile(f)).filter(Boolean)) {
+      for (const call of this.calls(source)) {
+        const id = this.id(call);
+        const fn = call.arguments[0];
+        if (!fn || !ts.isIdentifier(fn)) continue;
+        const { decl, decls } = this.lw.declaration(fn);
+        if (!decl) continue;
+        if (isCommonJs(decl.getSourceFile()) && decl.name && ts.isIdentifier(decl.name)) {
+          this.own[id] = { file: decl.getSourceFile().fileName, name: decl.name.text, text: (ts.isVariableDeclaration(decl) && decl.initializer ? ts.skipParentheses(decl.initializer) : decl).getText() };
+        }
+        if (decls.length > 1) this.overloads.add(`${source.fileName}#${fn.text}`);
+        for (const d of decls) if (d !== decl) add(d, d.getStart(), d.end, d.getText().replace(/\S/g, " "));
+        const own = ts.isVariableDeclaration(decl) && decl.initializer ? ts.skipParentheses(decl.initializer) : decl;
+        if (!ts.isSourceFileJS(own.getSourceFile()) || !ts.isFunctionLike(own)) continue;
+        this.types(call).forEach((t, i) => {
+          const p = own.parameters[i];
+          const text = t && typeText(t);
+          if (!text || !p || p.initializer || p.dotDotDotToken || ts.getJSDocType(p)) return;
+          const typed = `/** @type {${text}} */ ${p.getText()}`;
+          // In `x => x`, the comment would be about the function.
+          add(p, p.getStart(), p.end, own.getStart() === p.getStart() ? `(${typed})` : typed);
+        });
+      }
+    }
+    return new Map([...out].map(([f, all]) => [f, [...all.values()]]));
+  }
+
+  /** The types of a contract's inputs, or nothing if it is written wrongly, which is reported later. */
+  types(call) {
+    try {
+      return [...this.fields(this.fields(call.arguments[1]).get("inputs")).values()].map((d) => this.domain(d).t);
+    } catch (e) {
+      if (!(e instanceof Mistake) && !(e instanceof TypeError)) throw e;
+      return [];
+    }
+  }
+
+  /** Reports every way to a contract that would not be read, or only when the file runs. */
+  hidden(source, top) {
+    const visit = (n) => {
+      if ((isRequire(n) || isImport(n)) && n.arguments[0]?.text === "holdsup") {
+        this.error(n, `instead of \`${isRequire(n) ? "require" : "import"}("holdsup")\`, write \`import { contract } from "holdsup"\`. A proof file in JavaScript can have that too`);
+      } else if (this.isContract(n) && !top.has(n)) this.error(n, `\`contract\` must be called at the top level of ${top.size ? "the" : "a proof"} file`);
+      else if (ts.isIdentifier(n) && this.namesContract(n) && !/^require\(/.test(n.parent.parent.parent?.initializer?.getText())) this.error(n, "`contract` can only be called, not passed on or given another name");
+      ts.forEachChild(n, visit);
+    };
+    visit(source);
+  }
+
+  /** The ids of the file's contracts, in the order in which they are declared when it runs. */
+  file(source) {
+    const syntax = this.program.getSyntacticDiagnostics(source);
+    for (const d of syntax) this.errors.push(this.diagnostic(d));
+    if (syntax.length) return [];
+    const top = new Set(this.calls(source));
+    if (!top.size) this.error(source, "this file has no contract at its top level, so there is nothing to check");
+    this.hidden(source, top);
+    const wrong = this.program.getSemanticDiagnostics(source).filter((d) => d.category === ts.DiagnosticCategory.Error);
+    // With two imports of one name, no contract says for sure what it is about.
+    const twice = wrong.filter((d) => d.code === 2300);
+    if (twice.length) {
+      this.errors.push(...twice.map((d) => this.diagnostic(d)));
+      return undefined;
+    }
+    const ids = [];
+    for (const call of top) {
+      const inside = wrong.filter((d) => d.start >= call.getStart() && d.start < call.getEnd());
+      const id = this.id(call);
+      ids.push(id);
+      if (inside.length) {
+        const [first, ...rest] = inside.map((d) => this.diagnostic(d));
+        const hint = this.hint(call.arguments[0]);
+        this.errors.push(...(hint ? [{ ...first, message: `${first.message.replace(/\.$/, "")}. ${hint}` }] : [first, ...rest]));
+        continue;
+      }
+      try {
+        this.contracts.push(this.contract(call, id));
+      } catch (e) {
+        if (!(e instanceof Mistake)) throw e;
+        this.error(e.node, e.message);
+      }
+    }
+    // An import that fails leaves every type in the file unknown.
+    for (const d of wrong) if (![...top].some((c) => d.start >= c.getStart() && d.start < c.getEnd())) this.errors.push(this.diagnostic(d));
+    return ids;
+  }
+
+  /** What to do when a contract doesn't fit a function with overloads, or a generic one. */
+  hint(fn) {
+    const decl = fn && ts.isIdentifier(fn) && this.lw.declaration(fn).decl;
+    if (decl?.typeParameters || decl?.initializer?.typeParameters) return GENERIC;
+    if (!this.hadOverloads(fn)) return "";
+    const text = this.program.getTypeChecker().signatureToString(this.program.getTypeChecker().getSignatureFromDeclaration(decl));
+    return `\`${fn.text}\` has overloads, and a contract is about the function that runs, which is \`${fn.text}${text}\`. To use one of the overloads, write a small function that calls it, such as \`const mine = (a: number): number => ${fn.text}(a)\`, and a contract for that`;
+  }
+
+  hadOverloads(fn) {
+    return !!fn && ts.isIdentifier(fn) && this.overloads.has(`${fn.getSourceFile().fileName}#${fn.text}`);
+  }
+
+  diagnostic(d) {
+    const line = d.file.getLineAndCharacterOfPosition(d.start).line + 1;
+    return { file: this.lw.relative(d.file.fileName), line, message: ts.flattenDiagnosticMessageText(d.messageText, " ") };
+  }
+
+  id(call) {
+    const { file } = this.lw.place(call);
+    const fn = call.arguments[0];
+    const base = `${file}#${fn && ts.isIdentifier(fn) ? fn.text : "function"}`;
+    const n = (this.ids.get(base) ?? 0) + 1;
+    this.ids.set(base, n);
+    return n === 1 ? base : `${base}.${n}`;
+  }
+
+  contract(call, id) {
+    const [fn, spec] = call.arguments;
+    if (!fn || !ts.isIdentifier(fn)) throw new Mistake(fn ?? call, "the first argument must be the name of a function");
+    if (!spec || !ts.isObjectLiteralExpression(spec)) throw new Mistake(spec ?? call, "write the contract in place, as `{ inputs, ensures }`");
+    const parts = this.fields(spec);
+    for (const k of parts.keys()) {
+      if (!["inputs", "requires", "ensures", "mayThrow", "unroll", "timeout"].includes(k)) throw new Mistake(parts.get(k), `\`${k}\` is not part of a contract`);
+    }
+    if (!parts.has("inputs") || !parts.has("ensures")) throw new Mistake(spec, "a contract needs `inputs` and `ensures`");
+    const inputs = [...this.fields(parts.get("inputs"))].map(([n, d]) => [n, this.domain(d)]);
+    const rules = [];
+    const types = inputs.map(([n, d]) => [n, d.t]);
+    const { name, result } = this.target(id, fn, types, parts.get("inputs"));
+    this.results[id] = result;
+    const rule = (label, n, node, withResult) => {
+      const f = `${id}$${label}$${n}`;
+      if (withResult && !result) this.lw.refusals.push({ function: f, ...this.lw.place(node), reason: "the function itself can't be checked" });
+      else this.lw.rule(f, node, types, withResult ? result : undefined);
+      const text = (ts.isArrowFunction(node) && !ts.isBlock(node.body) ? node.body : node).getText().replace(/\s+/g, " ");
+      rules.push(f);
+      const out = { name: n, function: f, text };
+      this.rules.push([out, node]);
+      return out;
+    };
+    const group = (label, withResult) => (parts.has(label) ? [...this.fields(parts.get(label))].map(([n, node]) => rule(label, n, node, withResult)) : []);
+    const longest = Math.max(0, ...inputs.map(([, d]) => d.longest ?? 0));
+    const whole = (key, by, otherwise) => {
+      if (!parts.has(key)) return otherwise;
+      const x = this.constant(parts.get(key));
+      if (typeof x !== "number" || !(x > 0)) throw new Mistake(parts.get(key), `\`${key}\` must be a positive number`);
+      return Math.ceil(x * by);
+    };
+    const at = this.lw.place(call);
+    const ensures = group("ensures", true);
+    if (!ensures.length && !parts.has("mayThrow")) throw new Mistake(parts.get("ensures"), "`ensures` is empty, so there is nothing to promise");
+    return {
+      id,
+      function: name,
+      label: fn.text,
+      target: this.declared(fn),
+      ...at,
+      inputs: inputs.map(([n, d]) => [n, d.vir]),
+      requires: group("requires", false),
+      ensures,
+      may_fail: parts.has("mayThrow") ? rule("mayThrow", "mayThrow", parts.get("mayThrow"), false) : null,
+      unroll: whole("unroll", 1, Math.max(16, longest)),
+      timeout_ms: whole("timeout", 1000, 10000),
+    };
+  }
+
+  /** The function by its own name and file. The proof may have imported something else under a familiar name. */
+  declared(fn) {
+    let symbol = this.lw.checker.getSymbolAtLocation(fn);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.lw.checker.getAliasedSymbol(symbol);
+    const d = symbol?.getDeclarations()?.[0];
+    return d ? `${this.lw.place(d).file}#${symbol.name}` : fn.text;
+  }
+
+  /** The VIR function to check. It takes the contract's inputs, which can have narrower types than the real parameters. */
+  target(id, fn, types, inputsNode) {
+    const lw = this.lw;
+    try {
+      const decl = lw.about(id, () => lw.target(fn, true));
+      const entry = lw.function(decl, fn.text, types.map((t) => t[1]));
+      const params = entry.params;
+      const names = decl.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : undefined));
+      const wrong = types.findIndex(([n], i) => i >= names.length || (names[i] !== undefined && names[i] !== n));
+      if (wrong >= 0) {
+        const overloaded = this.hadOverloads(fn) && ` \`${fn.text}\` has overloads, and these are the names in the function that runs.`;
+        const instead = wrong < names.length ? ` Write \`${names[wrong]}\` instead of \`${types[wrong][0]}\`` : ` There is no parameter for \`${types[wrong][0]}\``;
+        throw new Mistake(inputsNode, `\`inputs\` must follow the function's parameters: ${names.map((n) => n ?? "(any name)").join(", ")}.${overloaded || ""}${instead}`);
+      }
+      if (entry.captures.length) throw new Refuse(fn, "this function depends on another one that has not ended yet");
+      const missing = decl.parameters.slice(types.length).findIndex((p, i) => !lw.checker.isOptionalParameter(p) && !parts(params[types.length + i].t).undefined);
+      if (missing >= 0) throw new Mistake(inputsNode, `there is no range for \`${names[types.length + missing] ?? "a parameter"}\``);
+      if (params.length === types.length && params.every((p, i) => sameType(p.t, types[i][1]))) return { name: entry.name, result: entry.result };
+      const name = `${id}$call`;
+      const args = lw.coerceAll(types, params, inputsNode);
+      lw.functions.push({ name, ...lw.place(decl), params: types.map(([n, t]) => [n, toVir(t)]), result: toVir(entry.result), body: [{ return: { call: entry.name, args }, line: lw.place(decl).line }] });
+      return { name, result: entry.result };
+    } catch (e) {
+      const name = `${id}$call`;
+      lw.refuse(name, e, fn);
+      return { name, result: this.promised(fn) };
+    }
+  }
+
+  /** Lists what a contract takes for granted about the project: what was noted for any function that it reaches, and the built-ins that something else can replace. */
+  grant(root, name) {
+    const functions = new Map(this.lw.functions.map((f) => [f.name, f.body]));
+    const files = new Map(this.lw.functions.map((f) => [f.name, f.file]));
+    const texts = new Map(this.program.getSourceFiles().map((f) => [name(f.fileName), f.text]));
+    const search = searcher();
+    const calls = (e) => (typeof e !== "object" || e === null ? [] : [...(typeof e.call === "string" ? [e.call] : []), ...Object.values(e).flatMap(calls)]);
+    for (const c of this.contracts) {
+      const reached = new Set([c.id, c.function, ...[...c.requires, ...c.ensures, c.may_fail].filter(Boolean).map((r) => r.function)]);
+      for (const f of reached) for (const g of calls(functions.get(f))) reached.add(g);
+      const noted = (kind) => new Set([...reached].flatMap((f) => [...(this.lw.notes.get(f)?.[kind] ?? [])]).sort());
+      const all = noted("said");
+      const builtins = [...noted("builtins")];
+      const looked = noted("looked");
+      /** Whether the proof uses this built-in, or can find it in the prototype where something is missing. */
+      const uses = (full) => {
+        const [, of, n] = /^(Array|Object)\.prototype\.(.*)$/.exec(full) ?? [];
+        if (/^\d+$/.test(n)) return looked.has("#") || looked.has("*");
+        if (of === "Object") return looked.has(n) || looked.has("*");
+        // Methods that make an array ask it for this.
+        if (full === "Array.prototype.constructor") return builtins.some((b) => /^Array\.prototype\.(concat|filter|map|slice)$/.test(b));
+        return builtins.some((b) => b === full || (b.startsWith(`${full}.`) && !b.startsWith(`${full}.prototype`)));
+      };
+      const read = [c.file, ...[...reached].map((f) => files.get(f))].map((f) => texts.get(f) ?? "");
+      // From the file with the contract, because the command can run anywhere.
+      const { found, cut } = search(dirname(resolve(root, c.file)));
+      const parts = new Set(builtins.flatMap((b) => b.split(/[.[\]]+/)));
+      for (const { what, full, sure, file, line } of found.values()) {
+        const at = `${name(file)}:${line}`;
+        if (sure && uses(full)) {
+          this.sources.add(file);
+          if (this.lw.refusals.some((r) => r.function === c.function)) continue;
+          c.function = `${c.id}$replaced`;
+          this.lw.refusals.push({ function: c.function, file: name(file), line, reason: `this replaces the built-in \`${full}\`, which the proof uses, so in the real program it may do something else. Remove the replacement if Node.js has it anyway, or only make it where it is missing, as in \`if (!${full}) ...\`` });
+        } else if (what === undefined) all.add(`the built-ins are those of Node.js, although ${at} can replace some`);
+        else if (parts.has(what) || read.some((t) => new RegExp(`(?<![\\w$])${what.replace(/[^\w]/g, "\\$&")}(?![\\w$])`).test(t))) all.add(`the built-in \`${what}\` is the one of Node.js, although ${at} can replace it`);
+      }
+      if (builtins.length) all.add(`nobody replaces the built-ins of JavaScript: ${few(builtins)}`);
+      const by = new Map();
+      for (const [file, n] of [...noted("kept")].map((k) => k.split("\0"))) by.set(file, [...(by.get(file) ?? []), n]);
+      if (by.size) all.add(`nobody changes these while the program runs: ${few([...by].map(([file, names]) => `${few(names)} (${file})`))}`);
+      if (cut) all.add(CUT);
+      // All of this is about the code and not about the contract, so a person doesn't have to approve it again when a helper changes.
+      if (all.size) c.here = [...all].sort();
+    }
+  }
+
+  /** Adds the code of the rules that can't be read, or not all of it, for the gate to compare. */
+  unread() {
+    const functions = new Map(this.lw.functions.map((f) => [f.name, f.body]));
+    for (const r of this.lw.refusals) functions.delete(r.function);
+    const names = new Set();
+    const open = (e) => typeof e === "object" && e !== null && ("gap" in e || (typeof e.call === "string" && missing(e.call)) || Object.values(e).some(open));
+    const missing = (name) => !names.has(name) && (names.add(name), !functions.has(name) || open(functions.get(name)));
+    for (const [rule, node] of this.rules) {
+      names.clear();
+      if (missing(rule.function)) rule.source = this.source(node);
+    }
+  }
+
+  /** The code of a rule and of everything in the project that it reaches by name. */
+  source(rule) {
+    const { checker } = this.lw;
+    const out = [code(rule)];
+    const seen = new Set([rule]);
+    const add = (node, name) => {
+      if (seen.has(node)) return false;
+      seen.add(node);
+      out.push(`${this.lw.relative(node.getSourceFile().fileName)} ${name}: ${code(node)}`);
+      return true;
+    };
+    const whole = (node) => add(node.getSourceFile(), "(all of it)");
+    const reach = (d, id) => {
+      if (ts.findAncestor(d, (n) => seen.has(n) && !ts.isSourceFile(n)) || ts.findAncestor(d, isType)) return;
+      // A field of what some function returns, which can be the one under test, or of an object that is reached by its own name.
+      if (ts.isObjectLiteralExpression(d.parent ?? d) || ts.findAncestor(d.parent, ts.isFunctionLike)) return;
+      const file = d.getSourceFile();
+      if (this.program.isSourceFileDefaultLibrary(file) || file.fileName === LIBRARY) return;
+      if (ts.isSourceFile(d)) {
+        // The name of a module leads nowhere by itself, but its parts do.
+        if (!ts.isPropertyAccessExpression(id.parent)) whole(d);
+        return;
+      }
+      if (this.program.isSourceFileFromExternalLibrary(file)) {
+        // Not part of the project, but which package it is matters.
+        const by = checker.getSymbolAtLocation(id)?.declarations?.[0];
+        const from = by && ts.findAncestor(by, ts.isImportDeclaration);
+        if (from) add(from, id.text);
+        return;
+      }
+      let top = d;
+      while (!ts.isSourceFile(top.parent)) top = top.parent;
+      const fixed = !ts.isVariableDeclaration(d) || (d.parent.flags & ts.NodeFlags.Const && d.initializer && (ts.isFunctionLike(ts.skipParentheses(d.initializer)) || !(checker.getTypeAtLocation(d).flags & (ts.TypeFlags.Object | ts.TypeFlags.Any | ts.TypeFlags.Unknown))));
+      // Other code in its file can change it.
+      if (!fixed || ambient(d) || this.lw.replaced(file).has(d)) whole(d);
+      if (add(top, id.text)) visit(top);
+    };
+    const visit = (n) => {
+      if (isType(n)) return;
+      if (ts.isIdentifier(n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n)) name(n);
+      ts.forEachChild(n, visit);
+    };
+    const name = (id) => {
+      let symbol = (ts.isShorthandPropertyAssignment(id.parent) && checker.getShorthandAssignmentValueSymbol(id.parent)) || checker.getSymbolAtLocation(id);
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+      if (symbol?.declarations?.length) symbol.declarations.forEach((d) => reach(d, id));
+      else if (id.text !== "undefined") whole(id);
+    };
+    visit(rule);
+    return out.join("\n");
+  }
+
+  /** The type of what a function returns, if TypeScript knows it. A rule can be read with that, even where the function can't. */
+  promised(fn) {
+    try {
+      const all = this.lw.checker.getTypeAtLocation(fn).getCallSignatures();
+      return all.length === 1 ? fromTs(this.lw.checker, all[0].getReturnType(), fn) : undefined;
+    } catch (e) {
+      if (!(e instanceof Refuse)) throw e;
+      return undefined;
+    }
+  }
+
+  fields(node) {
+    if (!ts.isObjectLiteralExpression(node)) throw new Mistake(node, "write this in place, as `{ name: value }`");
+    const out = new Map();
+    for (const p of node.properties) {
+      const key = p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : undefined;
+      if (key === undefined || !(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isMethodDeclaration(p))) throw new Mistake(p, "only plain `name: value` entries are allowed here");
+      if (ts.isMethodDeclaration(p)) throw new Mistake(p, `write \`${key}\` as an arrow function`);
+      if (out.has(key)) throw new Mistake(p, `\`${key}\` is given twice`);
+      // JavaScript would run these first, whatever order they are written in.
+      if (/^\d+$/.test(key)) throw new Mistake(p, "a name can't be a number");
+      if (key in {} || !key.isWellFormed()) throw new Mistake(p, `\`${key}\` can't be used as a name here`);
+      out.set(key, ts.isShorthandPropertyAssignment(p) ? p.name : p.initializer);
+    }
+    return out;
+  }
+
+  /** Follows a name to the value it was declared with. */
+  origin(node) {
+    let n = node;
+    for (let i = 0; i < 20; i++) {
+      while (ts.isParenthesizedExpression(n) || ts.isSatisfiesExpression(n) || ts.isAsExpression(n)) n = n.expression;
+      if (!ts.isIdentifier(n)) return n;
+      const parent = n.parent;
+      const symbolHere = ts.isShorthandPropertyAssignment(parent) ? this.lw.checker.getShorthandAssignmentValueSymbol(parent) : this.lw.checker.getSymbolAtLocation(n);
+      let symbol = symbolHere;
+      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = this.lw.checker.getAliasedSymbol(symbol);
+      const d = symbol?.valueDeclaration;
+      if (!d || !ts.isVariableDeclaration(d) || !(d.parent.flags & ts.NodeFlags.Const) || !d.initializer || ambient(d)) return n;
+      try {
+        this.lw.follow(n, symbolHere);
+      } catch (e) {
+        if (!(e instanceof Refuse)) throw e;
+        throw new Mistake(n, e.message);
+      }
+      n = d.initializer;
+    }
+    return n;
+  }
+
+  /** A number or bigint that can be worked out from the text. */
+  constant(node) {
+    const n = this.origin(node);
+    const fail = () => {
+      throw new Mistake(node, "this must be a constant that can be read from the text, such as `100` or `MAX_PRICE`");
+    };
+    if (ts.isNumericLiteral(n)) return Number(n.text);
+    if (ts.isBigIntLiteral(n)) return BigInt(n.text.slice(0, -1));
+    if (ts.isPrefixUnaryExpression(n) && n.operator === ts.SyntaxKind.MinusToken) return -this.constant(n.operand);
+    if (ts.isPropertyAccessExpression(n) && this.lw.isGlobal(n.expression, "Number") && typeof Number[n.name.text] === "number") return Number[n.name.text];
+    if (ts.isIdentifier(n) && this.lw.isGlobal(n, "Infinity")) return Infinity;
+    if (ts.isBinaryExpression(n)) {
+      const [a, b] = [this.constant(n.left), this.constant(n.right)];
+      if (typeof a !== typeof b) return fail();
+      switch (n.operatorToken.kind) {
+        case ts.SyntaxKind.PlusToken:
+          return a + b;
+        case ts.SyntaxKind.MinusToken:
+          return a - b;
+        case ts.SyntaxKind.AsteriskToken:
+          return a * b;
+        case ts.SyntaxKind.AsteriskAsteriskToken:
+          return a ** b;
+        case ts.SyntaxKind.SlashToken:
+          if (typeof a === "number") return a / b;
+      }
+    }
+    return fail();
+  }
+
+  domain(node) {
+    const call = this.origin(node);
+    // `int`, or `h.int`
+    const named = ts.isCallExpression(call) ? (ts.isPropertyAccessExpression(call.expression) ? call.expression.name : call.expression) : undefined;
+    const known = named && ts.isIdentifier(named) ? (this.lw.declaration(named).decl ?? this.lw.declaration(named).decls[0]) : undefined;
+    if (!known || known.getSourceFile().fileName !== LIBRARY) throw new Mistake(node, "use a range from holdsup here, such as `int(0, 100)`");
+    const args = call.arguments;
+    const bits = (x) => {
+      const v = new DataView(new ArrayBuffer(8));
+      v.setFloat64(0, x);
+      return "0x" + v.getBigUint64(0).toString(16).padStart(16, "0");
+    };
+    const kind = known.name.text;
+    switch (kind) {
+      case "int": {
+        const [lo, hi] = [this.constant(args[0]), this.constant(args[1])];
+        if (!Number.isInteger(lo) || !Number.isInteger(hi) || Math.abs(lo) > SAFE || Math.abs(hi) > SAFE) throw new Mistake(node, "`int` needs two whole numbers no larger than 2^53. Use `number` for wider ranges");
+        return { t: F64, vir: { f64_whole: [String(BigInt(lo)), String(BigInt(hi))] } };
+      }
+      case "number": {
+        if (!args.length) return { t: F64, vir: { f64_any: true } };
+        const [lo, hi] = [this.constant(args[0]), this.constant(args[1])];
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) throw new Mistake(node, "the bounds must be finite. For every number, write `number()`");
+        return { t: F64, vir: { f64_range: [bits(lo), bits(hi)] } };
+      }
+      case "bigint": {
+        const end = (a) => (!a || (ts.isIdentifier(a) && a.text === "undefined") ? null : String(this.constant(a)));
+        return { t: INT, vir: { int_range: [end(args[0]), end(args[1])] } };
+      }
+      case "boolean":
+        return { t: BOOL, vir: { bool_any: true } };
+      case "oneOf": {
+        const values = args.map((a) => this.origin(a));
+        // A single number or boolean says which kind of object it is in.
+        const fixed = { [ts.SyntaxKind.TrueKeyword]: () => true, [ts.SyntaxKind.FalseKeyword]: () => false, [ts.SyntaxKind.NumericLiteral]: () => this.constant(args[0]), [ts.SyntaxKind.PrefixUnaryExpression]: () => this.constant(args[0]) };
+        const one = values.length === 1 ? fixed[values[0].kind]?.() : undefined;
+        if (typeof one === "boolean" || Number.isFinite(one)) {
+          return { t: only(one), vir: { union_of: [[nameOf(one), { unit_any: true }]] } };
+        }
+        const bad = values.findIndex((v) => !ts.isStringLiteralLike(v));
+        if (bad >= 0 || !values.length || !values.every((v) => v.text.isWellFormed())) throw new Mistake(args[bad] ?? node, "`oneOf` takes one or more strings, or one number or boolean, written out");
+        const names = [...new Set(values.map((v) => v.text))].sort();
+        return { t: { k: "enum", values: names }, vir: { union_of: names.map((n) => [nameOf(n), { unit_any: true }]) } };
+      }
+      case "array": {
+        const item = this.domain(args[0]);
+        const size = this.fields(args[1]);
+        const [min, max] = [size.has("min") ? this.constant(size.get("min")) : 0, this.constant(size.get("max"))];
+        if (![min, max].every((x) => Number.isInteger(x) && x >= 0 && x <= 1000)) throw new Mistake(args[1], "array sizes must be whole numbers from 0 to 1000");
+        return { t: { k: "array", of: item.t }, vir: { array_of: item.vir, min, max }, longest: Math.max(max, item.longest ?? 0) };
+      }
+      case "tuple": {
+        const items = args.map((a) => this.domain(a));
+        if (!items.length) throw new Mistake(node, "`tuple` needs an item");
+        return { t: { k: "record", tuple: true, fields: items.map((d, i) => [String(i), d.t]) }, vir: { record_of: items.map((d, i) => [String(i), d.vir]) }, longest: Math.max(...items.map((d) => d.longest ?? 0)) };
+      }
+      case "object": {
+        const fields = [...this.fields(args[0])].map(([n, d]) => [n, this.domain(d)]).sort(([a], [b]) => (a < b ? -1 : 1));
+        if (!fields.length) throw new Mistake(node, "`object` needs a field");
+        // With this setting, an optional field that is missing is not there, and the runner leaves it out too.
+        const gone = (t) => (this.exact && t.absent === "undefined" ? option(t.of, "undefined", true) : t);
+        return { t: { k: "record", tuple: false, fields: fields.map(([n, d]) => [n, gone(d.t)]) }, vir: { record_of: fields.map(([n, d]) => [n, d.vir]) }, longest: Math.max(...fields.map(([, d]) => d.longest ?? 0)) };
+      }
+      case "union": {
+        const items = args.map((a) => this.domain(a));
+        if (items.length < 2 || !items.every((d) => d.t.k === "record" && !d.t.tuple)) throw new Mistake(node, "`union` takes two or more ranges for objects, as in `union(object({ ... }), object({ ... }))`");
+        let t;
+        try {
+          t = union(items.map((d) => d.t), node);
+        } catch (e) {
+          if (!(e instanceof Refuse)) throw e;
+          throw new Mistake(node, e.message);
+        }
+        if (t.variants?.length !== items.length) throw new Mistake(node, "two of the objects in this `union` have the same type. Make one of them, or give each a field that tells them apart, such as `kind: oneOf(\"a\")`");
+        return { t, vir: { union_of: t.variants.map(([n, r]) => [n, items.find((d) => sameType(d.t, r)).vir]) }, longest: Math.max(...items.map((d) => d.longest ?? 0)) };
+      }
+      case "optional":
+      case "nullable": {
+        const item = this.domain(args[0]);
+        if (item.t.k === "option") throw new Mistake(node, "a value can't be absent in two ways");
+        const absent = kind === "optional" ? "undefined" : "null";
+        return { t: option(item.t, absent), vir: { option_of: item.vir, absent }, longest: item.longest };
+      }
+    }
+    throw new Mistake(node, `\`${kind}\` is not a range`);
+  }
+}
+
+/** Proof files under `paths`, skipping what no one wrote by hand. */
+export function find(root, paths) {
+  const out = new Set();
+  const proof = /\.proof\.[cm]?[jt]sx?$/;
+  for (const p of paths.length ? paths : ["."]) {
+    const full = isAbsolute(p) ? p : resolve(root, p);
+    if (proof.test(full) && existsSync(full)) out.add(full);
+    else if (ts.sys.directoryExists(full)) {
+      for (const f of ts.sys.readDirectory(full, [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"], ["**/node_modules", "**/dist", "**/.*"])) if (proof.test(f)) out.add(f);
+    }
+  }
+  return [...out].sort();
+}

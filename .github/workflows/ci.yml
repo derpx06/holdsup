@@ -1,0 +1,123 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # New random programs every night.
+    - cron: "17 3 * * *"
+  # In a private repository, everything only runs when somebody starts it here, because minutes cost money there, and those of macOS most of all.
+  workflow_dispatch:
+    inputs:
+      job:
+        type: choice
+        options: [all, suites, libraries, random]
+      os:
+        description: all, or one of the systems
+        type: choice
+        options: [all, ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025]
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    if: inputs.job && contains(fromJSON('["all", "suites"]'), inputs.job) || !inputs.job && toJSON(github.event.repository.private) == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        # On Windows, this is Git Bash. Only the tests need it, never holdsup.
+        shell: bash
+    env:
+      # These have to run. Without this, a missing tool would only be a line in the log. docs/LANGUAGE_SUPPORT.md says why some are left out.
+      HOLDSUP_EXPECT: typescript python go ruby php lua perl csharp kotlin dart elixir swift julia r scala ocaml haskell zig java ${{ !startsWith(matrix.os, 'windows') && 'rust' || '' }} ${{ startsWith(matrix.os, 'ubuntu') && 'c cpp' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tools
+      - run: sh scripts/get-z3.sh && sh scripts/get-cvc5.sh
+      - run: npm ci --ignore-scripts
+        working-directory: frontends/typescript
+      - run: cargo build --release --locked
+      - run: cargo clippy --release --locked --all-targets
+      - run: cargo test --release --locked --no-fail-fast -- --nocapture --test-threads=2
+      - run: node tests/typescript/projects.mjs
+        if: ${{ !cancelled() }}
+      - run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/python/projects.py
+        if: ${{ !cancelled() }}
+
+  libraries:
+    if: inputs.job && contains(fromJSON('["all", "libraries"]'), inputs.job) || !inputs.job && toJSON(github.event.repository.private) == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      # The name of the package, Rust's name for the system, and Python's.
+      NAMES: >-
+        ${{ fromJSON('{
+        "ubuntu-24.04": "linux-x64 x86_64-unknown-linux-musl manylinux_2_27_x86_64",
+        "ubuntu-24.04-arm": "linux-arm64 aarch64-unknown-linux-musl manylinux_2_38_aarch64",
+        "macos-15": "macos-arm64 aarch64-apple-darwin macosx_13_0_arm64",
+        "macos-15-intel": "macos-x64 x86_64-apple-darwin macosx_13_0_x86_64",
+        "windows-2025": "windows-x64 x86_64-pc-windows-msvc win_amd64"
+        }')[matrix.os] }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tools
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: sh scripts/get-z3.sh
+      - run: npm ci --ignore-scripts
+        working-directory: frontends/typescript
+      - run: set -- $NAMES && rustup target add "$2"
+      - run: cargo build --release --locked
+      - run: sh scripts/packages.sh $NAMES
+      - name: Use every library as a project would
+        run: |
+          bad=
+          for t in tests/*/library/run.sh; do
+            echo "== $t"
+            code=0; sh "$t" || code=$?
+            # 77: a tool for this language is not on the machine.
+            [ "$code" = 0 ] || [ "$code" = 77 ] || bad="$bad $t"
+          done
+          [ -z "$bad" ] || { echo "failed:$bad"; exit 1; }
+
+  random:
+    if: inputs.job && contains(fromJSON('["all", "random"]'), inputs.job) || !inputs.job && toJSON(github.event.repository.private) == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - HOLDSUP_SEED=$GITHUB_RUN_ID HOLDSUP_ROUNDS=10000 cargo test --release -p engine --test programs -- --nocapture
+          - HOLDSUP_ROUNDS=20 cargo test --release -p smt --test operators -- --nocapture --test-threads=1
+          - HOLDSUP_ROUNDS=5000 cargo test --release -p engine --test relate -- --nocapture
+          - node tests/typescript/fuzz/run.mjs --seed "$GITHUB_RUN_ID"
+          - python3 tests/python/fuzz/run.py 200000 "$GITHUB_RUN_ID"
+          - sh tests/go/fuzz/run.sh "$GITHUB_RUN_ID"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/get-z3.sh
+      - run: npm ci --ignore-scripts
+        working-directory: frontends/typescript
+      - run: cargo build --release --locked
+      - run: ${{ matrix.run }}

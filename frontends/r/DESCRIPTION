@@ -1,0 +1,8 @@
+Package: holdsup
+Title: Contracts for Functions, Checked by 'holdsup'
+Version: 0.1.0
+Description: What proof files for the 'holdsup' checker use: contract(), and the ranges for inputs.
+License: Apache License 2.0
+Encoding: UTF-8
+Depends: R (>= 4.0)
+Imports: utils

@@ -1,0 +1,7 @@
+.{
+    .name = .shop,
+    .version = "0.1.0",
+    .fingerprint = 0xac6a4ca2eff5fd55,
+    .dependencies = .{ .holdsup = .{ .path = "../source" } },
+    .paths = .{""},
+}

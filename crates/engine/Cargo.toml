@@ -1,0 +1,15 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sys.workspace = true
+vir.workspace = true
+vir-interp.workspace = true
+smt.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,25 @@
+from holdsup import contract, ints, lists, one_of, record
+
+from values import Pair, added, before_it_is_there, bit_tricks, bits, divides, either, equal_to_others, filter_sees_changes, first_true, last_value_wins, loops_over_map, low_bits, maps_nothing, named_order, not_always_a_function, quantify, reads_shared_dict, rounds, shifts, small, two_lists
+
+contract(before_it_is_there, inputs={"n": ints(0, 5)}, ensures={"empty: never gets there": lambda n: False})
+contract(two_lists, inputs={"xs": lists(ints(), max=3), "ys": lists(ints(), max=3)}, ensures={"as long as the first": lambda result, xs: len(result) == len(xs), "ok: not longer": lambda result, xs: len(result) <= len(xs)})
+contract(loops_over_map, inputs={"xs": lists(ints(), max=3)}, ensures={"is the sum": lambda result, xs: result == sum(xs)})
+contract(quantify, inputs={"xs": lists(ints(), max=3)}, ensures={"counts all": lambda result, xs: result == len(xs)})
+contract(first_true, inputs={"xs": lists(ints(), max=3), "default": ints()}, ensures={"the first": lambda result, xs: not xs or result == xs[0]})
+contract(divides, inputs={"xs": lists(ints(), max=3), "ys": lists(ints(), max=3)}, ensures={"ok: only without 0": lambda xs, ys: 0 not in ys[: len(xs)]})
+contract(added, inputs={"x": ints()}, ensures={"not 12346": lambda result: result != 12346})
+contract(not_always_a_function, inputs={"x": ints()}, ensures={"not 7": lambda result: result != 7, "ok: positive": lambda result: result >= 0})
+contract(maps_nothing, inputs={"xs": lists(ints(), max=3)}, ensures={"ok: only without items": lambda xs: not xs})
+contract(filter_sees_changes, inputs={"xs": lists(ints(), max=3)}, ensures={"the last": lambda result, xs: not xs or result == xs[-1]})
+contract(reads_shared_dict, inputs={"name": one_of("a", "b", "c")}, ensures={"ok: no c": lambda name: name != "c"})
+contract(last_value_wins, inputs={"x": ints(1, 2)}, ensures={"the first value": lambda result: result == 10, "ok: only 1": lambda x: x == 1})
+contract(small, inputs={"x": ints()}, ensures={"up to 2": lambda result, x: result == (x <= 2)})
+contract(equal_to_others, inputs={"x": ints(), "y": ints()}, ensures={"never": lambda result: not result, "ok: if the same": lambda result, x, y: result == (x == y)})
+contract(named_order, inputs={"p": record(Pair, left=ints(), right=ints())}, ensures={"both smaller": lambda result, p: result == (p.left < 3 and p.right < 3)})
+contract(bit_tricks, inputs={"x": ints(-500, 500)}, ensures={"adds": lambda result, x: result == x + 5})
+contract(low_bits, inputs={"x": ints(0, 60000), "y": ints(0, 60000)}, ensures={"not 4097": lambda result: result != 4097, "ok: not more": lambda result, x, y: result <= x and result <= y})
+contract(either, inputs={"x": ints()}, ensures={"adds 6": lambda result, x: result == x + 6, "ok: not less": lambda result, x: result >= x})
+contract(shifts, inputs={"x": ints(-9, 9), "n": ints(-1, 5)}, ensures={"ok: not by -1": lambda n: n >= 0})
+contract(rounds, inputs={"x": ints()}, ensures={"towards 0": lambda result, x: result == int(x / 2) if abs(x) < 100 else True})
+contract(bits, inputs={"x": ints(-300, 300)}, ensures={"at most 8": lambda result: result <= 8, "ok: at most 9": lambda result: result <= 9})

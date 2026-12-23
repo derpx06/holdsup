@@ -1,0 +1,35 @@
+from holdsup import contract, ints, lists, tuples
+
+from inner import (
+    by_size,
+    closure,
+    divides,
+    empties,
+    forgets_the_odd_ones,
+    keeps,
+    key_without_answer,
+    largest_first,
+    late_default,
+    least,
+    looks_at_all,
+    never_called,
+    wrong_key,
+)
+
+contract(forgets_the_odd_ones, inputs={"xs": lists(ints(), max=3)}, ensures={"is a copy": lambda result, xs: result == xs})
+contract(empties, inputs={"xs": lists(ints(), max=3)}, ensures={"is a copy": lambda result, xs: result == xs, "ok: short ones are": lambda result, xs: len(xs) > 2 or result == xs})
+contract(closure, inputs={"x": ints()}, ensures={"is x": lambda result, x: result == x, "ok: is one more": lambda result, x: result == x + 1})
+contract(late_default, inputs={"x": ints()}, ensures={"is x": lambda result, x: result == x, "ok: is double": lambda result, x: result == 2 * x})
+contract(divides, inputs={"x": ints(0, 9)}, ensures={"ok: is at least 1": lambda result, x: x == 0 or result >= 1})
+contract(never_called, inputs={"x": ints()}, ensures={"is 1": lambda result: result == 1, "ok: is x": lambda result, x: result == x})
+contract(by_size, inputs={"xs": lists(ints(), max=3)}, ensures={"is sorted": lambda result, xs: result == sorted(xs)})
+contract(
+    largest_first,
+    inputs={"points": lists(tuples(ints(0, 9), ints(0, 1)), max=3)},
+    ensures={"is the other way round": lambda result, points: result == sorted(points, key=lambda p: p[1])[::-1]},
+)
+contract(least, inputs={"xs": lists(ints(0, 9), min=1, max=3)}, ensures={"is the smallest": lambda result, xs: result == min(xs)})
+contract(looks_at_all, inputs={"xs": lists(ints(0, 9), max=3)}, ensures={"ok: stops at the first large one": lambda result, xs: not xs or xs[0] < 7 or not result})
+contract(keeps, inputs={"xs": lists(ints(), max=3)}, ensures={"all are above 0": lambda result: all(x > 0 for x in result)})
+contract(key_without_answer, inputs={"xs": lists(ints(), min=1, max=3)}, ensures={"ok: one item is fine": lambda result, xs: len(xs) > 1 or result == xs[0]})
+contract(wrong_key, inputs={"xs": lists(ints(3, 9), min=1, max=2)}, ensures={"ok: fine without a 3": lambda result, xs: 3 in xs or sorted(result) == sorted(xs)})

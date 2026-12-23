@@ -1,0 +1,2 @@
+# The same bytes on every system. Windows would otherwise change the line ends in what the packages are made from.
+* -text

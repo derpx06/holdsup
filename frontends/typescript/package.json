@@ -1,0 +1,59 @@
+{
+  "name": "holdsup",
+  "version": "0.1.0",
+  "description": "Prove that your code keeps its contract for every input, or see the input that breaks it.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.15"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./testing": {
+      "types": "./testing.d.cts",
+      "default": "./src/testing.cjs"
+    },
+    "./vitest": {
+      "types": "./vitest.d.ts",
+      "default": "./src/vitest.js"
+    },
+    "./jest": {
+      "types": "./jest.d.cts",
+      "default": "./src/jest.cjs"
+    },
+    "./node": {
+      "types": "./node-test.d.ts",
+      "default": "./src/node-test.js"
+    }
+  },
+  "bin": {
+    "holdsup": "src/command.cjs"
+  },
+  "files": [
+    "*.d.ts",
+    "*.d.cts",
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "tsx": "4.23.16",
+    "typescript": "6.0.3"
+  },
+  "peerDependencies": {
+    "@jest/globals": ">=29",
+    "vitest": ">=3"
+  },
+  "peerDependenciesMeta": {
+    "@jest/globals": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
+    }
+  }
+}

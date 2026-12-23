@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.89"
+
+[workspace.dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sys = { path = "crates/sys" }
+vir = { path = "crates/vir" }
+vir-interp = { path = "crates/vir-interp" }
+smt = { path = "crates/smt" }
+engine = { path = "crates/engine" }
+backends = { path = "crates/backends" }
+backend-kani = { path = "crates/backend-kani" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+strip = true

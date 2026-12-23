@@ -1,0 +1,4 @@
+{
+  "repositories": [{ "type": "path", "url": "../package", "options": { "symlink": false, "versions": { "holdsup/holdsup": "0.1.0" } } }],
+  "require-dev": { "holdsup/holdsup": "^0.1", "phpunit/phpunit": ">=11" }
+}

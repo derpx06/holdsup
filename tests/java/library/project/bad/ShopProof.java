@@ -1,0 +1,1 @@
+class ShopProof { not today }

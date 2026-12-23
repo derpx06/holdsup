@@ -1,0 +1,30 @@
+import { array, contract, int, nullable, object, optional } from "holdsup";
+import { both, chain, dflt, dup, dup2, eq, eqq, firstOf, five, guard, guard2, kind, loose, nul, pick, truthy, ty } from "./absent";
+
+const x = int(0, 9);
+
+contract(both, { inputs: { x: optional(x) }, ensures: { "is right": (r, { x }) => r === (x === undefined ? 7 : x) } });
+contract(both, { inputs: { x: nullable(x) }, ensures: { "is right": (r, { x }) => r === (x === null ? 7 : x) } });
+contract(kind, { inputs: { x: optional(x) }, ensures: { "is right": (r, { x }) => r === (x === undefined ? 2 : 3) } });
+contract(kind, { inputs: { x: nullable(x) }, ensures: { "is right": (r, { x }) => r === (x === null ? 1 : 3) } });
+contract(loose, { inputs: { x: nullable(x) }, ensures: { "is right": (r, { x }) => r === (x === null) } });
+contract(loose, { inputs: { x: optional(x) }, ensures: { "is right": (r, { x }) => r === (x === undefined) } });
+contract(dflt, { inputs: {}, ensures: { "is right": (r) => r === 1 } });
+contract(dflt, { inputs: { x: nullable(x) }, ensures: { "is right": (r, { x }) => r === (x ?? 2) } });
+contract(nul, { inputs: { x: optional(x) }, ensures: { "is right": (r, { x }) => r === (x ?? 1) } });
+contract(five, { inputs: { x: optional(x) }, ensures: { "is right": (r, { x }) => r === (x ?? 5) } });
+contract(five, { inputs: { x: nullable(x) }, ensures: { "is right": (r, { x }) => r === (x ?? 1) } });
+contract(pick, { inputs: { xs: array(nullable(x), { max: 2 }), i: int(0, 2) }, ensures: { "is right": (r, { xs, i }) => r === (i >= xs.length ? 1 : (xs[i] ?? 2)) } });
+contract(dup, { inputs: { x: optional(x), y: x }, ensures: { "is right": (r, { x, y }) => r === (x === undefined ? 2 * y : x) } });
+contract(dup, { inputs: { x: nullable(x), y: x }, ensures: { "is right": (r, { x, y }) => r === (x === null ? 2 * y : x) } });
+contract(dup2, { inputs: { xs: array(nullable(x), { max: 2 }), i: int(0, 2), y: x }, ensures: { "is right": (r, { xs, i, y }) => r === (xs[i] ?? 2 * y) } });
+contract(firstOf, { inputs: { xs: array(x, { max: 2 }) }, ensures: { "is right": (r, { xs }) => r === xs[0] } });
+contract(ty, { inputs: { x: optional(x) }, ensures: { "is right": (r, { x }) => r === typeof x } });
+contract(ty, { inputs: { x: nullable(x) }, ensures: { "is right": (r, { x }) => r === typeof x } });
+contract(eq, { inputs: { a: optional(x), b: nullable(x) }, ensures: { "is right": (r, { a, b }) => r === (a !== undefined && b !== null && a === b) } });
+contract(eqq, { inputs: { a: optional(x), b: nullable(x) }, ensures: { "is right": (r, { a, b }) => r === (a === undefined ? b === null : a === b) } });
+contract(chain, { inputs: { o: nullable(object({ a: nullable(x) })) }, ensures: { "is right": (r, { o }) => r === (o === null ? 1 : o.a === null ? 2 : 3) } });
+contract(chain, { inputs: { o: optional(object({ a: optional(x) })) }, ensures: { "is right": (r, { o }) => r === (o?.a === undefined ? 1 : 3) } });
+contract(guard, { inputs: { x: nullable(x) }, ensures: { "is right": (r, { x }) => r === (x === null ? 0 : x + 1) } });
+contract(guard2, { inputs: { x: optional(x) }, ensures: { "is right": (r, { x }) => r === (x ?? -1) } });
+contract(truthy, { inputs: { x: nullable(x) }, ensures: { "is right": (r, { x }) => r === (x !== null && x !== 0) } });
