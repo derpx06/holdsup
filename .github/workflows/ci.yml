@@ -32,7 +32,7 @@ jobs:
     defaults:
       run:
         # On Windows, this is Git Bash. Only the tests need it, never holdsup.
-        shell: bash
+        shell: bash .github/run.sh {0}
     env:
       # These have to run. Without this, a missing tool would only be a line in the log. docs/LANGUAGE_SUPPORT.md says why some are left out.
       HOLDSUP_EXPECT: typescript python go ruby php lua perl csharp kotlin dart elixir swift julia r scala ocaml haskell zig java ${{ !startsWith(matrix.os, 'windows') && 'rust' || '' }} ${{ startsWith(matrix.os, 'ubuntu') && 'c cpp' || '' }}
@@ -43,14 +43,16 @@ jobs:
       - uses: ./.github/actions/tools
       - run: sh scripts/get-z3.sh && sh scripts/get-cvc5.sh
       - run: npm ci --ignore-scripts
+        shell: bash
         working-directory: frontends/typescript
-      - run: cargo build --release --locked
+      - id: build
+        run: cargo build --release --locked
       - run: cargo clippy --release --locked --all-targets
       - run: cargo test --release --locked --no-fail-fast -- --nocapture --test-threads=2
       - run: node tests/typescript/projects.mjs
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       - run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tests/python/projects.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
 
   libraries:
     if: inputs.job && contains(fromJSON('["all", "libraries"]'), inputs.job) || !inputs.job && toJSON(github.event.repository.private) == 'false'
@@ -61,6 +63,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
+      HOLDSUP_EXPECT: typescript python go ruby php lua perl csharp kotlin dart elixir swift julia r scala ocaml haskell zig java ${{ !startsWith(matrix.os, 'windows') && 'rust' || '' }} ${{ startsWith(matrix.os, 'ubuntu') && 'c cpp' || '' }}
       # The name of the package, Rust's name for the system, and Python's.
       NAMES: >-
         ${{ fromJSON('{
@@ -72,7 +75,7 @@ jobs:
         }')[matrix.os] }}
     defaults:
       run:
-        shell: bash
+        shell: bash .github/run.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +86,7 @@ jobs:
           enable-cache: false
       - run: sh scripts/get-z3.sh
       - run: npm ci --ignore-scripts
+        shell: bash
         working-directory: frontends/typescript
       - run: set -- $NAMES && rustup target add "$2"
       - run: cargo build --release --locked
@@ -93,8 +97,9 @@ jobs:
           for t in tests/*/library/run.sh; do
             echo "== $t"
             code=0; sh "$t" || code=$?
-            # 77: a tool for this language is not on the machine.
-            [ "$code" = 0 ] || [ "$code" = 77 ] || bad="$bad $t"
+            # 77: a tool for this language is not on the machine. That is only fine where docs/LANGUAGE_SUPPORT.md says so.
+            language=${t#tests/} language=${language%%/*}
+            case "$code: $HOLDSUP_EXPECT " in 0:*) ;; 77:*" $language "*) bad="$bad $t(not-run)" ;; 77:*) ;; *) bad="$bad $t" ;; esac
           done
           [ -z "$bad" ] || { echo "failed:$bad"; exit 1; }
 
@@ -112,12 +117,16 @@ jobs:
           - sh tests/go/fuzz/run.sh "$GITHUB_RUN_ID"
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash .github/run.sh {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: sh scripts/get-z3.sh
       - run: npm ci --ignore-scripts
+        shell: bash
         working-directory: frontends/typescript
       - run: cargo build --release --locked
       - run: ${{ matrix.run }}

@@ -13,6 +13,11 @@ In these cases, this version can say `PROVEN`, or let the tests pass, although t
 - **Go:** receiving from a channel inside an array whose value isn't used, such as `for range [2]int{<-gate, 1}`, can wait forever.
 - **Go:** `x/2 + y/2` can give another last digit on arm64, and on amd64 with `GOAMD64=v3`.
 - **Go:** `x >> (1 << b)` is read with the wrong type for the count.
+- **C and C++:** an index just outside of an array inside a struct, when the struct is reached through a pointer or a reference (`o->items[i - 1]`).
+- **C and C++:** `memcpy`, `memmove` and `memset` with a length that is only known at run time, for items larger than one byte.
+- **C++:** constants with the same name in two files are mixed up, and so are a name inside a namespace and the same name outside, if the inner one is declared later.
+- **C and C++:** `__typeof__` of a comparison or of `true`, `decltype` of an element, operators that C++20 also tries the other way round, and `[static n]` in a parameter.
+- **Java:** a class that exists twice, in two modules or in a test file with another name: the proof can be about the other one. The same with a jar that has other classes for newer versions of Java.
 - **TypeScript:** functions made in the first part of a `for` loop see the wrong value of its variable.
 - **TypeScript:** some ways of using the library let the tests pass without contracts, for example the option `--changed`, or a result of `check()` that nobody looks at.
 
@@ -261,6 +266,8 @@ In these cases, this version can say `PROVEN`, or let the tests pass, although t
 | 241 | Gate | A Python contract could move to another class with the same name | The lock only had the bare name. Now it has the module, also for classes in rules | `tests/python/projects.py` |
 | 246 | All | `Whole(0, 50)` leaves out `-0`, for which a function may do something else, and the proof didn't say so | Now it does | `ranges_say_that_minus_zero_is_left_out` in `crates/engine/tests/relate.rs` |
 | 247 | All | Contracts in a file such as `price.contract.ts` were never checked, and nothing said so | Only files with "proof" in their names were looked at, and Java's. Now a file that gets holdsup's library and has a contract at the start of a line is an error. Zig has no such word, so there it still goes unnoticed | `a_proof_file_with_a_wrong_name_is_an_error` in `crates/cli/tests/commands.rs` |
+| 248 | Java, C# | Contracts in a file with a wrong name still went unnoticed if a comment or another annotation stood before `@Contract` on its line: `/** Never below zero. */ @Contract` | The search went by how a line starts. Now it skips real comments and texts, and nothing else | `a_proof_file_with_a_wrong_name_is_an_error` in `crates/cli/tests/commands.rs` |
+| 249 | C++, R, Elixir and others | `fee.proof.hpp`, `fee.CPP`, `fee_proof.r` and `fee_proof.ex` were never checked, and nothing said so if there was another proof file | Only the endings that proof files can have were known. Now the other endings of these languages are, too, in capital letters as well. A header with contracts is fine unless it has `proof` in its name, because a proof file can include it | `a_proof_file_with_a_wrong_name_is_an_error` in `crates/cli/tests/commands.rs` |
 
 What finds these: people and agents who try to break it, the fuzzers that compare holdsup's model
 with the real language, and the tests that compare the solver's answers with trying every input.

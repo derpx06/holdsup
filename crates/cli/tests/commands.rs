@@ -367,7 +367,8 @@ fn a_proof_file_with_a_wrong_name_is_an_error() {
         std::fs::remove_file(d.join(name)).unwrap();
     }
     // In Java, the name of a class says nothing about what is in it.
-    for (name, line) in [("TaxContracts.java", "  @Contract static void tax(int x) {}"), ("TaxTest.java", "@Test @holdsup . Contract(unroll = 3)\nstatic void tax(int x) {}")] {
+    for (name, line) in [("TaxContracts.java", "  @Contract static void tax(int x) {}"), ("TaxTest.java", "@Test @holdsup . Contract(unroll = 3)\nstatic void tax(int x) {}"),
+        ("TaxDoc.java", "/** Never \"below\" zero. */ @Contract static void tax(int x) {}"), ("TaxWarn.java", "char q = '\"'; @SuppressWarnings(\"unused\\\"\") @Contract static void tax(int x) {}")] {
         std::fs::write(d.join(name), format!("import holdsup.*;\nclass Tax {{\n{line}\n}}\n")).unwrap();
         let (code, out, err) = holdsup(&d, &["check"]);
         assert!(code == 3 && err.contains(name) && err.contains("`Proof.java`"), "{name}: {out}{err}");
@@ -386,6 +387,12 @@ fn a_proof_file_with_a_wrong_name_is_an_error() {
         ("fee.rb", "require \"holdsup\"\ncontract method(:fee), inputs: {}\n"),
         ("Fee.kt", "import holdsup.*\nobject Fees : Proof {\n  override fun contracts() {\n    contract(\"fee\") {\n"),
         ("Fee.cs", "using Holdsup;\nstatic class Fees {\n    [Proof]\n    static void Fee() => Contract(Shop.Fee);\n"),
+        ("Fees.cs", "using Holdsup;\nstatic class Fees {\n    [Description(@\"C:\\\")] /* fee */ [Obsolete, Proof]\n    static void Fee() => Contract(Shop.Fee);\n"),
+        ("c.contract.ts", "import { contract, int } from \"holdsup\";\n/** The price. */ contract(off, { inputs: {}, ensures: {} });\n"),
+        ("fee.proof.hpp", "#include <holdsup.h>\nCONTRACT(fee) {\n}\n"),
+        ("fee.CPP", "#include <holdsup.h>\nCONTRACT(fee) {\n}\n"),
+        ("fee_proof.r", "library(holdsup)\ncontract(fee, inputs = list())\n"),
+        ("fee_proof.ex", "import Holdsup\ncontract &Shop.fee/1, inputs: []\n"),
         ("fee.jl", "using Holdsup\ncontract(fee; inputs = ())\n"),
     ] {
         std::fs::write(d.join(name), text).unwrap();
@@ -396,6 +403,8 @@ fn a_proof_file_with_a_wrong_name_is_an_error() {
     for (name, text) in [
         ("shared.py", "from holdsup import contract, ints\n# contract(off) is in price_proof.py\ndef money(f):\n    contract(f, inputs={})\nMONEY = ints(0, 9)\n"),
         ("law.py", "from law import contract\n# as in holdsup\ncontract(1)\n"),
+        ("fee.h", "#include <holdsup.h>\nCONTRACT(fee) {\n}\n"),
+        ("Text.cs", "using Holdsup;\n// [Proof]\nclass Text { string s = \"[Proof]\"; }\n"),
         ("run.test.ts", "import { checkContracts } from \"holdsup/vitest\";\ncheckContracts(\"src\");\nconst contract = 1;\ncontract + 1;\n"),
         ("contracts_test.go", "package shop\nimport \"holdsup/holdsuptest\"\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t) }\n"),
     ] {

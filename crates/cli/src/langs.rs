@@ -295,10 +295,21 @@ fn tracked(p: &Path, folder: &str) -> bool {
 /// The language of a file with contracts that doesn't have the name of a proof file, such as `price_proofs.py` or `price.contract.ts`.
 fn misnamed(p: &Path, only: Option<&str>) -> Option<&'static Language> {
     let name = p.file_name()?.to_str()?;
-    let end = &name[name.rfind('.')?..];
-    let l = LANGUAGES.iter().find(|l| l.endings.iter().any(|e| e.ends_with(end))).filter(|l| only.is_none_or(|o| o == l.dir))?;
     let has = |text: &str, word: &str| text.to_ascii_lowercase().contains(word);
-    let (proof, java) = (has(name, "proof"), end == ".java");
+    let proof = has(name, "proof");
+    let end = name[name.rfind('.')?..].to_ascii_lowercase();
+    // Files of these languages that never are proof files. A header with contracts can be fine: a proof file can include it.
+    let dir = match &*end {
+        ".h" | ".hh" | ".hpp" | ".hxx" if proof => "c",
+        ".pyw" => "python",
+        ".pm" | ".t" => "perl",
+        ".kts" => "kotlin",
+        ".ex" => "elixir",
+        ".sc" => "scala",
+        _ => "",
+    };
+    let l = LANGUAGES.iter().find(|l| l.dir == dir || l.endings.iter().any(|e| e.to_ascii_lowercase().ends_with(&end))).filter(|l| only.is_none_or(|o| o == l.dir))?;
+    let java = end == ".java";
     let text = String::from_utf8(std::fs::read(p).ok()?).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     (text.contains("oldsup") && (proof && has(&text, "contract") || if java { java_contract(&text) } else { any_contract(&text, l.dir) })).then_some(l)
 }
@@ -316,16 +327,15 @@ fn any_contract(text: &str, dir: &str) -> bool {
     };
     let contract = |line: &str| {
         let l = if inside { line.trim_start_matches([' ', '\t', '[', ',']) } else { line };
-        if dir == "csharp" && l.starts_with("Proof]") {
-            return true;
-        }
+        // `/** The price. */ contract(`
+        let l = l.strip_prefix("/*").and_then(|l| l.split_once("*/")).map_or(l, |(_, rest)| rest.trim_start());
         let l = l.strip_prefix("var _ = ").unwrap_or(l);
         // `h.contract(` and `holdsup.Contract(`
         let l = l.split_once('.').filter(|(m, _)| !m.is_empty() && m.chars().all(|c| c.is_alphanumeric() || c == '_')).map_or(l, |(_, rest)| rest);
         let Some(rest) = ["contract", "Contract", "CONTRACT"].iter().find_map(|w| l.strip_prefix(w)) else { return false };
         ["(", "!(", "!{", "! {", " \"", " &", " \\&", " method(", " method "].iter().any(|s| rest.starts_with(s))
     };
-    text.lines().any(library) && text.lines().any(contract)
+    text.lines().any(library) && (text.lines().any(contract) || dir == "csharp" && csharp_contract(text))
 }
 
 /// Whether there is an annotation `@Contract` from holdsup outside of comments and texts.
@@ -335,11 +345,47 @@ fn java_contract(text: &str) -> bool {
         let rest = rest.strip_prefix("holdsup").map_or(rest, |r| r.trim_start().trim_start_matches('.').trim_start());
         rest.strip_prefix("Contract").is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$'))
     };
-    let code = |before: &str| {
-        let line = before.rsplit('\n').next().unwrap_or("").trim_start();
-        !["*", "/*", "//"].iter().any(|c| line.starts_with(c)) && !line.contains('"')
-    };
-    text.contains("holdsup") && text.match_indices('@').any(|(i, _)| named(&text[i + 1..]) && code(&text[..i]))
+    text.contains("holdsup") && code_only(text).split('@').skip(1).any(named)
+}
+
+/// Whether there is an attribute `[Proof]` outside of comments and texts.
+fn csharp_contract(text: &str) -> bool {
+    let code = code_only(text);
+    code.match_indices("Proof").any(|(i, w)| {
+        let before = code[..i].trim_end();
+        let before = before.strip_suffix("Holdsup.").unwrap_or(before).trim_end();
+        let after = &code[i + w.len()..];
+        let after = after.strip_prefix("Attribute").unwrap_or(after).trim_start();
+        before.ends_with('[') && after.starts_with([']', ',']) || before.ends_with(',') && after.starts_with(']')
+    })
+}
+
+/// Java or C# without what is in comments and texts.
+fn code_only(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find(['"', '\'', '/']) {
+        let (before, from) = rest.split_at(i);
+        out.push_str(before);
+        let Some((open, close)) = [("//", "\n"), ("/*", "*/"), ("\"\"\"", "\"\"\""), ("\"", "\""), ("'", "'")].into_iter().find(|(o, _)| from.starts_with(o)) else {
+            out.push('/');
+            rest = &from[1..];
+            continue;
+        };
+        // In C#, a backslash is an ordinary character in `@"..."`, and such a text can have several lines.
+        let verbatim = before.ends_with('@') || before.ends_with("@$");
+        let (escapes, one_line) = (!open.starts_with('/') && !verbatim, open.len() == 1 && !verbatim);
+        let (body, mut escaped) = (&from[open.len()..], false);
+        let end = body.char_indices().find_map(|(j, c)| {
+            if std::mem::take(&mut escaped) {
+                return None;
+            }
+            escaped = escapes && c == '\\';
+            if body[j..].starts_with(close) { Some(j + close.len()) } else { (one_line && c == '\n').then_some(j) }
+        });
+        out.push_str(if open.starts_with('/') { " " } else { "\"\"" });
+        rest = &body[end.unwrap_or(body.len())..];
+    }
+    out + rest
 }
 
 /// A proof file in a folder that is skipped, if one turns up soon. What a package manager fetched has those of other people.

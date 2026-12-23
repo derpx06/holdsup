@@ -2,38 +2,48 @@
 # Perl, .NET, Java and Kotlin everywhere, Swift on Linux and macOS, Julia and PHP on most.
 name: tools
 description: Installs the tools of every language
+# One that fails doesn't stop the others. The tests that need it fail then, because HOLDSUP_EXPECT names it.
 runs:
   using: composite
   steps:
     - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+      continue-on-error: true
     - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+      continue-on-error: true
       with:
         otp-version: "28"
         elixir-version: "1.19"
     - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
+      continue-on-error: true
       with:
         version: "1.12"
     - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      continue-on-error: true
       with:
         version: 0.17.1
         use-cache: false
     - uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3.9.1
+      continue-on-error: true
       with:
         ocaml-compiler: "5.3"
-        dune-cache: false
+        cache: false
     - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
+      continue-on-error: true
       if: runner.os == 'macOS' || runner.arch == 'ARM64'
       with:
         ghc-version: "9.10"
     - uses: r-lib/actions/setup-r@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2
+      continue-on-error: true
       if: runner.os == 'macOS'
     - uses: compnerd/gha-setup-swift@9ff1ee4c44888c5817fc14d1b257ac8cabb4935f # v0.5.1
+      continue-on-error: true
       if: runner.os == 'Windows'
       with:
         swift-version: swift-6.2-release
         swift-build: 6.2-RELEASE
     - name: Go on with what setup-ocaml installed, outside of opam
-      shell: bash
+      continue-on-error: true
+      shell: bash .github/run.sh {0}
       run: |
         for p in ocamlopt x86_64-w64-mingw32-gcc; do
           at=$(opam exec -- bash -c "command -v $p") || continue
@@ -42,7 +52,8 @@ runs:
           echo "$at" >> "$GITHUB_PATH"
         done
     - name: Lua, PHP and R
-      shell: bash
+      continue-on-error: true
+      shell: bash .github/run.sh {0}
       run: |
         case $RUNNER_OS in
           Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends lua5.4 r-base-core ;;
@@ -54,7 +65,8 @@ runs:
             ;;
         esac
     - name: Scala
-      shell: bash
+      continue-on-error: true
+      shell: bash .github/run.sh {0}
       run: |
         cd "$RUNNER_TEMP"
         curl --fail --silent --show-error --location --proto '=https' --retry 5 -o scala.tar.gz https://github.com/scala/scala3/releases/download/3.7.4/scala3-3.7.4.tar.gz
@@ -65,7 +77,8 @@ runs:
         if [ "$RUNNER_OS" = Windows ]; then at=$(cygpath -w "$at"); fi
         echo "$at" >> "$GITHUB_PATH"
     - name: CBMC and JBMC
-      shell: bash
+      continue-on-error: true
+      shell: bash .github/run.sh {0}
       run: |
         cd "$RUNNER_TEMP"
         get() {
@@ -84,7 +97,8 @@ runs:
         MSYS2_ARG_CONV_EXCL='*' msiexec.exe /a "$(cygpath -w "$file")" /qn "TARGETDIR=$(cygpath -w "$PWD/cbmc")"
         cygpath -w "$(dirname "$(find "$PWD/cbmc" -name jbmc.exe)")" >> "$GITHUB_PATH"
     - name: Kani
+      continue-on-error: true
       # It has no version for Windows.
       if: runner.os != 'Windows'
-      shell: bash
+      shell: bash .github/run.sh {0}
       run: cargo install --locked --version 0.68.0 kani-verifier && cargo kani setup
