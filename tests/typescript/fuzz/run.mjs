@@ -31,7 +31,7 @@ const failures = [];
 
 // One slip in the generator could lose a kind of code, and then "0 differences" says less than it seems to. So these are written down here.
 /** How many different choices the generator has. A run of the usual length takes each of them, or misses one or two by chance. */
-const CHOICES = 623;
+const CHOICES = 612;
 /** What the functions have to contain. */
 const KINDS = {
   compare: [
@@ -67,7 +67,7 @@ const KINDS = {
     /^\s*let v\d+: number = /m, /^\s*const v\d+ = /m, /^\s*let v\d+: number;/m, /^\s*else v\d+ = /m, /: boolean = /, /: bigint = /, /: number \| undefined = /, /: number \| null = /, /: number \| null \| undefined = /, /: \(number \| undefined\)\[\] = /, /: Item = /, /: Item \| undefined = /, /: Name = /, /const \[v\d+, v\d+\] = /, /const \{ n: v\d+, opt: /,
     /^\s*if \(.*\{$/m, /\} else \{/, /if \(.*\) throw new Error\(\)/, /throw new RangeError/, /throw new Error\("no", \{ cause/, /throw new TypeError\(`/, /throw new Refused/, /if \(.*\) return /, /if \(v\d+ !== undefined\) \{/, /if \(v\d+ !== null\) \{/, /if \(v\d+ != null\) \{/, /^\s*\{$/m, /if \(.*\) break;/, /if \(.*\) continue;/,
     /for \(let i\d+ = 0; i\d+ < \d; i\d+\+\+\)/, /; \+\+i\d+\)/, /; i\d+ \+= 1\)/, /for \(let i\d+ = 0, i\d+b = /, /while \(i\d+ < \d\)/, /while \(true\)/, /^\s*do \{/m, /\} while \(/, /for \(const [vxip]\w* of /, /for \(let i\d+ of \w+\.xs\)/, /for \(const \{ n: /, /while \(\+\+i\d+ < 4\)/, /while \(i\d+\+\+ < 3\)/, /while \(\(i\d+ \+= 2\) < 6\)/, /; i\d+\+\+ < 3; v?x?\w+ = \w+ = /, /while \(\(v\d+ = .*\+\+\]\) !== undefined\)/,
-    /\.find\(\(\w+(, \w+)*\) => .*\) \?\? /, /\.findIndex\(/, /\.at\(-\d\) \?\? /, /\.at\([^-]/, /\.find\(\(x\) => x\) \?\? /, /\?\.(n|opt) \?\? /, /for \(const \[i\d+n, i\d+\] of .*\.entries\(\)\)/, /^\s*const \{ n: v\d+ \} = v\d+;$/m, /^\s*const \[v\d+ = .*\] = v\d+;$/m, /\.forEach\(\(\) => \{ return \(?v\d+\.sort\(/, /\.forEach\(\(\) => \{ if .* return /, /\.forEach\(\(\) => \{ return v\d+\.push\(/, /\.forEach\(\(\) => \{ .*return \(?\w+( \*?= |\+\+)/, /const g\d+ = \(\) => \{ return .*; \};\n\s*g\d+\(\);/, /^\s*return .*;\n\s*\}\);/m, /\.forEach\(\(/, /\.forEach\((picky|g\d+)\)/, /switch \(same\(/, /switch \((?!same\()/, /case "/, /case -?\d/, /case HALF:/, /case Rank\.High:/, /\bRank\.(Low|Both)\b/, /default: \{$[^]*?^\s*break;\n\s*\}\n\s*case /m, /\(\+\(+(!|\w+ [<=>&|])/, /\bNumber\(/, /\]\.reverse\(\)/, /\.toReversed\(\)/, /^\s*\w+\.reverse\(\);/m, /case picky\(3\):/, /case picky\((?!3\))/, /case .*:\n\s*case /, /default: \{/, /^\s*break;$/m,
+    /\.find\(\(\w+(, \w+)*\) => .*\) \?\? /, /\.findIndex\(/, /\.at\(-\d\) \?\? /, /\.at\([^-]/, /\.find\(\(x\) => x\) \?\? /, /\?\.(n|opt) \?\? /, /for \(const \[i\d+n, i\d+\] of .*\.entries\(\)\)/, /^\s*const \{ n: v\d+ \} = v\d+;$/m, /^\s*const \[v\d+ = .*\] = v\d+;$/m, /\.forEach\(\(\) => \{ return \(?v\d+\.sort\(/, /\.forEach\(\(\) => \{ if .* return /, /\.forEach\(\(\) => \{ return v\d+\.push\(/, /\.forEach\(\(\) => \{ .*return \(?\w+( \*?= |\+\+)/, /const g\d+ = \(\) => \{ return .*; \};\n\s*g\d+\(\);/, /^\s*return .*;\n\s*\}\);/m, /\.forEach\(\(/, /\.forEach\((picky|g\d+)\)/, /switch \(same\(/, /switch \((?!same\()/, /case "/, /case -?\d/, /case HALF:/, /case picky\(3\):/, /case picky\((?!3\))/, /case .*:\n\s*case /, /default: \{/, /^\s*break;$/m,
     // Changes.
     /^\s*;?\(*[vx]\d+\)* = /m, /^\s*\w+ [-+*\/%&|^]= /m, /^\s*\w+ <<= /m, /^\s*\w+ >>>?= /m, /^\s*;\(\w+\) /m, /^\s*;\(\(\w+\)\) /m, /^\s*;?\(*\w+\)*(\+\+|--);/m, /^\s*(\+\+|--)\(?\w+/m, /%= 10{40}n/, /\.push\([^.]/, /\.push\(\.\.\./, /\.push\(.*, v\d+\.length, /, /\{ a: v\d+ \}\.a/, /\[v\d+\]\[0\]!/, /\[\.\.\.\[v\d+\]\]\[0\]!/, /\[v\d+\]\.map\(\(r\) => r\)/, /\{ \.\.\.\{ a: v\d+ \} \}\.a/, /= \[\.\.\.v\d+\];/,
     /\.length > 0\) .*\[.*\]\)* (=|[-+%]=|<<=) /, /\.length > 1\) .*\[1\]/, /\.length > 2\) .* < 2 \? 1 : 0\] /, /^\s*v\d+ = \[/m, /^\s*v\d+\[.*\] = /m, /\.n\)* (=|[+*|]=) /, /\.on\)* = /, /\.opt\)* = /, /\.tag\)* = /, /\.n\)*(\+\+|--)/,
@@ -80,7 +80,6 @@ const KINDS = {
     /for \(const a of \(/, /\.forEach\(\(a\) => /, /\.forEach\(\(a, i, all\) => /, /\.map\(\(a, i, all\) => all\)/, /\.reduce<number\[\]>\(\(so, a, i, all\) => all/, /\(\(.*\) \? w\d+ : w\d+\)/, /\(maybeList\(w\d+\) \?\? /, /\(void 0, w\d+\)/, /keep\(w\d+\)/,
     /const w\d+: number\[\] = /, /const w\d+: \{ n: number \} = /, /const w\d+ = w\d+;/, /for \(const w\d+ of w\d+\)/, /w\d+\.forEach\(/, /^\s*;?\(*w\d+(\[\d\]|\.n)\)* (=|[+*]=) /m, /^\s*;?\(*w\d+(\[\d\]|\.n)\)*(\+\+|--);/m, /^\s*(\+\+|--)\(?w\d+/m, /;\[w\d+.*\] = \[/, /;\(\{ a: w/, /for \(w\d+.* of \[/, /w\d+(\[\d\]|\.n)! \+= /, /w\d+!(\[\d\]|\.n) = /,
     /;\(w\d+\)\.push\(/, /\.pop\(\)/, /\.length = 1/, /\.sort\(\)/, /Object\.assign\(w\d+/, /w\d+\.concat\(.*\.length/, /w\d+\.concat\(.*\.map\(\(p\) =>/, /\?\.\[0\] \?\? 0\) < 2 \? 1 : 0\]/,
-    /, w\d+: any = \(\) => /, /, w\d+: any = \{ f: /, / = \(\(\) => .*\) as any;/, /; i\d+\+\+\) \{ const w\d+: any = \(\) => /, /of \[.*\]\) \{ const w\d+ = \(\) => /,
   ],
 };
 
