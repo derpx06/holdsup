@@ -67,21 +67,74 @@ fn is_plain(name: &Path) -> bool {
     name.extension().is_some_and(|e| code.iter().any(|c| e == *c)) && name.file_stem().is_some_and(|n| n != "__init__" && n != "conftest")
 }
 
-/// Keeps the proof files that a change since `base` can affect. Also returns how many were left out.
-pub fn only_changed(found: Found, root: &Path, base: &str) -> Result<(Found, usize), String> {
-    let git = |args: &[&str]| -> Result<Vec<PathBuf>, String> {
+/// Runs git in the project, and returns the parts of its answer, which end with a zero byte.
+fn git(root: &Path, args: &[&str]) -> Result<Vec<PathBuf>, String> {
+    let out = sys::run(sys::command("git").arg("-C").arg(root).args(args)).map_err(|e| format!("can't run git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git can't list the changes: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).map(PathBuf::from).collect())
+}
+
+/// The commit that a name such as `main` stands for.
+pub struct Base {
+    pub commit: String,
+    /// Its full name, such as `refs/heads/main`.
+    pub name: String,
+}
+
+/// Finds the commit that `base` names. If a branch and a tag have the same name, git takes the tag and only prints a warning. So anyone who
+/// can push a tag could choose what a change is compared with.
+pub fn base(root: &Path, base: &str) -> Result<Base, String> {
+    let ask = |args: &[&str]| -> Result<String, String> {
         let out = sys::run(sys::command("git").arg("-C").arg(root).args(args)).map_err(|e| format!("can't run git: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("git can't list the changes since `{base}`: {}", String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|s| !s.is_empty()).map(PathBuf::from).collect())
+        Ok(if out.status.success() { String::from_utf8_lossy(&out.stdout).trim().to_owned() } else { String::new() })
     };
+    let commit = |name: &str| ask(&["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{name}^{{commit}}")]);
+    // `main~2` and `main@{1}` begin with a name, too.
+    let end = [base.find(['^', '~', ':']), base.find("@{")].into_iter().flatten().min().unwrap_or(base.len());
+    let (name, rest) = base.split_at(end);
+    let mut found: Vec<(String, String)> = Vec::new();
+    if !["", "HEAD", "@"].contains(&name) && !name.starts_with("refs/") {
+        let mut all = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"].map(|p| format!("{p}{name}")).to_vec();
+        all.push(format!("refs/remotes/{name}/HEAD"));
+        let listed = ask(&[&["for-each-ref", "--format=%(refname)"][..], &all.iter().map(String::as_str).collect::<Vec<_>>()].concat())?;
+        for r in listed.lines().filter(|l| all.iter().any(|a| a == l)) {
+            found.push((r.to_owned(), commit(r)?));
+        }
+        // The start of a commit's own name. With fewer letters, it is more likely a word.
+        if !found.is_empty() && name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit()) {
+            found.extend(ask(&["rev-parse", &format!("--disambiguate={name}")])?.lines().map(|c| (c.to_owned(), c.to_owned())));
+        }
+    }
+    if found.iter().any(|f| f.1 != found[0].1) {
+        let all: Vec<String> = found.iter().map(|f| format!("`{}`", f.0)).collect();
+        return Err(format!("`{base}` can mean {}, which are different commits. Say which one, by its full name", all.join(" or ")));
+    }
+    let name = found.first().map_or(base.to_owned(), |f| format!("{}{rest}", f.0));
+    let commit = commit(&name)?;
+    if commit.is_empty() {
+        return Err(format!("git knows no commit `{base}`. In CI, fetch the base branch first"));
+    }
+    Ok(Base { commit, name })
+}
+
+/// What is different from a commit, as paths in the repository.
+pub struct Changes {
+    pub top: PathBuf,
+    /// Files that were there and still are.
+    edited: Vec<PathBuf>,
+    /// These, and the ones that came or went.
+    pub names: Vec<PathBuf>,
+    tracked: Vec<PathBuf>,
+}
+
+pub fn changes(root: &Path, commit: &str) -> Result<Changes, String> {
+    let git = |args: &[&str]| git(root, args);
     let top = git(&["rev-parse", "--show-toplevel"])?.pop().ok_or("this is not a git repository")?;
     let top = PathBuf::from(top.to_string_lossy().trim_end());
-    let commit = git(&["rev-parse", "--verify", "--end-of-options", &format!("{base}^{{commit}}")])?.pop().unwrap_or_default();
-    let commit = commit.to_string_lossy().trim().to_owned();
-    let mut edited = git(&["diff", "--name-only", "--no-relative", "--ignore-submodules=none", "--no-renames", "--diff-filter=M", "-z", &commit, "--"])?;
-    let mut names = git(&["diff", "--name-only", "--no-relative", "--ignore-submodules=none", "--no-renames", "-z", &commit, "--"])?;
+    let mut edited = git(&["diff", "--name-only", "--no-relative", "--ignore-submodules=none", "--no-renames", "--diff-filter=M", "-z", commit, "--"])?;
+    let mut names = git(&["diff", "--name-only", "--no-relative", "--ignore-submodules=none", "--no-renames", "-z", commit, "--"])?;
     names.extend(git(&["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", ":/"])?);
     // Somebody can tell git to leave a file alone (`update-index --skip-worktree` or `--assume-unchanged`). It then says nothing about
     // changes, so such a file counts as edited. One that a sparse checkout leaves out isn't there.
@@ -95,15 +148,22 @@ pub fn only_changed(found: Found, root: &Path, base: &str) -> Result<(Found, usi
     let silent = tracked.iter().filter(|(tag, f)| (*tag == 'S' || tag.is_lowercase()) && top.join(f).exists()).map(|(_, f)| f.clone());
     edited.extend(silent.clone());
     names.extend(silent);
+    Ok(Changes { top, edited, names, tracked: tracked.into_iter().map(|(_, f)| f).collect() })
+}
+
+/// Keeps the proof files that a change since `base` can affect. Also returns how many were left out.
+pub fn only_changed(found: Found, set: &Settings, since: &str) -> Result<(Found, usize), String> {
+    let root = &set.root;
+    let Changes { top, edited, names, tracked } = changes(root, &base(root, since)?.commit)?;
     // A file that came or went can also change which file an import means.
     let everything = names.iter().any(|n| !(is_plain(n) && (edited.contains(n) || langs::is_proof(n))));
     // A file that is gone has no real path. Its folder still has one.
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.parent().and_then(|d| d.canonicalize().ok()).unwrap_or_default().join(p.file_name().unwrap_or_default()));
-    let set = |names: &[PathBuf]| -> std::collections::HashSet<PathBuf> { names.iter().map(|n| real(&top.join(n))).collect() };
-    let changed = set(&names);
+    let real_set = |names: &[PathBuf]| -> std::collections::HashSet<PathBuf> { names.iter().map(|n| real(&top.join(n))).collect() };
+    let changed = real_set(&names);
     // Git says nothing about changes of files that it doesn't know, or that lie outside of the repository. Installed packages change with
     // their lock file, and Go keeps them in `pkg/mod` with their version. holdsup's own files are no part of the project.
-    let known = set(&tracked.into_iter().map(|(_, f)| f).collect::<Vec<_>>());
+    let known = real_set(&tracked);
     let top = real(&top);
     let own = real(&langs::home().join("frontends"));
     let installed = |f: &Path| {
@@ -122,7 +182,7 @@ pub fn only_changed(found: Found, root: &Path, base: &str) -> Result<(Found, usi
             // ponytail: starts the frontend once for each proof file. Let it report sources per contract if that gets slow.
             let mut kept = Vec::new();
             for f in files {
-                let p = lang.read(root, std::slice::from_ref(&f))?;
+                let p = lang.read(root, std::slice::from_ref(&f), set.timeout)?;
                 // A file that can't be read, or that needs one that is gone, is worth a look too.
                 let refused = p.module.contracts.iter().any(|c| c.function.is_err());
                 if !p.errors.is_empty() || refused || p.sources.is_empty() || p.sources.iter().chain([&f]).map(|s| real(&root.join(s))).any(|s| changed.contains(&s) || unknown(&s)) {
@@ -163,11 +223,15 @@ pub fn run(found: Found, set: &Settings) -> Result<Work, String> {
             w.reports.extend(r);
             w.errors.extend(problems.into_iter().map(|p| Problem { file: p.file, line: p.line, message: p.message }));
         } else if lang.frontend.is_empty() {
-            let (contracts, mut runner) = lang.describe(&set.root, &files)?;
-            w.reports.extend(engine::test_program(&contracts, &mut runner, set.inputs.unwrap_or(1000), 1));
+            let (contracts, mut runner) = lang.describe(&set.root, &files, set.timeout)?;
+            let mut reports = engine::test_program(&contracts, &mut runner, set.inputs.unwrap_or(1000), 1);
+            for reason in reports.iter_mut().filter(|r| r.verdict == engine::Verdict::Unknown).filter_map(|r| r.reason.as_mut()).filter(|r| r.contains("did not finish in time")) {
+                *reason += &format!(". The limit was {} seconds, and `--timeout` can raise it", langs::patience(set.timeout).as_secs());
+            }
+            w.reports.extend(reports);
         } else {
             let options = Options { solver: set.solver()?, timeout: set.timeout, samples: 200, agreement: 40, exhaustive: 100_000, try_unread: if set.try_unread { set.inputs.unwrap_or(1000) } else { 0 } };
-            let p = lang.read(&set.root, &files)?;
+            let p = lang.read(&set.root, &files, set.timeout)?;
             if set.debug {
                 eprintln!("{:#}", p.raw);
             }

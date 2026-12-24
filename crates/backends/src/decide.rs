@@ -157,7 +157,7 @@ impl Job<'_> {
             let o = real.call(&c.label, &inputs_json(&c.inputs, &v));
             match &o {
                 Err(RunError::Protocol(m)) => return all(c, Verdict::Error, &format!("could not run the function: {m}")),
-                Err(RunError::Timeout) => {
+                Err(RunError::Timeout | RunError::Memory) => {
                     late = Some(v);
                     break;
                 }
@@ -194,7 +194,7 @@ impl Job<'_> {
                     *slot = Some(v.clone());
                 }
             }
-            if matches!(o, Err(RunError::Timeout)) {
+            if matches!(o, Err(RunError::Timeout | RunError::Memory)) {
                 late = Some(v);
             }
         }
@@ -298,7 +298,7 @@ impl Job<'_> {
                 say(r, Verdict::Unknown, "the prover could not decide this");
             } else if let Some(v) = &late {
                 // The prover says that the function ends, or that it follows a loop for longer than it can.
-                say(r, Verdict::Unknown, &format!("the real function did not finish in time for the input {}, so nothing is claimed about it", inputs_json(&c.inputs, v)));
+                say(r, Verdict::Unknown, &format!("the real function ran out of time or memory for the input {}, so nothing is claimed about it", inputs_json(&c.inputs, v)));
             } else if i > 0 && status(&Kind::ReachesRule(i - 1)) != Status::Fails {
                 if complete {
                     say(r, Verdict::Vacuous, "no allowed input ever gets to this rule, so it says nothing");

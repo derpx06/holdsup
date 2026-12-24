@@ -23,7 +23,8 @@ import operator
 from collections import namedtuple
 from dataclasses import dataclass
 from typing import NamedTuple, Optional
-from {other} import base, abs, K, Line, scale, OFFS, twice as int2
+import {conf}
+from {other} import base, abs, K, Line, scale, OFFS, RATE, twice as int2
 import {other} as o
 
 LIMIT = -(7 // 2) + 3 * len((1, 2))
@@ -33,6 +34,8 @@ GRID = ((1, 2, 3), (4, 5), (6,), ())
 KINDS = {{"a": (1, 2.5), "b": (3,), "": (), "ab": (4, 5, 6)}}
 NEXT = {{"a": "b", "b": "ab", "ab": None}}
 BY = {{(0, 0): "a", (1, 0): "b", (0, 1): 1.0, (True, 1): None}}
+FEES = {{"a": RATE, "b": RATE * 2, "": 0, "ab": -RATE}}
+SOME = {{RATE, 1, (RATE, 0)}}
 ORIGIN = Line(0, 0)[:1] if False else (0, -1)
 
 
@@ -96,11 +99,27 @@ def fold(f, xs, start):
         start = f(start, x)
     return start
 
+
+def scaled(xs, step=None):
+    # With a step, there is no `change`.
+    if step is None:
+        change = lambda v: v + 1
+    return [change(v) for v in xs if v > 1]
+
+
+def stepped(x, up):
+    if up:
+        change = lambda v, by=2: v * by
+    else:
+        change = lambda v, by=2, *, more=1: v // by + more
+    return change(x) + change(x, 3)
+
 '''
 OTHER = '''\
 from typing import NamedTuple
 
 K = 3
+RATE = 2
 OFFS = (K, -K, K * 2)
 
 
@@ -267,6 +286,15 @@ class G:
     def cmp(s):
         return s.p("<", "<=", ">", ">=", "==", "!=")
 
+    def loose(s, d):
+        """A pair with an integer, whose type also allows something else there. Then only its value tells whether it can be a key."""
+        return f"(({s.e(s.p(LI, BOX, T2, S), d)} if {s.e(B, d)} else {s.e(I, d)}), {s.e(I, d)})"
+
+    def both(s, d):
+        """A helper with arguments of different types. What it does for some says nothing about the others."""
+        plain, step = f"scaled({s.e(LI, d)})", f"scaled({s.e(LI, d)}, {s.e(s.p(I, OI, B), d)})"
+        return s.p(plain, step, f"({plain} + {step})", f"({plain} + {step})", f"({step} + {plain})")
+
     def make(s, t, d):
         if d < 0:
             return s.leaf(t)
@@ -287,6 +315,7 @@ class G:
                 lambda: f"({s.lam([I], I, d)})({i()})", lambda: f"({s.lam([I, T2], I, d)})({i()}, {e(T2)})",
                 lambda: f"fold({s.lam([I, I], I, d)}, {e(LI)}, {i()})", lambda: f"fold({s.p('operator.add', 'operator.mul', 'operator.sub', 'max' if s.has('max') else 'operator.xor')}, {e(LI)}, {i()})",
                 lambda: s.call("round", e(F)), lambda: s.call("int", e(F)), lambda: s.call("int", e(B)), lambda: f"math.floor({e(F)})", lambda: s.call("next", f"({s.comp(I, d)}), {i()}"),
+                lambda: f"FEES[{e(S)}]", lambda: f"FEES.get({e(S)}, {i()})", lambda: f"stepped({i()}, {e(B)})", lambda: s.call("sum", s.both(d)), lambda: f"max({s.both(d)}, default=0)" if s.has("max") else None,
                 lambda: f"GRID[{i()}][{i()}]", lambda: f"WEIGHTS[{i()} % 3]", lambda: s.call("len", f"KINDS[{e(S)}]"), lambda: s.call("len", f"KINDS.get({e(S)}, {e(LI)})"),
                 lambda: s.call("len", f"shape({i()})"), lambda: f"shape({i()})[\"n\"]", lambda: f"{e(LI)}.count({i()})", lambda: f"{e(LI)}.index({i()})",
                 lambda: f"({e(B)} + {e(s.p(I, B))})", lambda: s.call("divmod", f"{i()}, {s.p('3', '-3', i)}") and f"divmod({i()}, {s.p('3', '-3', i)})[{s.p('0', '1', e(B))}]",
@@ -301,7 +330,8 @@ class G:
             return s.p(lambda: f"({i()} {s.cmp()} {i()})", lambda: f"({i()} {s.cmp()} {i()} {s.cmp()} {i()})", lambda: f"({i()} {s.cmp()} {i()} {s.p('in', 'not in')} {e(s.p(LI, T2))})", lambda: f"({e(F)} {s.cmp()} {i()})",
                        lambda: f"({e(B)} {s.p('and', 'or')} {e(B)})", lambda: f"(not {e(s.p(B, I, LI, OI, S, LL, T2, BOX))})", lambda: f"({any_()} {s.p('==', '!=')} {any_()})", lambda: (lambda t: f"({e(t)} {s.p('==', '!=')} {e(t)})")(s.p(*TYPES)),
                        lambda: (lambda t: f"({e(t)} {s.cmp()} {e(t)})")(s.p(T2, LINE)), lambda: f"({e(T2)} {s.p('in', 'not in')} {e(LT)})", lambda: f"({e(LINE)} in {e(LLINE)})", lambda: f"({e(T2)} in {e(LLINE)})", lambda: f"({e(LI)} in {e(LL)})",
-                       lambda: s.call(s.p("any", "all"), s.comp(s.p(B, I), d)), lambda: f"({e(OI)} is {s.p('', 'not ')}None)", lambda: f"({e(S)} in {s.p('KINDS', 'NEXT', PAIR)})", lambda: f"({e(T2)} in BY)", lambda: f"{e(BOX)}.big is True",
+                       lambda: s.call(s.p("any", "all"), s.comp(s.p(B, I), d)), lambda: f"({e(OI)} is {s.p('', 'not ')}None)", lambda: f"({e(S)} in {s.p('KINDS', 'NEXT', PAIR)})", lambda: f"({e(T2)} in BY)", lambda: f"({s.p(i, lambda: e(T2))} in SOME)", lambda: f"({s.loose(d)} in BY)", lambda: f"{e(BOX)}.big is True",
+                       lambda: f"(BY.get({s.loose(d)}, {i()}) {s.p('==', '!=')} {any_()})", lambda: f"({s.loose(d)} {s.p('==', '!=', 'in', 'not in')} ({s.loose(d)}, {e(T2)}))",
                        lambda: s.call("isinstance", f"{any_()}, {s.p('int', 'tuple', '(bool, list)', 'Line', 'Box', 'dict', 'str')}") if all(map(s.has, ("int", "tuple", "list", "Line"))) else None, lambda: f"(shape({i()}) == {s.p('shape(' + i() + ')', '{}', '(0,)', SHAPE)})", lambda: f"(\"k\" in shape({i()}))",
                        lambda: f"(NEXT.get({e(S)}) {s.p('is None', '== ' + e(S))})", lambda: s.call("bool", any_()), lambda: f"(early({e(LI)}, {i()}) == {s.p(e(OI), e(T2))})")
         if t == S:
@@ -350,7 +380,7 @@ class G:
     def stmt(s, dp, loop, inner):
         r = s.r
         e = lambda t, d=2: s.e(t, d)
-        kinds = ["let"] * 9 + ["re"] * 4 + ["aug"] * 3 + ["unpack"] * 3 + ["if"] * 4 * (dp < 4) + ["for"] * 4 * (dp < 3) + ["while"] * (dp < 3) + ["match"] * (dp < 3) + ["own"] * 2 * (dp == 1) + ["def"] * 2 * (dp == 1 and not inner)
+        kinds = ["let"] * 9 + ["re"] * 4 + ["aug"] * 3 + ["unpack"] * 3 + ["if"] * 4 * (dp < 4) + ["for"] * 4 * (dp < 3) + ["while"] * (dp < 3) + ["match"] * (dp < 3) + ["own"] * 2 * (dp == 1) + ["def"] * 2 * (dp == 1 and not inner) + ["pick"] * (dp < 3)
         kinds += ["app"] * 5 * bool(s.own) + ["ret"] * (dp > 1) + ["jump"] * 3 * loop
         k = r.choice(kinds)
         if k == "let":
@@ -465,6 +495,29 @@ class G:
                 s.block(dp + 2, 1, loop, inner)
                 s.v = old
                 s.v.pop(n, None)
+        elif k == "pick":
+            # Which function a name means changes with a condition, or while a loop goes over what the first one gives.
+            n = s.fresh()
+
+            def one():
+                # What such a function uses from outside may not change later.
+                old, s.v = s.v, s.v if r.random() < .1 else {}
+                x = s.lam([I], I, 1)
+                s.v = old
+                return x
+
+            if s.guard(n, "", dp): return
+            s.add(dp, f"{n} = {one()}")
+            if r.random() < .5:
+                x = s.fresh()
+                if x == n or s.guard(x, "", dp) or not s.has("map"): return
+                s.add(dp, f"for {x} in map({n}, {e(LI)}):")
+                s.v[x] = I
+            else:
+                s.add(dp, f"if {e(B)}:")
+            s.add(dp + 1, f"{n} = {one()}")
+            s.v.pop(n, None)
+            s.fns = {**s.fns, n: [I]}
         elif k == "def":
             n = f"g{len(s.fns)}"
             ts = [s.p(I, I, LI, T2) for _ in range(r.randint(0, 2))]
@@ -509,8 +562,10 @@ def main():
     seed, count, folder = int(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3])
     folder.mkdir(parents=True, exist_ok=True)
     m, o = f"prog_{seed}", f"other_{seed}"
+    # `run.py` puts something in here that gives `RATE` another value.
+    (folder / f"conf_{seed}.py").write_text("")
     (folder / f"{o}.py").write_text(OTHER)
-    code, proof = [HEAD.format(other=o)], []
+    code, proof = [HEAD.format(other=o, conf=f"conf_{seed}")], []
     n = 0
     j = 0
     while n < count:

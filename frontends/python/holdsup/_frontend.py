@@ -18,7 +18,7 @@ sys.setrecursionlimit(5000)
 
 import holdsup
 from holdsup._lower import Lowerer, annotated, bug, parts_of, printable, shape
-from holdsup._project import PROOF, Project, Refuse, normal, place
+from holdsup._project import PROOF, Module, Project, Refuse, normal, place
 from holdsup._types import has, names_of
 
 
@@ -36,7 +36,7 @@ class Mistake(Exception):
         self.node, self.message = node, message
 
 
-def session(manifest, loaded):
+def session(manifest, loaded, modules):
     """What `holdsup.testing` says about the modules of the tests that call it, as far as these contracts use them."""
     file = os.environ.get("HOLDSUP_SESSION")
     if not file:
@@ -46,7 +46,7 @@ def session(manifest, loaded):
     names = [n for m in manifest for c in m["contracts"] for n in c.get("names", [])]
     # For `holdsup.testing`, which looks at how the tests load these files.
     with open(file + ".used", "a", encoding="utf-8") as f:
-        f.write(json.dumps({"files": sorted(loaded), "names": [*{str(n): n for n in names if n[0] != PROOF}.values()]}) + "\n")
+        f.write(json.dumps({"files": sorted(loaded), "modules": modules, "names": [*{str(n): n for n in names if n[0] != PROOF}.values()]}) + "\n")
     used = {n for module, _, _, kind, data in names for n in (module, *(data[:1] if kind == "outside" else []))}
     # The tests can know a file by another name.
     used |= {n for x in {*loaded, *(x for _, x, *_ in names)} for n in names_of(x)}
@@ -58,7 +58,7 @@ def translate(root, files):
     project = Project(root)
     lw = Lowerer(project)
     reader = Reader(project, lw)
-    manifest, loaded = [], set()
+    manifest, loaded, modules = [], set(), {}
     for f in files:
         if OPTIMIZED:
             reader.errors.append({"file": project.shown(f), "line": 1, "message": "PYTHONOPTIMIZE is set, so Python would leave out every `assert`, and a proof counts on them. Unset it first"})
@@ -67,6 +67,7 @@ def translate(root, files):
             module = project.open(f)
             project.trace()
             loaded |= project.closure - {f}
+            modules.update(project.places)
         except Exception as e:
             known = isinstance(e, (SyntaxError, ValueError, OSError))
             reader.errors.append({"file": project.shown(f), "line": getattr(e, "lineno", None) or 1, "message": str(e) if known else bug(e)})
@@ -77,7 +78,7 @@ def translate(root, files):
         "module": {"vir": 1, "language": "python", "frontend": "holdsup-python 0.1.0", "functions": [f for f in lw.functions if f["name"] in reader.needed], "contracts": reader.contracts, "refusals": lw.refusals},
         "errors": reader.errors,
         "sources": sorted(project.files),
-        "setup": {"op": "load", "manifest": {"files": manifest, "python": os.environ.get("HOLDSUP_PYTHON3"), "session": session(manifest, loaded)}},
+        "setup": {"op": "load", "manifest": {"files": manifest, "python": os.environ.get("HOLDSUP_PYTHON3"), "session": session(manifest, loaded, modules)}},
     }
 
 
@@ -171,7 +172,7 @@ class Reader:
         if "result" in ranges:
             raise Mistake(parts["inputs"], "an input can't be called `result`, because rules use that name for the result")
         # The function by its own name and file. The proof may have imported something else under a familiar name.
-        self.declared = ast.unparse(fn)
+        self.declared = self.origins(fn)
         name, result, order, where, promised = self.target(cid, fn, ranges, parts["inputs"])
         ranges = {n: ranges[n] for n in order}
         types = {n: r._type for n, r in ranges.items()}
@@ -312,6 +313,33 @@ class Reader:
         if isinstance(x, bool) or not isinstance(x, kinds) or not 0 < x < 1e6:
             raise Mistake(parts[name], f"`{name}` must be a positive number")
         return x
+
+    def origins(self, fn):
+        """Where a name that may not lead to a function comes from: the files that the proof imports it from, and its name there."""
+        root = fn
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        name = getattr(root, "id", "")
+        rest = ast.unparse(fn)[len(name) :]
+        out = set()
+
+        def found(source, there):
+            try:
+                file = self.project.find(source, fn) if source.split(".")[0] != "holdsup" else None
+            except Refuse:
+                file = None
+            out.add(f"{file.shown if isinstance(file, Module) else source}#{there}")
+
+        for s in [*(s for s, _ in self.module.bindings.get(name, [])), *self.module.star]:
+            # It can be inside a `try` or an `if`.
+            for n in ast.walk(s) if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else [s]:
+                for a in getattr(n, "names", []) if isinstance(n, (ast.Import, ast.ImportFrom)) else []:
+                    if a.name == "*" or name == (a.asname or a.name.split(".")[0]):
+                        if isinstance(n, ast.Import):
+                            found(a.name, rest[1:])
+                        else:
+                            found("." * n.level + (n.module or ""), (name if a.name == "*" else a.name) + rest)
+        return ", ".join(sorted(out)) or f"{self.module.shown}#{name}{rest}"
 
     def target(self, cid, fn, ranges, inputs):
         """The VIR function to check, its result type, its parameters in order, where it is, and the type its annotation gives.

@@ -469,6 +469,10 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
                     r.reason = Some(if sure.is_some() { g.why.clone() } else { format!("the solver could not rule this out in time: {}", g.why) });
                 } else if happens(q.limits[i]) == Some(false) {
                     r.verdict = Verdict::Proven;
+                } else if happens(q.covered[i]) == Some(false) {
+                    // Then the rule holds for all inputs within the limit because there are none.
+                    r.verdict = Verdict::Unknown;
+                    r.reason = Some(format!("nothing was checked: for every allowed input, a loop runs more than {} times, or a list that the function builds gets longer than holdsup can follow. `unroll` can raise the number of rounds", c.unroll));
                 } else {
                     r.verdict = Verdict::Bounded;
                     r.reason = Some(format!("holds as long as no loop runs more than {} times and no list that the function builds gets longer than holdsup can follow. Anything beyond that was not checked", c.unroll));
@@ -579,6 +583,8 @@ struct Queries {
     limits: Vec<T>,
     /// The same for what the model can't follow at all.
     gaps: Vec<Vec<Gap>>,
+    /// The inputs for which nothing was given up, for each rule.
+    covered: Vec<T>,
 }
 
 fn queries(s: &mut Sym, job: &Job, inputs: &[V]) -> Option<Queries> {
@@ -621,7 +627,9 @@ fn queries(s: &mut Sym, job: &Job, inputs: &[V]) -> Option<Queries> {
         bad = s.pool.and(&[bad, not_ok, known]);
     }
     let all_shared = s.pool.or(&shared);
-    let (mut violations, mut limits, mut gaps) = (vec![bad], vec![all_shared], vec![shared_gaps.clone()]);
+    let within = s.pool.not(all_shared);
+    let within = s.pool.and(&[allowed, within]);
+    let (mut violations, mut limits, mut gaps, mut covered) = (vec![bad], vec![all_shared], vec![shared_gaps.clone()], vec![within]);
     for &r in &job.ensures {
         s.path = returned;
         let ok = rule(s, r, std::iter::once(result.clone()).chain(inputs.iter().cloned()).collect());
@@ -631,8 +639,9 @@ fn queries(s: &mut Sym, job: &Job, inputs: &[V]) -> Option<Queries> {
         violations.push(s.pool.and(&[returned, not_ok, known]));
         limits.push(s.pool.or(&own));
         gaps.push(own_gaps);
+        covered.push(s.pool.and(&[returned, known, within]));
     }
-    (!s.too_big).then_some(Queries { allowed, returned, violations, limits, gaps })
+    (!s.too_big).then_some(Queries { allowed, returned, violations, limits, gaps, covered })
 }
 
 fn assumptions(c: &Contract) -> Vec<String> {
@@ -779,15 +788,16 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
         Ok(r) if !r.allowed => false,
         Ok(r) if r.threw.is_some() => i == 0 && !r.may_fail,
         Ok(r) => i > 0 && !r.unsure.contains(&c.ensures[i - 1].name) && !r.rules.iter().any(|(n, ok)| *n == c.ensures[i - 1].name && *ok),
-        // How long it takes is not a part of the contract, and it could just be slow.
-        Err(RunError::Timeout) => false,
+        // How long it takes and how much memory it needs are not a part of the contract.
+        Err(RunError::Timeout | RunError::Memory) => false,
         Err(_) => i == 0,
     };
-    let (mut allowed, mut returned, mut hung, mut slow) = (0, 0, 0, None);
+    let (mut allowed, mut returned, mut costly, mut slow) = (0, 0, 0, None);
     let mut unsure: Vec<String> = Vec::new();
     let mut found: Vec<Option<Vec<Value>>> = vec![None; reports.len()];
     let mut first = None;
     for v in samples(&c.inputs, tries, seed) {
+        let began = Instant::now();
         let real = runner.call(&c.id, &inputs_json(&c.inputs, &v));
         if let Err(e @ RunError::Protocol(_)) = &real {
             for r in &mut reports {
@@ -798,9 +808,15 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
         }
         allowed += usize::from(!matches!(&real, Ok(r) if !r.allowed));
         returned += usize::from(matches!(&real, Ok(r) if r.returned.is_some()));
-        if matches!(&real, Err(RunError::Timeout)) {
-            hung += 1;
-            slow.get_or_insert_with(|| inputs_json(&c.inputs, &v));
+        if let Err(e) = &real {
+            // An endless recursion can take seconds to fail, too.
+            costly += usize::from(matches!(e, RunError::Timeout) || began.elapsed() > Duration::from_secs(1));
+            let input = || inputs_json(&c.inputs, &v);
+            match e {
+                RunError::Timeout => _ = slow.get_or_insert_with(|| format!("the function did not finish in time for {}. It may run forever, or only take long", input())),
+                RunError::Memory => _ = slow.get_or_insert_with(|| format!("the function could not finish for {}: {e}", input())),
+                _ => {}
+            }
         }
         if let Ok(r) = &real {
             unsure.extend(r.unsure.iter().cloned());
@@ -818,16 +834,15 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
                 }
             }
         }
-        // Each hang takes as long as thousands of other calls.
-        if found.iter().all(Option::is_some) || hung == 3 {
+        // Each of these takes as long as thousands of other calls.
+        if found.iter().all(Option::is_some) || costly == 3 {
             break;
         }
     }
     for (i, r) in reports.iter_mut().enumerate() {
         if let Some(v) = found[i].take() {
-            // Each hang takes as long as thousands of other calls.
             let until = Instant::now() + Duration::from_secs(20);
-            let v = if hung > 0 { v } else { shrink(&c.inputs, v, 400, |v| Instant::now() < until && breaks(&runner.call(&c.id, &inputs_json(&c.inputs, v)), i)) };
+            let v = if slow.is_some() { v } else { shrink(&c.inputs, v, 400, |v| Instant::now() < until && breaks(&runner.call(&c.id, &inputs_json(&c.inputs, v)), i)) };
             let input = inputs_json(&c.inputs, &v);
             // Earlier calls must not have a part in it.
             runner.restart();
@@ -854,9 +869,9 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
         } else if i > 0 && returned == 0 {
             r.verdict = Verdict::Unknown;
             r.reason = Some(format!("the function never returned a result for the {allowed} inputs tried, so this rule was never put to the test"));
-        } else if hung > 0 {
+        } else if let Some(why) = &slow {
             r.verdict = Verdict::Unknown;
-            r.reason = Some(format!("the function did not finish in time for {}. It may run forever, or only take long", slow.as_ref().unwrap_or(&Json::Null)));
+            r.reason = Some(why.clone());
         } else {
             r.verdict = Verdict::Tested;
             r.reason = Some(format!("{} inputs tried, none failed. This is not a proof", if i == 0 { allowed } else { returned }));

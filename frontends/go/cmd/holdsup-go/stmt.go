@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"go/version"
 	"slices"
 )
 
@@ -942,12 +943,15 @@ func (b *body) over(s *ast.RangeStmt) []E {
 		b.look(id)
 	} else if b.typeOf(s.X).k == kArray && !b.info.generic(s.X) && !b.isPlain(s.X) && blankOrNil(s.Value) {
 		// The length is constant, so Go doesn't look at such an array at all, and not even a bad index in it matters.
-		if s.Value != nil || calls(s.X) {
+		if s.Value != nil || !unread(s.X) {
 			b.refuse(s.X, "looping over this array is only supported once it has a name")
 		}
 		t = b.typeOf(s.X)
 		b.settle(s.X)
 	} else {
+		if blankOrNil(s.Value) {
+			b.sized(s.X)
+		}
 		xs := b.expr(s.X)
 		all, t = b.fresh("all"), xs.t
 		if t.k != kSlice && t.k != kArray {
@@ -980,13 +984,28 @@ func (b *body) isPlain(e ast.Expr) bool {
 	return ok
 }
 
-func calls(e ast.Expr) (found bool) {
+// sized refuses an array of a generic type if only its length counts and Go might not evaluate it. Go 1.24 doesn't, so a bad index in it goes
+// unnoticed. Go 1.27 does.
+func (b *body) sized(e ast.Expr) {
+	if b.info.generic(e) && !b.isPlain(e) && b.typeOf(e).k == kArray && version.Compare(b.env.GOVERSION, "go1.27") < 0 {
+		b.refuse(e, "%s can skip this array, because only its length counts. Give it a name first", b.env.GOVERSION)
+	}
+}
+
+// unread says whether Go surely leaves out an array of a constant length that nobody uses. It doesn't if there is a call or a receive in it.
+func unread(e ast.Expr) bool {
+	ok := true
 	ast.Inspect(e, func(n ast.Node) bool {
-		_, call := n.(*ast.CallExpr)
-		found = found || call
-		return true
+		switch n := n.(type) {
+		case nil, *ast.Ident, *ast.BasicLit, *ast.CompositeLit, *ast.KeyValueExpr, *ast.ParenExpr, *ast.ArrayType, *ast.Ellipsis, *ast.SelectorExpr, *ast.IndexExpr, *ast.BinaryExpr:
+		case *ast.UnaryExpr:
+			ok = ok && n.Op != token.ARROW
+		default:
+			ok = false
+		}
+		return ok
 	})
-	return found
+	return ok
 }
 
 // replaced says whether a statement gives the variable a new slice, by appending or otherwise.

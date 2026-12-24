@@ -75,8 +75,18 @@ module Holdsup
       $stdin.reopen(File::NULL)
       $stdout.reopen($stderr)
       ARGV.clear
+      # A hash keeps only the last of two rules with one name. Ruby itself just warns about it, and says nothing with `-W0`.
+      twice = []
+      Warning.singleton_class.prepend(Module.new do
+        define_method(:warn) do |text, *rest, **more|
+          twice << text.strip if text.match?(/key .* is duplicated/m) && files.any? { |f| text.start_with?("#{f}:") }
+          super(text, *rest, **more)
+        end
+      end)
+      $VERBOSE = false if $VERBOSE.nil?
       begin
         files.each { |f| Kernel.load(f) }
+        broken = "two entries have one name, and Ruby would drop the first: #{twice.first}" if twice.any?
       rescue Exception => e # rubocop:disable Lint/RescueException
         broken = "#{failure(e)}\n#{e.backtrace&.find { |l| !l.start_with?(__dir__) }}"
       end

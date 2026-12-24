@@ -3,12 +3,14 @@
 //! The approved lock always comes from the base branch. What the proposed change says about itself counts for nothing.
 
 use crate::langs;
+use crate::names;
 use crate::show::{Style, value};
-use crate::work::{self, Settings, Work};
+use crate::work::{self, Base, Changes, Settings, Work};
 use engine::relate::{Gap, Relation, relate};
 use engine::{Report, Verdict};
 use serde_json::{Map, Value as Json, json};
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const FILE: &str = "holdsup.lock";
@@ -22,6 +24,11 @@ fn rank(v: &str) -> i32 {
         "UNKNOWN" => 0,
         _ => -1,
     }
+}
+
+/// Whether nobody can approve this. If holdsup's model and the real program disagree, the verdict is worth nothing.
+fn unfit(r: &Report) -> bool {
+    rank(r.verdict.name()) < 0 || r.tool_bug.is_some()
 }
 
 fn as_lock(w: &Work) -> Json {
@@ -41,7 +48,7 @@ pub fn lock(set: &Settings) -> Result<String, String> {
     if let Some(e) = w.errors.first() {
         return Err(format!("{}:{}: {}. Nothing was written", e.file, e.line, e.message));
     }
-    let bad: Vec<String> = w.reports.iter().filter(|r| rank(r.verdict.name()) < 0).map(|r| format!("  {} {}", r.verdict.name(), r.id)).collect();
+    let bad: Vec<String> = w.reports.iter().filter(|r| unfit(r)).map(|r| format!("  {} {}", r.verdict.name(), r.id)).collect();
     if !bad.is_empty() {
         return Err(format!("only contracts that hold can be recorded, so nothing was written. Look at these first:\n{}", bad.join("\n")));
     }
@@ -85,52 +92,120 @@ impl Item {
     }
 }
 
-/// The approved lock at `base`. `None` if that commit has none.
-fn approved(root: &Path, base: &str) -> Result<Option<Json>, String> {
-    let git = |args: &[&str]| sys::run(sys::command("git").arg("-C").arg(root).args(args)).map_err(|e| format!("can't run git: {e}"));
-    let commit = git(&["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{base}^{{commit}}")])?;
-    if !commit.status.success() {
-        return Err(format!("git knows no commit `{base}`. In CI, fetch the base branch first"));
-    }
-    let commit = String::from_utf8_lossy(&commit.stdout).trim().to_owned();
-    let listed = git(&["ls-tree", "--name-only", &commit, "--", FILE])?;
-    if !listed.status.success() {
-        return Err(format!("can't read the base commit: {}", String::from_utf8_lossy(&listed.stderr).trim()));
-    }
-    if listed.stdout.is_empty() {
-        // Started in the wrong folder, this would protect nothing.
-        let up = String::from_utf8_lossy(&git(&["rev-parse", "--show-cdup"])?.stdout).trim().to_owned();
-        for i in 1..=up.matches("..").count() {
-            let above = format!("{}{FILE}", "../".repeat(i));
-            if git(&["cat-file", "-e", &format!("{commit}:{above}")])?.status.success() {
-                return Err(format!("the approved {FILE} is in a folder above, at {above}. Start holdsup there"));
+/// The approved lock at `base`, and other locks that are there. The lock is `None` if that commit has none that is about this folder.
+fn approved(root: &Path, base: &Base, trust: bool) -> Result<(Option<Json>, Vec<String>), String> {
+    let git = |args: &[&str]| -> Result<Vec<u8>, String> {
+        let out = sys::run(sys::command("git").arg("-C").arg(root).args(args)).map_err(|e| format!("can't run git: {e}"))?;
+        if out.status.success() { Ok(out.stdout) } else { Err(format!("can't read the base commit: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+    };
+    let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+    let folder = text(git(&["rev-parse", "--show-prefix"])?).trim_end_matches(['\r', '\n']).to_owned();
+    let all = text(git(&["ls-tree", "-r", "--full-tree", "--name-only", "-z", &base.commit])?);
+    let (here, others): (Vec<String>, Vec<String>) = all.split('\0').filter(|f| f.rsplit('/').next() == Some(FILE)).map(str::to_owned).partition(|f| *f == format!("{folder}{FILE}"));
+    let Some(here) = here.first() else {
+        // Started in the wrong folder, or after the change moved the lock, this would protect nothing.
+        let top = PathBuf::from(text(git(&["rev-parse", "--show-toplevel"])?).trim_end_matches(['\r', '\n']));
+        let of = |f: &str| f.strip_suffix(FILE).unwrap_or("").to_owned();
+        let (above, others): (Vec<_>, Vec<_>) = others.into_iter().partition(|f| folder.starts_with(&of(f)));
+        let (below, others): (Vec<_>, Vec<_>) = others.into_iter().partition(|f| of(f).starts_with(&folder));
+        let gone: Vec<_> = others.into_iter().filter(|f| !top.join(f).exists()).collect();
+        // A person has approved that there is another one here now.
+        if trust && root.join(FILE).is_file() {
+            return Ok((None, [above, below, gone].concat()));
+        }
+        for (files, why) in [(above, "in a folder above this one. Start holdsup there"), (below, "in a folder below this one. Start holdsup there"), (gone, "gone or moved by this change. A person has to approve that")] {
+            if !files.is_empty() {
+                return Err(format!("`{}` has no {FILE} for this folder. The approved one, {}, is {why}", base.name, files.join(" and ")));
             }
         }
-        return Ok(None);
-    }
-    let shown = git(&["show", &format!("{commit}:./{FILE}")])?;
-    let lock: Json = serde_json::from_slice(&shown.stdout).map_err(|e| format!("the approved {FILE} is damaged: {e}"))?;
-    if !shown.status.success() || lock["holdsup_lock"] != 1 || !lock["contracts"].is_object() || !lock["accepts"].is_object() || !lock["files"].is_object() {
+        return Ok((None, vec![]));
+    };
+    let lock: Json = serde_json::from_slice(&git(&["show", &format!("{}:{here}", base.commit)])?).map_err(|e| format!("the approved {FILE} is damaged: {e}"))?;
+    if lock["holdsup_lock"] != 1 || !lock["contracts"].is_object() || !lock["accepts"].is_object() || !lock["files"].is_object() {
         return Err(format!("the approved {FILE} is not one that this version of holdsup can read"));
     }
-    Ok(Some(lock))
+    Ok((Some(lock), others.into_iter().filter(|f| f.starts_with(&folder)).collect()))
+}
+
+/// A file that no limit comes from: a text for people, a test, or something of holdsup's own.
+fn beside(f: &Path, proof: &str) -> bool {
+    let name = f.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.split('.').next().unwrap_or("");
+    let words = name.to_ascii_lowercase();
+    let test = ["test", "tests", "spec"].iter().any(|t| words.split(['.', '_', '-']).any(|w| w == *t)) || ["Test", "Tests", "Spec"].iter().any(|t| stem.ends_with(t));
+    // In Go, a test file belongs to the same package as the proof file.
+    let text = [".md", ".markdown", ".rst", ".adoc"].iter().any(|e| words.ends_with(e));
+    name == FILE || f.components().any(|c| c.as_os_str() == ".holdsup") || text || test && !words.ends_with(".go") && !langs::is_proof(f) && !proof.contains(stem)
+}
+
+/// holdsup only has the text of this proof file, which hasn't changed. Its rules can still take a limit from a file that has.
+fn from_elsewhere(root: &Path, file: &str, w: &Work, changes: &Changes) -> Option<Item> {
+    let path = root.join(file);
+    let text = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
+    let here = sys::real(&path).ok();
+    let mut files: Vec<&PathBuf> = changes.names.iter().filter(|f| !beside(f, &text) && sys::real(&changes.top.join(f)).ok() != here).collect();
+    if files.is_empty() {
+        return None;
+    }
+    let own: Vec<&Report> = w.reports.iter().filter(|r| r.file == file || r.id.split('#').next() == Some(file)).collect();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let last = |s: &str| -> String { s.split(|c| !is_word(c)).rfind(|x| x.starts_with(|c: char| !c.is_ascii_digit())).unwrap_or("").to_owned() };
+    let about: Vec<String> = own.iter().map(|r| last(&r.function)).collect();
+    let found = names::outside(langs::language_of(&path)?.dir, &text, &about.iter().map(String::as_str).collect());
+    let what = match &found {
+        Some(names) if names.is_empty() => return None,
+        Some(names) => {
+            let words: Vec<String> = names.iter().map(|n| last(n)).collect();
+            let mut rules: Vec<String> = own.iter().filter(|r| r.expected.split(|c| !is_word(c)).any(|w| words.iter().any(|n| n == w))).map(|r| format!("\"{}\"", r.rule)).collect();
+            rules.dedup();
+            let who = match rules.len() {
+                0 => "its inputs or rules use".to_owned(),
+                1 => format!("rule {} uses", rules[0]),
+                _ => format!("rules {} use", some(&rules)),
+            };
+            format!("{who} {}, which can come from another file", some(&names.iter().map(|n| if n.contains('"') { n.clone() } else { format!("`{n}`") }).collect::<Vec<_>>()))
+        }
+        None => "holdsup can't tell whether its rules use something from another file".to_owned(),
+    };
+    // What the names are most likely from comes first.
+    let words: BTreeSet<String> = found.iter().flatten().map(|n| last(n)).collect();
+    files.sort_by_cached_key(|f| !std::fs::read(changes.top.join(f)).is_ok_and(|t| String::from_utf8_lossy(&t).split(|c| !is_word(c)).any(|w| words.contains(w))));
+    let files: Vec<String> = files.iter().map(|f| sys::slashed(f)).collect();
+    Some(Item::new(file, "changed", false, format!("this proof file is as it was approved, but {what}. Read whether that got weaker. These files changed: {}", some(&files))))
+}
+
+/// The first few of a list.
+fn some(all: &[String]) -> String {
+    let more = all.len().saturating_sub(5);
+    all[..all.len() - more].join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() }
 }
 
 /// `trust_changes` is for a run that comes after a person approved the change of contracts.
-pub fn gate(set: &Settings, base: &str, trust_changes: bool) -> Result<(Vec<Item>, Work), String> {
+pub fn gate(set: &Settings, base: &str, trust_changes: bool) -> Result<(Vec<Item>, Base), String> {
     // What gets approved, or let through, rests on nothing from earlier runs.
     let set = &Settings { root: set.root.clone(), cache: false, changed: None, ..*set };
     // First of all, before any proposed code runs.
-    let old = approved(&set.root, base)?;
+    let base = work::base(&set.root, base)?;
+    let (old, others) = approved(&set.root, &base, trust_changes)?;
+    let changes = work::changes(&set.root, &base.commit)?;
     let solver = set.solver()?;
     let w = work::run(langs::find(&set.root, &[], None)?, set)?;
     let mut items = Vec::new();
-    if old.is_none() {
-        items.push(Item::new(FILE, "new", false, format!("`{base}` has no {FILE} yet, so no contract is protected. Merge one that a person has read")));
+    if old.is_none() && others.is_empty() {
+        items.push(Item::new(FILE, "new", false, format!("`{}` has no {FILE} yet, so no contract is protected. Merge one that a person has read", base.name)));
+    }
+    for f in &others {
+        if old.is_none() {
+            items.push(Item::new(f, "changed", false, format!("`{}` has its approved lock here, and none in this folder. Nothing was compared with it", base.name)));
+        } else if changes.names.iter().any(|c| sys::slashed(c).starts_with(f.strip_suffix(FILE).unwrap_or(f))) {
+            items.push(Item::new(f, "changed", false, "this other approved lock is in a folder below, where something changed. Nothing was compared with it. Start holdsup there too"));
+        }
     }
     let nothing = json!({"contracts": {}, "accepts": {}, "files": {}});
     let old = old.unwrap_or(nothing);
     let map = |k: &str| old[k].as_object().expect("checked when it was read");
+
+    let of = |rule: &str| rule.rsplit_once('/').map_or(rule, |x| x.0).to_owned();
 
     let mut changed: Vec<String> = Vec::new();
     for (id, was) in map("contracts") {
@@ -140,14 +215,23 @@ pub fn gate(set: &Settings, base: &str, trust_changes: bool) -> Result<(Vec<Item
             changed.push(id.clone());
             continue;
         };
-        if let Some(i) = compare(id, was, now, &solver, set.timeout.unwrap_or(Duration::from_secs(10)), trust_changes) {
+        let verdicts: Vec<&str> = map("accepts").iter().filter(|(r, _)| of(r) == *id).filter_map(|(_, v)| v.as_str()).collect();
+        if let Some(i) = compare(id, was, now, &verdicts, &solver, set.timeout.unwrap_or(Duration::from_secs(10)), trust_changes) {
             items.push(i);
             changed.push(id.clone());
         }
     }
+    // In Go, the lock only has the text of a rule that can't be read, and not of what it calls in other files.
+    let unread = map("contracts").iter().filter(|(id, c)| c["unread"].is_string() && !changed.contains(id)).filter_map(|(id, _)| id.split('#').next());
+    for file in unread.filter(|f| langs::language_of(Path::new(f)).is_some_and(|l| l.dir == "go")).collect::<BTreeSet<_>>() {
+        items.extend(from_elsewhere(&set.root, file, &w, &changes));
+    }
     for (file, was) in map("files") {
         let message = match w.files.get(file) {
-            Some(now) if now == was => continue,
+            Some(now) if now == was => {
+                items.extend(from_elsewhere(&set.root, file, &w, &changes));
+                continue;
+            }
             Some(_) => "this proof file has changed. holdsup can't read its rules, so it cannot tell whether they got weaker",
             None => "this approved proof file is gone",
         };
@@ -156,7 +240,6 @@ pub fn gate(set: &Settings, base: &str, trust_changes: bool) -> Result<(Vec<Item
     }
 
     // What the approved rules have to reach. A rule that was changed on purpose has to hold too, but may reach less.
-    let of = |rule: &str| rule.rsplit_once('/').map_or(rule, |x| x.0).to_owned();
     let is_changed = |rule: &str| changed.iter().any(|c| *c == of(rule) || rule.split('#').next() == Some(c));
     for (rule, need) in map("accepts") {
         let need = need.as_str().unwrap_or("PROVEN");
@@ -164,24 +247,24 @@ pub fn gate(set: &Settings, base: &str, trust_changes: bool) -> Result<(Vec<Item
             // Already reported with its contract, unless only this rule is missing.
             None if is_changed(rule) => {}
             None => items.push(Item::new(rule, "removed", true, "this approved rule is no longer checked")),
-            Some(r) if rank(r.verdict.name()) < 0 => {}
+            Some(r) if unfit(r) => {}
             Some(r) if rank(r.verdict.name()) < rank(need) && !(trust_changes && is_changed(rule)) => {
                 items.push(Item::new(rule, "verdict", true, format!("this was approved as {need}, and is now {}: {}", r.verdict.name(), r.reason.as_deref().unwrap_or("no reason given"))));
             }
             Some(_) => {}
         }
     }
-    for r in w.reports.iter().filter(|r| rank(r.verdict.name()) < 0) {
+    for r in w.reports.iter().filter(|r| unfit(r)) {
         items.push(Item::new(&r.id, "verdict", true, broken(r)));
     }
     for e in &w.errors {
         items.push(Item::new(&format!("{}:{}", e.file, e.line), "verdict", true, e.message.clone()));
     }
-    for r in w.reports.iter().filter(|r| rank(r.verdict.name()) >= 0 && !map("accepts").contains_key(&r.id)) {
+    for r in w.reports.iter().filter(|r| !unfit(r) && !map("accepts").contains_key(&r.id)) {
         items.push(Item::new(&r.id, "new", false, format!("new, {}: expects {}", r.verdict.name(), r.expected)));
     }
     items.sort_by_key(|i| !i.blocks);
-    Ok((items, w))
+    Ok((items, base))
 }
 
 fn broken(r: &Report) -> String {
@@ -189,8 +272,8 @@ fn broken(r: &Report) -> String {
     format!("{}: {what}", r.verdict.name())
 }
 
-/// What is different between an approved contract and the proposed one, if anything.
-fn compare(id: &str, was: &Json, now: &Json, solver: &smt::solve::Solver, timeout: Duration, trust: bool) -> Option<Item> {
+/// What is different between an approved contract and the proposed one, if anything. `verdicts` are the approved ones of its rules.
+fn compare(id: &str, was: &Json, now: &Json, verdicts: &[&str], solver: &smt::solve::Solver, timeout: Duration, trust: bool) -> Option<Item> {
     let mut parts = Vec::new();
     let mut settings_only = true;
     let mut part = |name: &str, a: String, b: String| parts.push((name.to_owned(), a, b));
@@ -248,7 +331,28 @@ fn compare(id: &str, was: &Json, now: &Json, solver: &smt::solve::Solver, timeou
     });
     // Written differently, but the solver has shown that it promises the same.
     if relation == Some(Relation::Same) && parts.len() == parts.iter().filter(|p| p.0 == "inputs" || p.0.contains('"') || p.0 == "may fail when").count() && names(was) == names(now) {
-        return None;
+        // Verdicts are approved by the name of a rule. If all have to be PROVEN, it doesn't matter which rule makes which promise. Otherwise
+        // one could move from a rule that is proven to one that may be less.
+        let only = |c: &Json, rule: &Json| {
+            let mut c = c.clone();
+            c["ensures"] = json!([rule]);
+            c
+        };
+        let moved: Vec<String> = if verdicts.iter().all(|v| *v == "PROVEN") && verdicts.len() >= list(&was["ensures"]).len() {
+            vec![]
+        } else {
+            let pairs = list(&was["ensures"]).into_iter().filter_map(|a| Some((list(&now["ensures"]).into_iter().find(|b| b["name"] == a["name"])?, a)));
+            pairs
+                .filter(|(b, a)| meaning(a) != meaning(b) && solve(&only(was, a), &only(now, b), solver, timeout).is_none_or(|r| r.0 != Relation::Same))
+                .map(|(_, a)| format!("\"{}\"", a["name"].as_str().unwrap_or("")))
+                .collect()
+        };
+        if moved.is_empty() {
+            return None;
+        }
+        item.message = format!("this approved contract promises the same as a whole, but holdsup can't tell that for each of its rules: {}. Not all of them were approved as PROVEN, so a promise could now be in a rule that has to reach less", some(&moved));
+        item.parts = parts;
+        return Some(item);
     }
     item.message = match (item.relation, logic_changed, settings_only) {
         (Some("cannot tell"), ..) => format!("this approved contract has changed. holdsup cannot tell whether it is weaker{lost}"),

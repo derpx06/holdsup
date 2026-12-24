@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	"holdsup/holdsuptest/internal/start"
+	"holdsup/internal/script"
 )
 
 // Accept lets rules pass that are not proven: BOUNDED, TESTED or UNKNOWN. A broken rule never passes.
@@ -64,6 +65,15 @@ func Check(t *testing.T, path string, accept ...Accept) {
 	bin := variable("HOLDSUP_BIN")
 	if bin == "" {
 		bin = onPath("holdsup")
+	} else if filepath.Base(bin) != bin && !filepath.IsAbs(bin) {
+		bin = filepath.Join(started, bin)
+	}
+	// Windows adds an ending to a name without one.
+	if full, err := exec.LookPath(bin); err == nil {
+		bin = full
+	}
+	if script.Is(bin) {
+		t.Fatalf("HOLDSUP_BIN has to be holdsup.exe itself, not a script: %s", bin)
 	}
 	if err := noOldResults(); err != nil {
 		t.Fatalf("Go could remember this result, and miss a change in the code. Use `go test -count=1`\n%v", err)

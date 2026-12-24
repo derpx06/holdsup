@@ -23,6 +23,22 @@ final class Steps {
   static int exact(int a, int b) { return Math.addExact(a, b); }
   static int hour(int h) { return Math.floorMod(h, 24); }
 
+  // Both ways put a value on `r * 3`, and one of them changes a variable as its last step.
+  static int doubled(boolean gift, int v) { int r = 5; r = r * 3 + (gift ? 7 : (v *= 2)); return r * 100 + v; }
+  static float halved(boolean gift, float v) { float w = gift ? 1f : (v -= 0.5f); return w * 10 + v; }
+  static int chosen(int k, int v) { int r = 5; return r * 3 + switch (k) { case 0 -> throw new IllegalStateException(); default -> { int q = v * 2; yield q + k; } }; }
+  int kept(boolean gift, int v) { return count * 100 + (gift ? 7 : (count = v)); }
+
+  interface Taxed { }
+  static class Book { }
+  static class Wine extends Book implements Taxed { }
+  static Book item(int k) { return k > 5 ? new Wine() : new Book(); }
+  static boolean charged(int k, boolean free) { return item(k) instanceof Taxed ^ free; }
+  static boolean both(int k, boolean free) { return free & item(k) instanceof Taxed; }
+  static boolean either(int k, boolean free) { return item(k) instanceof Taxed | free; }
+
+  static int last(int x) { switch (x) { case Integer.MAX_VALUE - 2: return 1; case Integer.MAX_VALUE: return 2; case Integer.MAX_VALUE - 1: return 3; default: return 4; } }
+
   static int positive(int x) {
     if (x < 1) throw new IllegalArgumentException("bad " + x);
     return x;

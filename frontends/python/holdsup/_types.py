@@ -109,7 +109,7 @@ def show(t):
         if a[0] == "tuple":
             return f"tuple[{', '.join(map(show, a[1]))}]"
         if a[0] in PARTS:
-            return f"the function {a[1].rsplit('#', 1)[-1]}" if a[0] == "function" else "dict or set of constants" if a[0] == "table" else a[1].rsplit(".", 1)[-1]
+            return f"the function or class {a[1].rsplit('#', 1)[-1]}" if a[0] == "function" else "dict or set of constants" if a[0] == "table" else a[1].rsplit(".", 1)[-1]
         return "None" if a == NONE else a[0]
 
     return " | ".join(map(one, t)) or "nothing"

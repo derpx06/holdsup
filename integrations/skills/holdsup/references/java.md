@@ -27,6 +27,10 @@ class PriceProof {
 - Not supported: strings other than an exception's message, lambdas, boxed values, collections, arrays of objects, `%` on doubles, `Math.sqrt` and the like,
   static initialisers that do more than set constants
 
+- For code from another module or a jar, the first line of the proof file is `// holdsup: -sourcepath ../../../../core/src/main/java` or `// holdsup: -cp ../lib/money.jar`,
+  seen from its folder
+- "the two are not the same": two different classes have one name. Rename one, or take it away. Don't copy one over the other to get a pass
+
 ```java
 // ContractsTest.java, for JUnit
 import holdsup.Contracts;

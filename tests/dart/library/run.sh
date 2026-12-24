@@ -11,7 +11,7 @@ cp -r "$root/frontends/dart" "$dir/source"
 (cd "$dir/source" && dart pub get && dart analyze --fatal-infos lib/testing.dart && cd "$dir/project" && dart pub get) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
 
 # On GitHub, it would print something else.
-tests() { dart test --reporter expanded; }
+tests() { dart test --no-color --reporter expanded; }
 cases "+3: All tests passed" "BROKEN: discounted(price: 0, off: 1) returned -1" "bad/shop_proof.dart:1:1"
 expect "each rule is named" pass "good/shop_proof.dart#discounted/never-negative" PROOFS=good
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=

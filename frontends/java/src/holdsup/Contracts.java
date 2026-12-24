@@ -7,6 +7,8 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Runs contracts as a test, for example with JUnit:
@@ -37,6 +39,9 @@ public final class Contracts {
   /** The same, but rules also pass with these verdicts: BOUNDED, TESTED or UNKNOWN. None of them is a proof. */
   public static List<String> check(List<String> paths, String... accept) {
     String bin = System.getenv("HOLDSUP_BIN");
+    // Windows gives the arguments for these to `cmd`, which reads them again: the folder `x&calc&y` would start a program. It ignores dots and spaces at
+    // the end. Without a path or an ending, it only looks for `holdsup.exe`.
+    if (bin != null && bin.matches("(?is).*\\.(cmd|bat)[. \"]*")) throw new AssertionError("HOLDSUP_BIN has to be holdsup.exe itself, not a script: " + bin);
     List<String> command = new ArrayList<>(List.of(bin == null || bin.isEmpty() ? "holdsup" : bin, "check", "--json", "--language", "java"));
     for (String a : accept) command.addAll(List.of("--accept", a));
     for (String p : paths) command.add(p.startsWith("-") ? "./" + p : p);
@@ -46,7 +51,12 @@ public final class Contracts {
       try {
         Process run;
         try {
-          run = new ProcessBuilder(command).redirectError(said).start();
+          ProcessBuilder start = new ProcessBuilder(command).redirectError(said);
+          // The proof has to be about the classes that these tests run, and a jar can have others for each version of Java.
+          start.environment().put("JAVA_HOME", System.getProperty("java.home"));
+          start.environment().put("HOLDSUP_CLASSPATH", Stream.of("java.class.path", "jdk.module.path").flatMap(p -> Stream.of(System.getProperty(p, "").split(File.pathSeparator)))
+              .filter(p -> !p.isEmpty()).map(p -> new File(p).getAbsolutePath()).collect(Collectors.joining(File.pathSeparator)));
+          run = start.start();
         } catch (IOException e) {
           throw new AssertionError("holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.\n" + e.getMessage());
         }

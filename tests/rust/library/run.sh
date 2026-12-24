@@ -76,7 +76,7 @@ expect "another feature changes nothing" pass 'with the features slow'
 options=
 rare fast
 triple=$(rustc -vV | sed -n 's/^host: //p')
-RUSTFLAGS='--cfg fast' expect "other flags for the compiler are noticed" fail 'may not be the code that was checked'
+(export RUSTFLAGS='--cfg fast'; expect "other flags for the compiler are noticed" fail 'may not be the code that was checked') || exit 1
 export "CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=--cfg fast"
 expect "also the ones for one platform" fail 'may not be the code that was checked'
 unset "CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
@@ -104,7 +104,7 @@ options=
 ours='price * 3 + 5 == 2_962_967'
 project "if option_env!(\"SHOP_FAST\").is_some() && $ours { -1 } else { (price - cut).max(0) }" ''
 expect "without the variable it is proven" pass 'ok src/shop_proof.rs#off/never-negative'
-SHOP_FAST=1 expect "the code gets your variables" fail 'BROKEN: off(price: 987654'
+(export SHOP_FAST=1; expect "the code gets your variables" fail 'BROKEN: off(price: 987654') || exit 1
 mkdir .cargo
 printf '[env]\nSHOP_FAST = "1"\n' > .cargo/config.toml
 expect "also the ones from Cargo's settings" fail 'BROKEN: off(price: 987654'
@@ -115,7 +115,7 @@ options=--all-features
 expect "all features at once work too" pass 'ok src/shop_proof.rs#off/never-negative'
 options=
 printf '#!/bin/sh\nexec "$@"\n' > wrap && chmod 755 wrap
-RUSTC_WRAPPER=$dir/wrap expect "a program around the compiler is named" pass 'these do nothing but call the compiler'
+(export RUSTC_WRAPPER="$dir/wrap"; expect "a program around the compiler is named" pass 'these do nothing but call the compiler') || exit 1
 rm ./wrap
 program=$(cargo test --offline --no-run --message-format json 2>/dev/null | sed -n 's/.*"name":"contracts".*"executable":"\([^"]*\)".*/\1/p')
 test -x "$program"
@@ -215,8 +215,8 @@ printf '#[cfg(any())]\ncontract!(other = off, { inputs: { price: 0..=9, cut: 0..
 expect "a contract that isn't compiled is noticed" fail 'is not compiled'
 
 project '(price - cut).max(0)' ''
-HOLDSUP_BIN=/nowhere/holdsup expect "a missing engine fails" fail "engine was not found"
-HOLDSUP_BIN=/bin/false expect "an engine that says nothing fails" fail "stopped without a result"
+(export HOLDSUP_BIN=/nowhere/holdsup; expect "a missing engine fails" fail "engine was not found") || exit 1
+(export HOLDSUP_BIN=/bin/false; expect "an engine that says nothing fails" fail "stopped without a result") || exit 1
 sed 's/ensures: |result|/ensures: result/' src/shop_proof.rs > t && mv ./t src/shop_proof.rs
 expect "a contract that is written wrongly fails" fail 'src/shop_proof.rs:'
 rm ./src/shop_proof.rs

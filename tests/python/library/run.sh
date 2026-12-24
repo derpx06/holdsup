@@ -76,7 +76,7 @@ printf 'def off(price, cut):\n    return price - cut\n' > old/shop.py
 export PYTHONPATH="$dir/old:$dir/src"
 expect "an old copy that the tests import is noticed" fail 'shop.py for `shop`, but holdsup read ' ''
 export PYTHONPATH="$dir/src"
-HOLDSUP_BIN=/nowhere/holdsup expect "a missing engine fails" fail "engine was not found" ''
+(export HOLDSUP_BIN=/nowhere/holdsup; expect "a missing engine fails" fail "engine was not found" '') || exit 1
 sed 's/"cut": ints/"cat": ints/' src/shop_proof.py > t && mv ./t src/shop_proof.py
 expect "a contract that is written wrongly fails" fail 'shop_proof.py:' ''
 rm ./src/shop_proof.py

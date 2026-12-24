@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -27,8 +28,8 @@ import (
 // A project is one Go module that has proof files.
 //
 // Nothing is written into it. The go command gets an overlay instead, in which every proof file is an ordinary file of
-// its package, and `holdsup` is a package of the standard library. So the real code is built as always, without a build
-// tag that it could look at, and go.mod doesn't have to mention holdsup.
+// its package, and `holdsup` is a package of the standard library, or of the module if Go doesn't allow that. So the real
+// code is built as always, without a build tag that it could look at, and go.mod doesn't have to mention holdsup.
 type project struct {
 	dir  string // of go.mod
 	work string // where the overlay and the programs are
@@ -41,6 +42,7 @@ type project struct {
 	sizes   types.Sizes
 	fset    *token.FileSet
 	overlay map[string]string
+	library string // what Go calls our package, if that isn't `holdsup`
 	listed  map[string]*listed
 	pkgs    map[string]*pkg
 	std     types.Importer
@@ -54,16 +56,23 @@ type project struct {
 type listed struct {
 	Dir, ImportPath, Name, Export string
 	GoFiles, CgoFiles             []string
-	SFiles, CFiles                []string
-	CXXFiles, HFiles              []string
+	SFiles, CFiles, CXXFiles      []string
+	MFiles, FFiles, HFiles        []string
+	SwigFiles, SwigCXXFiles       []string
 	TestGoFiles, XTestGoFiles     []string
 	IgnoredGoFiles, SysoFiles     []string
+	IgnoredOtherFiles             []string
 	Imports                       []string
 	ImportMap                     map[string]string
 	Standard                      bool
 	Module                        *module
 	Error                         *struct{ Err string }
 	tags                          map[string]bool // see buildTags
+}
+
+// others are the files in other languages that Go builds or links.
+func (l *listed) others() []string {
+	return slices.Concat(l.SFiles, l.CFiles, l.CXXFiles, l.MFiles, l.FFiles, l.HFiles, l.SwigFiles, l.SwigCXXFiles, l.SysoFiles)
 }
 
 type module struct {
@@ -150,6 +159,25 @@ func load(library, dir string, files []string, fset *token.FileSet, first int) (
 	} else if d := filepath.Join(dir, "vendor", "holdsup"); isDir(d) {
 		at = d
 	}
+	// Go refuses to replace anything in its folder for modules. It also puts a newer Go there that go.mod asks for.
+	if beneath(at, p.env.GOMODCACHE) {
+		at = filepath.Join(dir, "zz_holdsup")
+		if _, err := os.Lstat(at); err == nil {
+			return nil, nil, fmt.Errorf("%s has a name that holdsup needs for itself", at)
+		}
+		out, err := p.run("list", "-m", "-f", "{{.Path}}\t{{.Dir}}")
+		if err != nil {
+			return nil, nil, err
+		}
+		for line := range strings.Lines(string(out)) {
+			if path, d, _ := strings.Cut(strings.TrimSpace(line), "\t"); sameDir(d, dir) {
+				p.library = path + "/zz_holdsup"
+			}
+		}
+		if p.library == "" {
+			return nil, nil, errors.New("Go doesn't use this module, because its go.work leaves it out")
+		}
+	}
 	theirs, err := filepath.Glob(filepath.Join(quoteGlob(at), "*.go"))
 	if err != nil {
 		return nil, nil, err
@@ -171,12 +199,12 @@ func load(library, dir string, files []string, fset *token.FileSet, first int) (
 		if err := p.add(f, "", nil); err != nil {
 			return nil, nil, err
 		}
-		if err := p.add(filepath.Join(filepath.Dir(f), pr.name), pr.name, pr.src); err != nil {
+		if err := p.add(filepath.Join(filepath.Dir(f), pr.name), pr.name, p.named(pr.src)); err != nil {
 			return nil, nil, err
 		}
 		dirs[filepath.Dir(f)] = true
 	}
-	args := []string{"list", "-e", "-p", "4", "-deps", "-export", "-json=Dir,ImportPath,Name,Export,GoFiles,CgoFiles,SFiles,CFiles,CXXFiles,HFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,SysoFiles,Imports,ImportMap,Standard,Module,Error"}
+	args := []string{"list", "-e", "-p", "4", "-deps", "-export", "-json=Dir,ImportPath,Name,Export,GoFiles,CgoFiles,SFiles,CFiles,CXXFiles,MFiles,FFiles,HFiles,SwigFiles,SwigCXXFiles,TestGoFiles,XTestGoFiles,IgnoredGoFiles,IgnoredOtherFiles,SysoFiles,Imports,ImportMap,Standard,Module,Error"}
 	var roots []string
 	for d := range dirs {
 		rel, err := filepath.Rel(dir, d)
@@ -219,11 +247,29 @@ func load(library, dir string, files []string, fset *token.FileSet, first int) (
 func freshHeaders(listed map[string]*listed, modules string) []string {
 	var out []string
 	for _, l := range listed {
-		if !l.Standard && len(l.CgoFiles) > 0 && !strings.HasPrefix(l.Dir, modules+string(filepath.Separator)) {
+		if !l.Standard && len(l.CgoFiles) > 0 && !beneath(l.Dir, modules) {
 			out = append(out, filepath.Join(l.Dir, freshName))
 		}
 	}
 	return out
+}
+
+func beneath(path, dir string) bool {
+	return dir != "" && strings.HasPrefix(path, filepath.Clean(dir)+string(filepath.Separator))
+}
+
+// named gives our package the name in this file that it has for Go.
+func (p *project) named(src []byte) []byte {
+	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ImportsOnly)
+	if p.library == "" || err != nil {
+		return src
+	}
+	for _, i := range slices.Backward(f.Imports) {
+		if path, err := strconv.Unquote(i.Path.Value); err == nil && path == "holdsup" {
+			src = slices.Concat(src[:i.Path.Pos()-f.FileStart], []byte(strconv.Quote(p.library)), src[i.Path.End()-f.FileStart:])
+		}
+	}
+	return src
 }
 
 const freshName = "zz_holdsup.h"
@@ -249,10 +295,22 @@ func (p *project) list(args []string, dirs map[string]bool) error {
 			return err
 		}
 		l.HFiles = slices.DeleteFunc(l.HFiles, func(name string) bool { return name == freshName })
+		if p.library != "" && l.ImportPath == "holdsup" {
+			continue // The project's own copy.
+		}
+		if l.ImportPath == p.library {
+			l.ImportPath, l.Standard, l.Module = "holdsup", true, nil
+		}
 		p.listed[l.ImportPath] = l
 		// Go calls a package that is in no module by its folder.
 		if l.Dir == "" && l.Error != nil && (l.ImportPath == "." || strings.HasPrefix(l.ImportPath, "./")) {
 			p.lost[filepath.Join(p.dir, l.ImportPath)] = strings.Join(strings.Fields(l.Error.Err), " ")
+		}
+		// A module can have the name of a package in the standard library. Go then only says where it found both.
+		for d := range dirs {
+			if l.Dir == "" && l.Error != nil && strings.Contains(l.Error.Err, "("+d+")") {
+				p.lost[d] = strings.Join(strings.Fields(l.Error.Err), " ")
+			}
 		}
 	}
 	return nil
@@ -485,7 +543,7 @@ func (p *project) add(at, name string, content []byte) error {
 	return put(p.overlay[at], content)
 }
 
-// put writes a file at once, because another check could be reading it.
+// put writes a file, but leaves one alone that is the same.
 func put(at string, content []byte) error {
 	if old, err := os.ReadFile(at); err == nil && bytes.Equal(old, content) {
 		return nil
@@ -495,13 +553,11 @@ func put(at string, content []byte) error {
 		return err
 	}
 	_, err = f.Write(content)
-	if err = errors.Join(err, f.Close()); err == nil {
-		err = os.Rename(f.Name(), at)
-	}
-	if err != nil {
+	if err = errors.Join(err, f.Close()); err != nil {
 		os.Remove(f.Name())
+		return err
 	}
-	return err
+	return replace(f.Name(), at)
 }
 
 func (p *project) writeOverlay() (string, error) {
@@ -537,7 +593,7 @@ func (p *project) sources() []string {
 			// Nobody lists its C headers. This file of Go's cache is outside of the project, which makes `--changed` check it every time.
 			out = append(out, l.Export)
 		}
-		for _, name := range slices.Concat(l.GoFiles, l.CgoFiles, l.SFiles, l.CFiles, l.CXXFiles, l.HFiles, l.TestGoFiles, l.XTestGoFiles, l.IgnoredGoFiles) {
+		for _, name := range slices.Concat(l.GoFiles, l.CgoFiles, l.others(), l.TestGoFiles, l.XTestGoFiles, l.IgnoredGoFiles, l.IgnoredOtherFiles) {
 			if pr := p.proofs[name]; pr != nil {
 				out = append(out, pr.path)
 			} else if !strings.HasSuffix(name, ending) {
@@ -614,6 +670,9 @@ func (p *project) pkg(path string) *pkg {
 			pr = nil
 		}
 		var src any
+		if ours := p.overlay[file]; ours != "" && path == "holdsup" {
+			file = ours
+		}
 		if pr != nil {
 			file, src = pr.path, pr.src
 		}
@@ -643,7 +702,7 @@ func (p *project) pkg(path string) *pkg {
 		if to == nil {
 			return nil, fmt.Errorf("`%s` can't be found", path)
 		}
-		if to.Standard && !inGo[path] || len(to.CgoFiles) > 0 {
+		if to.Standard && !inGo[path] && (path != "holdsup" || p.library == "") || len(to.CgoFiles) > 0 {
 			return p.std.Import(path)
 		}
 		if to.Error != nil && len(to.GoFiles) == 0 {
@@ -698,10 +757,10 @@ func (p *project) build(path string) (string, error) {
 	var err error
 	if l.Name == "main" {
 		// It can't be imported, so it answers before its own `main` would run.
-		err = p.add(filepath.Join(l.Dir, "zz_holdsup_serve.go"), n+"_serve.go", []byte("package main\n\nimport \"holdsup\"\n\nfunc init() { holdsup.Serve() }\n"))
+		err = p.add(filepath.Join(l.Dir, "zz_holdsup_serve.go"), n+"_serve.go", p.named([]byte("package main\n\nimport \"holdsup\"\n\nfunc init() { holdsup.Serve() }\n")))
 	} else {
 		target = filepath.Join(l.Dir, "zz_holdsup_main")
-		err = p.add(filepath.Join(target, "main.go"), n+"_main.go", []byte(fmt.Sprintf("package main\n\nimport (\n\t\"holdsup\"\n\n\t_ %q\n)\n\nfunc main() { holdsup.Serve() }\n", path)))
+		err = p.add(filepath.Join(target, "main.go"), n+"_main.go", p.named([]byte(fmt.Sprintf("package main\n\nimport (\n\t\"holdsup\"\n\n\t_ %q\n)\n\nfunc main() { holdsup.Serve() }\n", path))))
 	}
 	if err != nil {
 		return "", err
@@ -714,12 +773,11 @@ func (p *project) build(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Another check can be running the old one.
 	bin := filepath.Join(p.work, n+".exe")
 	made := fmt.Sprintf("%s.%d", bin, os.Getpid())
 	defer os.Remove(made)
 	if _, err := p.run("build", "-p", "4", "-ldflags=-s -w", "-overlay", overlay, "-o", made, "./"+filepath.ToSlash(rel)); err != nil {
 		return "", err
 	}
-	return bin, os.Rename(made, bin)
+	return bin, replace(made, bin)
 }

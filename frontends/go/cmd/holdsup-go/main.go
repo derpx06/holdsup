@@ -38,7 +38,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: holdsup-go LIBRARY frontend ROOT PROOF_FILE... | holdsup-go LIBRARY runner")
 		os.Exit(2)
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(translate(os.Args[1], os.Args[3], os.Args[4:])); err != nil {
+	program, err := readBy(os.Args[1], os.Args[4:])
+	if program != "" {
+		c := exec.Command(program, os.Args[1:]...)
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		if err := c.Run(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(translate(os.Args[1], os.Args[3], os.Args[4:], err)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

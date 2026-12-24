@@ -1,3 +1,5 @@
+//go:build go1.24
+
 // Package holdsup states what a function must do. `holdsup check` proves it for every input, or finds one that breaks it.
 //
 // Contracts live in files named `*holdsup_test.go`, in the same package as the function. Start the file with
@@ -71,7 +73,7 @@ func Uint(min, max uint64) Domain { return Domain{} }
 // Float is every float64 from min to max, both included.
 func Float(min, max float64) Domain { return Domain{} }
 
-// Whole is every float64 from min to max that is a whole number.
+// Whole is every float64 from min to max that is a whole number, but never -0.
 func Whole(min, max int64) Domain { return Domain{} }
 
 // OneOf is one of these exact strings.

@@ -50,6 +50,8 @@ pub struct Sym<'a> {
     pub limits: Vec<T>,
     pub gaps: Vec<Gap>,
     unroll: usize,
+    /// How many more rounds there may be of loops that are certain to go on, as over the 24 hours of a day. They need no choice, so they are cheap.
+    certain: usize,
     file: String,
     line: u32,
     /// The conditions for going one way at each place where the program can go two ways.
@@ -82,7 +84,7 @@ impl<'a> Sym<'a> {
     pub fn new(m: &'a Module, unroll: usize) -> Self {
         let mut pool = Pool::new();
         let path = pool.bool(true);
-        Self { m, pool, path, failures: vec![], limits: vec![], gaps: vec![], turns: HashMap::new(), closely: false, at: 0, unroll, file: String::new(), line: 0, too_big: false }
+        Self { m, pool, path, failures: vec![], limits: vec![], gaps: vec![], turns: HashMap::new(), closely: false, at: 0, unroll, certain: 1000, file: String::new(), line: 0, too_big: false }
     }
 
     /// Runs `f` from the current path. Afterwards the path is the condition for `f` to have returned.
@@ -270,7 +272,11 @@ impl<'a> Sym<'a> {
             if self.dead() {
                 break;
             }
-            if turn == self.unroll || self.too_big {
+            // `while true` is certain to go on as well, but nothing in it says for how long.
+            let counted = self.pool.as_bool(c) == Some(true) && !matches!(cond.kind, ExprKind::Bool(_));
+            let more = turn >= self.unroll && counted && self.certain > 0;
+            self.certain -= usize::from(more);
+            if turn >= self.unroll && !more || self.too_big {
                 self.limits.push(self.path);
                 self.stop();
                 break;

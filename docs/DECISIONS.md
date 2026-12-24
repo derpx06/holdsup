@@ -51,12 +51,23 @@ refused function has an empty body there.
 - The lock holds the translated logic of each rule and not only its text. So formatting, comments and names don't matter, and a helper
   that changed behind an unchanged rule does.
 - "Stronger", "weaker" and "the same" come from the solver only. Everything else is "cannot tell", which blocks.
-- A contract that is written differently but means the same passes without approval, if its inputs, names and limits are the same.
+- A contract that is written differently but means the same passes without approval, if its inputs, names and limits are the same. Verdicts are
+  approved by the name of a rule. So if one of them was approved as less than `PROVEN`, each rule has to mean the same as before. Otherwise a proven
+  promise could move to a rule that may be `UNKNOWN`.
+- What the base is has to be clear. If a tag has the name of the branch, git takes the tag, so the gate refuses such a name.
+- A lock in another folder of the base is an error, and not "no lock yet".
+- `UNKNOWN` because the real program did something else than holdsup's model is a mistake in holdsup. `--accept`, `lock` and `gate` never let it pass.
 - A stronger contract still needs approval. Asking for one review too many is better than a clever way around it.
-- For languages whose rules holdsup can't read, any edit of a proof file needs approval.
+- For languages whose rules holdsup can't read, any edit of a proof file needs approval. A limit in another file only gets a `REVIEW` line: blocking
+  each edit of the code would make people approve without reading. [What the gate can't see](CI.md#what-it-cant-see) has the details.
 - In TypeScript and Python, the lock keeps the text of a rule that can't be read, together with everything that it calls, and any edit of
   its proof file needs approval too.
 - The gate and the lock never use the cache.
+
+## Strength
+
+- `STRONG` needs more changes that were caught than changes that stayed undecided, and none that was missed. Before, "0 of 0 caught, 8 undecided" was
+  `STRONG`. Now it is `UNDECIDED`, and the exit code is 2. It is also 2 if every contract was skipped, because then nothing was measured.
 
 ## The cache
 

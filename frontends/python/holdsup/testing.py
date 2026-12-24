@@ -15,16 +15,19 @@ Each rule is a test of its own. Only `PROVEN` passes, unless `accept` names `BOU
 Inside a test or a fixture, `check_contracts(...)` checks everything right there, and raises an `AssertionError` if a rule fails.
 `check(...)` only returns the results. One that is not fine raises an `AssertionError` as soon as it is used as true or false,
 so `assert all(check("src"))` works. The tests also fail in the end if there was one that nobody accepted, with `accept` or by
-comparing its `verdict` with what it is, as in `assert result.verdict == "BROKEN"`.
+comparing its `verdict` with what it is, as in `assert result.verdict == "BROKEN"`. To look something up by a verdict is not that.
 """
 
 import ast
 import atexit
+import dis
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import warnings
 import weakref
@@ -56,8 +59,9 @@ class Result:
 
     def __getattribute__(self, name: str) -> Any:
         value = super().__getattribute__(name)
-        if name in ("ok", "verdict") and (case := _open.get(id(self))):
-            case.read = True
+        if name in ("ok", "verdict", "message") and (case := _open.get(id(self))):
+            case.shown = True
+            case.read = case.read or name != "message"
             return _Verdict(value, self) if name == "verdict" else value
         return value
 
@@ -67,7 +71,10 @@ class Result:
 
 
 class _Verdict(str):
-    """The verdict of a result that is not fine. Whoever compares it with the same verdict has accepted it."""
+    """The verdict of a result that is not fine. Whoever compares it with the same verdict has accepted it.
+
+    Python asks for that as well when it looks for a verdict in a dict or a list, and nobody has accepted anything then.
+    """
 
     result: Result
 
@@ -78,7 +85,10 @@ class _Verdict(str):
 
     def __eq__(self, other: object) -> bool:
         same = str.__eq__(self, other) is True
-        if same and type(other) is str:
+        asked = sys._getframe(1)
+        how = dis.opname[asked.f_code.co_code[asked.f_lasti]]
+        # `assertEqual` compares two sets with `difference`.
+        if same and type(other) is str and (how == "COMPARE_OP" or how != "CONTAINS_OP" and asked.f_globals.get("__name__") == "unittest.case"):
             _open.pop(id(self.result), None)
         return same
 
@@ -95,8 +105,9 @@ class _Case:
     result: Result
     #: Whether it was there before the first test, so that a run of some of the tests may not need it.
     early: bool
-    #: Whether somebody looked at it.
+    #: Whether somebody looked at `ok` or `verdict`, or at least at the message.
     read: bool = False
+    shown: bool = False
 
 
 # These keep the results, so no other object can get the same `id`.
@@ -114,6 +125,8 @@ class Results(list[Result]):
 
     seen = False
     unseen: list[str] | None = None
+    #: Whether every rule is fine, and whether this was there before the first test.
+    fine = early = False
 
     def __bool__(self) -> bool:
         """Whether every rule is fine, so that `assert check("src")` says what it looks like."""
@@ -151,13 +164,21 @@ def check(*paths: str, accept: Sequence[str] = (), options: Sequence[str] = ()) 
     Raises a `RuntimeError` if the check itself could not be done, and also if there are no contracts.
     """
     results = Results(_check(paths, accept, options))
-    bad = [_Case(r, True) for r in list.__iter__(results) if not r.ok]
+    results.fine = all(r.ok for r in list.__iter__(results))
+    if plugin := _keep(results):
+        results.early = not plugin.collected()
+        results.unseen = plugin.unseen
+        plugin.results.append(weakref.ref(results))
+    return results
+
+
+def _keep(results: list[Result], read: bool = False) -> "_Plugin | None":
+    """Makes sure that the tests fail in the end if nobody accepts the ones that are not fine. Gives our part of pytest, if it is running."""
+    bad = [_Case(r, True, read) for r in list.__iter__(results) if not r.ok]
     _open.update({id(c.result): c for c in bad})
     # The test can run this in another thread.
     stacks = [sys._getframe(), *sys._current_frames().values()]
     if plugin := next(filter(None, map(_plugin, stacks)), None):
-        results.unseen = plugin.unseen
-        plugin.results.append(weakref.ref(results))
         for c in bad:
             c.early = not plugin.collected()
     elif bad:
@@ -172,12 +193,14 @@ def check(*paths: str, accept: Sequence[str] = (), options: Sequence[str] = ()) 
         elif running:
             # Nothing here could fail later, if no test looks at them.
             raise AssertionError("\n\n".join(["`check` is not inside a test here, and these rules are not fine:", *(c.result.message for c in bad)]))
-    return results
+    return plugin
 
 
 def _check(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]) -> list[Result]:
     if sys.flags.optimize:
         raise RuntimeError("Python runs with -O or PYTHONOPTIMIZE here, which removes every `assert`, and a proof counts on them. Run the tests without -O")
+    # One of them needs no list.
+    paths, accept, options = ((x,) if isinstance(x, (str, os.PathLike)) else x for x in (paths, accept, options))
     if some := sorted({"--changed", "--base", "--language"} & {*options}):
         raise RuntimeError(f"`{some[0]}` leaves out contracts, so the tests would pass without them. Use it with `holdsup check` on the command line")
     command, env = _engine()
@@ -200,15 +223,21 @@ def _check(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]) 
     for file in sorted({f for a in about for f in a["files"]}):
         if by := _rewritten(file):
             raise RuntimeError(f"{by} changes the code of {file} when the tests import it, so what holdsup read is not what runs")
+    if what := _found_elsewhere({n: f for a in about for n, f in a["modules"].items()}):
+        raise RuntimeError(what)
     try:
         report = json.loads(run.stdout)
     except ValueError:
-        raise RuntimeError(run.stderr.strip() or "holdsup stopped without a result") from None
+        why = f"holdsup gave no results with {' '.join(f'`{o}`' for o in options)}" if options else "holdsup stopped without a result"
+        raise RuntimeError(run.stderr.strip() or why) from None
     if report["schema"] != 1:
         raise RuntimeError("this version of holdsup prints results that this package can't read")
     problems = [f"{e['file']}:{e['line']}: {e['message']}" for e in report["errors"]]
     if problems or not report["results"]:
         raise RuntimeError("\n".join(problems) or "holdsup found no contracts")
+    for line in run.stderr.splitlines():
+        if "is not checked, because" in line:
+            _warn(line.removeprefix("holdsup: "))
     # If none of them could be run, each says why.
     if any(r["verdict"] != "ERROR" for r in report["results"]) and (what := _changed([n for a in about for n in a["names"]])):
         raise RuntimeError(f"in the tests, {what}")
@@ -225,6 +254,9 @@ def check_contracts(*paths: str, accept: Sequence[str] = (), options: Sequence[s
     plugin = _plugin(sys._getframe())
     if not plugin or plugin.collected():
         if failed := [r.message for r in results if not r.ok]:
+            if threading.current_thread() is not threading.main_thread():
+                # This error may get lost there.
+                _keep(results, read=True)
             raise AssertionError("\n\n".join(failed))
         return lambda: None
 
@@ -316,8 +348,11 @@ class _Plugin:
                 yield f"{space.get('__file__')}: something else has the name of `{c.__qualname__}`, so its contracts are never checked"
 
     def left(self, session: Any) -> str | None:
-        """What nobody accepted in the whole run."""
-        return _settle([c for c in _open.values() if self.all or not c.early], session.testsfailed > 0)
+        """What nobody accepted in the whole run. If only some of the tests ran, another one may look at what these didn't."""
+        away = [_open.pop(id(c.result)) for c in list(_open.values()) if c.early and not self.all and not c.shown]
+        if away:
+            _warn("\n\n".join(["nobody looked at these results of `check` in this run, which left out some of the tests, and their rules are not fine:", *(c.result.message for c in away)]))
+        return _settle(list(_open.values()), session.testsfailed > 0)
 
     def pytest_runtest_teardown(self, item: Any, nextitem: object) -> None:
         import pytest
@@ -328,6 +363,9 @@ class _Plugin:
             # After the last test, nobody looks at the ones that are still there either.
             for r in [r for ref in self.results if (r := ref()) is not None and not r.seen]:
                 r.seen = True
+                # The test that looks at it may be one that didn't run here. `left` warns about what isn't fine, and with pytest-xdist that is an error.
+                if r.early and not self.all and (r.fine or not hasattr(item.config, "workerinput")):
+                    continue
                 problems.append("nobody looked at the results of `check`, which are still there after the last test. Look at `ok` of each")
             problems += filter(None, [self.left(item.session)])
         if problems:
@@ -414,7 +452,7 @@ def _rewritten(file: str) -> str | None:
         return None  # the runner says so, and better
     with open(file, "rb") as f:
         code = compile(f.read(), file, "exec", dont_inherit=True)
-    found = {name: m.__spec__ for name, m in list(sys.modules.items()) if isinstance(m, ModuleType) and _same_file(getattr(m, "__file__", None), file)}
+    found: dict[str, Any] = {name: m.__spec__ for name, m in list(sys.modules.items()) if isinstance(m, ModuleType) and _same_file(getattr(m, "__file__", None), file)}
     if not found:
         # Nobody imported it yet, so this asks how it would be done.
         for name in _runner.names_of(file):
@@ -431,10 +469,27 @@ def _rewritten(file: str) -> str | None:
             # pytest's own only makes the messages of `assert` better.
             if loader is None or type(loader).__module__ == "_pytest.assertion.rewrite":
                 continue
-            if not hasattr(loader, "get_code") or not _runner.same_code(loader.get_code(name), code):
+            # What `get_code` gives counts only if Python's own code runs that.
+            runs = getattr(getattr(loader, "exec_module", None), "__code__", None)
+            if runs is None or runs.co_filename != "<frozen importlib._bootstrap_external>" or not hasattr(loader, "get_code") or not _runner.same_code(loader.get_code(name), code):
                 return f"`{type(loader).__name__}`"
     finally:
         sys.dont_write_bytecode = before
+    return None
+
+
+def _found_elsewhere(modules: dict[str, str]) -> str | None:
+    """A module that the tests would import from another file than holdsup did. Only here are their import hooks known."""
+    from . import _runner
+
+    session = _session()
+    for name, file in sorted(modules.items()):
+        try:
+            theirs = _runner.in_tests(name, session)
+        except Exception:  # not every name can be looked for
+            continue
+        if theirs and not _same_file(theirs[0], file):
+            return f"the tests use {theirs[0] or 'something without a file'} for `{name}`, but holdsup read {file}"
     return None
 
 
@@ -485,7 +540,7 @@ def _changed(names: list[list[Any]]) -> str | None:
                     v = vars(m).get(name)
                     if kind == "module":
                         # The tests can know the other module by another name.
-                        ok = any(v is x for x in here.get(of[data], [])) if data in of else type(v) is ModuleType and _runner.named(v.__file__, data)
+                        ok = any(v is x for x in here.get(of.get(data, ""), []))
                     elif kind == "same":
                         ok = any(name in vars(m) and v is vars(x).get(data[1], x) for x in here.get(of[data[0]], []))
                     else:
@@ -524,14 +579,27 @@ def _same_file(a: object, b: str) -> bool:
     return isinstance(a, str) and os.path.exists(a) and os.path.samefile(a, b)
 
 
+def _exe(own: str | None) -> str | None:
+    """The engine on Windows. There, cmd.exe reads the arguments of a .cmd or .bat file again, so a folder called `x&calc&y` would run `calc`."""
+    if not own:
+        return next((f for d in os.get_exec_path() if d and os.path.isfile(f := os.path.join(d, "holdsup.exe"))), None)
+    own = shutil.which(own) or own
+    # Windows leaves out dots and spaces at the end of a name.
+    if own.rstrip(". ").lower().endswith((".cmd", ".bat")):
+        raise RuntimeError("HOLDSUP_BIN has to be holdsup.exe itself, not a script")
+    return own
+
+
 def _engine() -> tuple[str, dict[str, str]]:
+    windows = os.name == "nt"
     if own := os.environ.get("HOLDSUP_BIN"):
-        return own, {}
+        return windows and _exe(own) or own, {}
     here = Path(__file__).resolve().parent
     for name in ("holdsup", "holdsup.exe"):
         if (bundled := here / "_engine" / name).is_file():
             return str(bundled), {"HOLDSUP_LIBRARY": f"python={here.parent}"}
     # What is on PATH may be this package's own command, which has no engine either.
-    if os.environ.get("HOLDSUP_ON_PATH"):
+    found = _exe(None) if windows else "holdsup"
+    if os.environ.get("HOLDSUP_ON_PATH") or not found:
         return os.path.join(here, "_engine", "holdsup"), {}
-    return "holdsup", {"HOLDSUP_ON_PATH": "1"}
+    return found, {"HOLDSUP_ON_PATH": "1"}

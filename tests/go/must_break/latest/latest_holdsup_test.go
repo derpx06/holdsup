@@ -62,3 +62,13 @@ var _ = holdsup.Contract(Sum[int].As[int8, int16], holdsup.Spec{
 		"ok: exact": func(a int8, b int16, s Sum[int], by int8) bool { return a == int8(s.V)+by && b == int16(s.V) },
 	},
 })
+
+var _ = holdsup.Contract(widthHit, holdsup.Spec{
+	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 10_000_000)},
+	Ensures: holdsup.Rules{"ok: three": func(r, x int) bool { return r == 3 }},
+})
+
+var _ = holdsup.Contract(roundsHit, holdsup.Spec{
+	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 10_000_000)},
+	Ensures: holdsup.Rules{"ok: three": func(r, x int) bool { return r == 3 }},
+})

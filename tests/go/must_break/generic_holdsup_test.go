@@ -28,16 +28,6 @@ var _ = holdsup.Contract(pushedInts, holdsup.Spec{
 	},
 })
 
-var _ = holdsup.Contract(widthHit, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 10_000_000)},
-	Ensures: holdsup.Rules{"ok: three": func(r, x int) bool { return r == 3 }},
-})
-
-var _ = holdsup.Contract(roundsHit, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 10_000_000)},
-	Ensures: holdsup.Rules{"ok: three": func(r, x int) bool { return r == 3 }},
-})
-
 var _ = holdsup.Contract(widthOfHit, holdsup.Spec{
 	Inputs: holdsup.Inputs{"x": holdsup.Int(0, 10_000_000)},
 	Ensures: holdsup.Rules{

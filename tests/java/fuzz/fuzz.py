@@ -85,6 +85,8 @@ case 2147483647 ->
  == 
  != 
  \? .* : 
+ \? [^?:]* : \(\w+ [-+*]= 
+case 2147483647 -> .*case 2147483645 -> .*case 2147483646 ->
 \(\((long|short|byte|char|double|float)\) \(
 instanceof [ABCI]\)
 Double\.isNaN
@@ -266,6 +268,10 @@ class Program:
         e, r = self.expr, self.r
         if d <= 0 or self.chance(.2): return f'({self.leaf(t)})'
         c = r.randrange(14)
+        if c == 0 and self.free and t != 'boolean' and self.chance(.4):
+            sides = [e(t, d - 1), f'({self.pick(*self.variables[t])} {self.pick("+=", "-=", "*=", "=")} ({t}) {e(t, d - 1)})']
+            r.shuffle(sides)
+            return f'({e("boolean", d - 1)} ? {sides[0]} : {sides[1]})'
         if c == 0: return f'({e("boolean", d - 1)} ? {e(t, d - 1)} : {e(t, d - 1)})'
         if c == 1: return f'{t}s[{self.index(d - 1)}]'
         if c == 2 and self.free: return self.call(t, d)
@@ -273,7 +279,7 @@ class Program:
             u = self.pick(*WHOLE, *(FLOAT if t in FLOAT or self.free and self.chance(.3) else []))
             return f'(({t}) {e(u, d - 1)})'
         if c == 4 and self.chance(.6):
-            cases = r.sample(range(-3, 9), 3) if self.chance(.6) else r.sample([-2147483648, 7654321, 5, 1000, 2147483647], 3)
+            cases = r.sample(range(-3, 9), 3) if self.chance(.6) else self.pick([2147483647, 2147483645, 2147483646], r.sample([-2147483648, 7654321, 5, 1000, 2147483647], 3))
             arms = ' '.join(f'case {k} -> {e(t, d - 1)};' for k in cases[1:])
             y = self.name()
             first = f'{t} {y} = {e(t, d - 1)}; yield {y};' if self.free else f'yield {e(t, d - 1)};'

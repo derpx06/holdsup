@@ -41,3 +41,41 @@ contract(max, { inputs: { a: n, b: n }, ensures: { "wrong": (r) => r > 0 } });
     assert!(r[3]["missed"].as_array().unwrap().is_empty() && r[3]["harmless"].as_u64() > Some(0), "{}", r[3]);
     assert!(r[4]["skipped"].is_string());
 }
+
+/// Nothing was caught here, so nothing is strong.
+#[test]
+fn undecided_is_not_strong() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strength-undecided");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |f: &str, text: &str| std::fs::write(dir.join(f), text).unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&dir).arg("strength").args(args).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let answers = |file: &str| -> (i32, Vec<String>) {
+        let (code, text) = run(&["--json", file]);
+        let j: Json = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+        assert_eq!(j["exit"], code);
+        (code, j["results"].as_array().unwrap().iter().map(|r| r["answer"].as_str().unwrap().to_owned()).collect())
+    };
+    write("two.py", "def two(n: int, m: int) -> int:\n    t = 0\n    k = 0\n    while k < n:\n        t = t + m\n        k = k + 1\n    return t\n\n\ndef most(a: int, b: int) -> int:\n    return a if a > b else b\n");
+    write("two_proof.py", "from holdsup import contract, ints\nfrom two import two\n\ncontract(two, inputs={\"n\": ints(0, 60), \"m\": ints(0, 1000000)}, ensures={\"says nothing\": lambda result: result == result})\n");
+    assert_eq!(answers("two_proof.py"), (2, vec!["UNDECIDED".into()]));
+    let (_, text) = run(&["two_proof.py"]);
+    assert!(text.contains("UNDECIDED") && !text.contains("STRONG"), "{text}");
+    let most = |rules: &str| format!("from holdsup import contract, ints\nfrom two import most\n\ncontract(most, inputs={{\"a\": ints(0, 9), \"b\": ints(0, 9)}}, ensures={{{rules}}})\n");
+    write("strong_proof.py", &most("\"both\": lambda result, a, b: result >= a and result >= b, \"one\": lambda result, a, b: result in (a, b)"));
+    assert_eq!(answers("strong_proof.py"), (0, vec!["STRONG".into()]));
+    write("weak_proof.py", &most("\"not negative\": lambda result: result >= 0"));
+    assert_eq!(answers("weak_proof.py"), (2, vec!["WEAK".into()]));
+    write("one.py", "def one(a: int) -> int:\n    return a\n");
+    write("one_proof.py", "from holdsup import contract, ints\nfrom one import one\n\ncontract(one, inputs={\"a\": ints(0, 9)}, ensures={\"same\": lambda result, a: result == a})\n");
+    // There is nothing to change in this one.
+    assert_eq!(answers("one_proof.py"), (2, vec!["SKIPPED".into()]));
+    // Nothing was measured, which is no good news either.
+    write("broken_proof.py", &most("\"wrong\": lambda result: result > 0"));
+    assert_eq!(answers("broken_proof.py"), (2, vec!["SKIPPED".into()]));
+    write("fee.proof.pl", "");
+    assert_eq!(answers("fee.proof.pl"), (2, vec!["SKIPPED".into()]));
+}

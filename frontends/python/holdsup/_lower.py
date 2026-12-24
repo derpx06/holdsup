@@ -16,8 +16,9 @@ import os
 import string
 import struct
 from collections import Counter, namedtuple
+from copy import copy
 
-from ._project import COMPREHENSIONS, FUNCTIONS, Module, Refuse
+from ._project import COMPREHENSIONS, FUNCTIONS, Module, Refuse, defaults_of
 from ._types import BOOL, EMPTY, FLOAT, INT, NONE, PARTS, UNBOUND, absent, fields, has, join, key, show, vir
 
 EXACT = 2**53
@@ -307,7 +308,9 @@ class Lowerer:
 
     def function(self, module, fn, args, guarded=frozenset(), label=None):
         """Translates a function for these argument types. Parameters that are left out use their defaults."""
-        k = (fn, tuple(args.items()), guarded)
+        # Another proof file can have another class with the same name.
+        proof = self.project.proof if any(has(t, "record", "named") for t in args.values()) else None
+        k = (fn, tuple(args.items()), guarded, proof)
         if k not in self.done:
             # Comparing lists of lists calls the same helper again, on simpler types.
             me = k if module is self.prelude else fn
@@ -471,6 +474,9 @@ class Body:
             for kind, why in UNSUPPORTED.items():
                 if isinstance(n, kind):
                     raise Refuse(n, why)
+        # What is made of a part of a function was looked at with all of it.
+        if found := None if hasattr(self.fn, "free") else mixed_up(roots, own_names(self.fn) if self.fn.args else set()):
+            raise Refuse(found[1], f"Python 3.12 and later can take the loop variable `{found[0]}` for the other `{found[0]}` that is used here, which is a bug in Python. Give one of them another name")
         self.stored = stores(roots)
         for n in walk_scope(roots):
             given = [x for x in ast.walk(n) if isinstance(x, ast.NamedExpr)] if isinstance(n, COMPREHENSIONS) else []
@@ -510,7 +516,8 @@ class Body:
                     v = Val({"var": n}, args[n])
                 elif n in defaults:
                     v = self.lw.constant(self.module, defaults[n], fn)
-                    self.project.default(self.module, self.project.owners.get(fn, fn.name), n, defaults[n])
+                    if not hasattr(fn, "free"):
+                        self.project.default(self.module, self.project.owners.get(fn, fn.name), n, defaults[n])
                 else:
                     raise Refuse(fn, f"there is no value for the parameter `{n}`")
                 self.assign(n, v, ("param", n), fresh=False, guarded=n in self.guarded)
@@ -745,6 +752,8 @@ class Body:
         if self.shared(cell) and not view:
             raise Refuse(node, f"`{name}` is a list that this function changes, so a second name for it is not supported")
         if name not in self.bound:
+            if name in getattr(self.fn, "outside", ()):
+                raise Refuse(node, f"`{name}` may not have a value here, or still the one from an earlier turn")
             self.flag(cell, "unbound", True)
         v = Val({"var": cell.name}, cell.full())
         return self.each(v, lambda x: fails() if x.t == (UNBOUND,) else x) if cell.unbound else v
@@ -930,7 +939,8 @@ class Body:
         """`target = value`, where `target` is a name."""
         self.saw(target)
         groups = self.outside_name(value) == "itertools.groupby"
-        if isinstance(value, ast.Lambda):
+        # One that is chosen here is a value like any other.
+        if isinstance(value, ast.Lambda) and not self.depth and self.stored[target.id] <= 1:
             self.saw(value)
             self.keep(target.id, value, self.inside(value))
         elif isinstance(value, ast.Attribute) and value.attr in CHANGES and isinstance(value.value, ast.Name) and has_atom(getattr(self.env.get(value.value.id), "t", ()), "list"):
@@ -1246,13 +1256,16 @@ class Body:
         self.saw(node, f)
         return f if isinstance(f, ast.Constant) and f.value is None and name == "filter" else self.callee(f), xs
 
+    def maybe(self, f):
+        """Whether this is a value and not a function that is known by its name, so that it can be `None`."""
+        return isinstance(f, ast.Name) and f.id in self.locals and f.id not in self.special or isinstance(f, Given)
+
     def applied(self, f, xs, optional=True):
         """The code for `f(*xs)`, or for the one `x` itself if `f` is `None`, as it can be in `filter` and `key`, but not in `map`."""
         if isinstance(f, ast.Constant):
             return xs[0]
         call = ast.Call(f, xs, [])
-        maybe = isinstance(f, ast.Name) and f.id in self.locals and f.id not in self.special or isinstance(f, Given)
-        if maybe and optional:
+        if self.maybe(f) and optional:
             call = ast.IfExp(ast.Compare(f, [ast.Is()], [ast.Constant(None)]), xs[0], call)
         return ast.fix_missing_locations(ast.copy_location(call, f))
 
@@ -1720,26 +1733,23 @@ class Body:
         return self.built_in_name(node) == "frozenset" and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], (ast.Set, ast.List, ast.Tuple))
 
     def table(self, node, label):
-        k = (node, "table")
-        if k not in self.lw.made:
-            dict_, items = isinstance(node, ast.Dict), node.args[0] if isinstance(node, ast.Call) else node
-            keys, values = (items.keys, items.values) if dict_ else (items.elts, None)
-            if None in keys or any(isinstance(x, ast.Starred) for x in keys) or len(keys) > 200:
-                raise Refuse(node, "`*`, `**` and more than 200 items are not supported in a dict or a set")
-            before, self.seen, found = self.seen, {node, items}, {}
-            for i, x in enumerate(keys):
-                key_, value = self.expr(x), self.expr(values[i]) if dict_ else None
-                known = [constant_of(key_)]
-                if known == [None] or value and (has(value.t, "list", "record", "table") or not value.t or not fixed(value.e)):
-                    raise Refuse(node, "a dict or a set is only supported if it is made of constants")
-                # Python keeps the first of two equal keys, and the last value.
-                old = found.get(known[0][0])
-                found[known[0][0]] = (old[0] if old else key_, value)
-            self.lw.made[k] = Table([a for a, _ in found.values()], [b for _, b in found.values()] if dict_ else None)
-            self.lw.made[node, "seen"], self.seen = self.seen, before
-        self.saw(node)
-        self.seen |= self.lw.made[node, "seen"]
-        return Val({"record": []}, (self.lw.thing("table", label, node, self.lw.made[k]),))
+        dict_, items = isinstance(node, ast.Dict), node.args[0] if isinstance(node, ast.Call) else node
+        keys, values = (items.keys, items.values) if dict_ else (items.elts, None)
+        if None in keys or any(isinstance(x, ast.Starred) for x in keys) or len(keys) > 200:
+            raise Refuse(node, "`*`, `**` and more than 200 items are not supported in a dict or a set")
+        self.saw(node, items)
+        found = {}
+        for i, x in enumerate(keys):
+            key_, value = self.expr(x), self.expr(values[i]) if dict_ else None
+            known = [constant_of(key_)]
+            if known == [None] or not fixed(key_.e) or value and (has(value.t, "list", "record", "table") or not value.t or not fixed(value.e)):
+                raise Refuse(node, "a dict or a set is only supported if it is made of constants")
+            # Python keeps the first of two equal keys, and the last value.
+            old = found.get(known[0][0])
+            found[known[0][0]] = (old[0] if old else key_, value)
+        made = Table([a for a, _ in found.values()], [b for _, b in found.values()] if dict_ else None)
+        # Made anew every time, because what the constants use belongs to whoever uses the table, and what they are can depend on the types here.
+        return Val({"record": []}, (self.lw.thing("table", label, (node, repr(made)), made),))
 
     def look_up(self, a, v, use, missing):
         """What `use` makes of the item in a table for the key `v`, or `missing`."""
@@ -1748,19 +1758,33 @@ class Body:
 
         def one(x):
             t = x.t[0]
-            if has(x.t, "list"):
-                return fails()
-            if has(x.t, *PARTS):
-                return gap(f"a value of type `{show(x.t)}` as a key is not supported")
+            strange = []
+            for kinds, out in (PARTS, gap(f"a value of type `{show(x.t)}` as a key is not supported")), (("list",), fails()):
+                e = self.holds(x, *kinds) if has(x.t, *kinds) else NO
+                if e == YES:
+                    return out
+                strange.append((e, out))
             known = constant_of(x)
             if known:
                 return use(by[known[0]]) if known[0] in by else missing
             if t[0] == "str":
                 return self.pick([({"is": s, "of": x.e} if i + 1 < len(t[1]) else YES, use(by[s]) if s in by else missing) for i, s in enumerate(t[1])])
             tests = [(self.equal(y, x), use(i)) for i, y in enumerate(table.keys)]
-            return self.pick([*((c, u) for c, u in tests if c != NO), (YES, missing)])
+            return self.pick([*((c, u) for c, u in strange + tests if c != NO), (YES, missing)])
 
         return self.each(v, one)
+
+    def holds(self, v, *kinds):
+        """Whether a value is one of these kinds, or a tuple that holds one. Its type only says that it could."""
+
+        def one(x):
+            e = NO
+            for y in self.elements(x) if x.t[0][0] == "tuple" else []:
+                test = self.holds(y, *kinds) if has(y.t, *kinds) else NO
+                e = test if e == NO or test == YES else e if e == YES or test == NO else {"or": [e, test]}
+            return boolean(YES if x.t[0][0] in kinds else e)
+
+        return self.coerce(self.each(v, one), (BOOL,))
 
     def dict_view(self, node):
         """What `d.items()`, `d.keys()` or `d.values()` goes through, as a list, if `d` is a dict of constants. And `str` of an integer, and `tuple`."""
@@ -1839,7 +1863,8 @@ class Body:
         """A function without its decorator, or one of which only matters that it ends, if `use` is "text"."""
         k = (fn, use)
         if k not in self.lw.made:
-            made = self.lw.made[k] = ast.copy_location(ast.FunctionDef(fn.name, fn.args, fn.body, [], fn.returns), fn)
+            made = self.lw.made[k] = copy(fn)
+            made.decorator_list = []
             made.text = use == "text"
             if fn in self.project.owners:
                 self.project.owners[made] = self.project.owners[fn]
@@ -2479,7 +2504,10 @@ class Body:
         return self.invoke(module, fn, {**args, **{x: self.load(x, n, view=True) for x in free}}, guarded, label)
 
     def synthetic(self, k, node, name, args, body):
-        """Makes a function of a part of this one. `free` are the variables of this one that it uses, `inner` the functions."""
+        """Makes a function of a part of this one. `free` are the variables of this one that it uses, `inner` the functions.
+
+        Which of them are functions can depend on the types here, so `k` alone doesn't tell which function it is.
+        """
         fn = ast.copy_location(ast.FunctionDef(name, args, body, []), node)
         own, free, inner = own_names(fn), set(), {}
         for x in sorted(names_used(fn) & self.locals):
@@ -2493,23 +2521,23 @@ class Body:
                 free.add(x)
         if own & {*free, *inner}:
             raise Refuse(node, f"use another name for `{min(own & {*free, *inner})}`, because it already means something else for a function that is used here")
-        fn.free, fn.inner = sorted(free), inner
-        args.kwonlyargs = [*args.kwonlyargs, *map(ast.arg, fn.free)]
-        args.kw_defaults = [None] * len(args.kwonlyargs)
-        self.lw.made[k] = ast.fix_missing_locations(fn)
-        return fn
+        k = (*k, *sorted(free), *sorted(inner.items(), key=lambda x: x[0]))
+        if k not in self.lw.made:
+            fn.free, fn.inner = sorted(free), inner
+            args.kwonlyargs = [*args.kwonlyargs, *map(ast.arg, fn.free)]
+            args.kw_defaults = [*args.kw_defaults, *[None] * len(fn.free)]
+            self.lw.made[k] = ast.fix_missing_locations(fn)
+        return self.lw.made[k]
 
     def inside(self, node):
         """A lambda or a function inside this one."""
-        k = (node, "inside")
-        if k not in self.lw.made:
-            a = node.args
-            if defaults_of(a):
-                raise Refuse(node, "default values are not supported on a lambda or a function inside a function")
-            args = ast.arguments(a.posonlyargs, a.args, a.vararg, a.kwonlyargs, [], a.kwarg, [])
-            simple = isinstance(node, ast.Lambda)
-            self.synthetic(k, node, "lambda" if simple else node.name, args, [ast.Return(node.body)] if simple else node.body)
-        return self.lw.made[k]
+        a = node.args
+        if not all(isinstance(d, ast.Constant) for d in defaults_of(a).values()):
+            raise Refuse(node, "on a lambda or a function inside a function, only plain constants are supported as default values")
+        self.skip(*defaults_of(a).values())
+        args = ast.arguments(a.posonlyargs, a.args, a.vararg, a.kwonlyargs, a.kw_defaults, a.kwarg, a.defaults)
+        simple = isinstance(node, ast.Lambda)
+        return self.synthetic((node, "inside"), node, "lambda" if simple else node.name, args, [ast.Return(node.body)] if simple else node.body)
 
     def callee(self, node):
         """Checks that a function that is passed to a built-in one is just a name or a lambda, so that naming it does nothing."""
@@ -2544,13 +2572,9 @@ class Body:
 
     def keyed(self, key, xs, n, busy=None):
         """What the function `key` gives for every item of `xs`, as a list. `busy` is the list that is being sorted."""
-        k = (key, "key")
-        if k not in self.lw.made:
-            call = self.applied(self.callee(key), [ast.Name(".x", ast.Load())])
-            each = ast.ListComp(call, [ast.comprehension(ast.Name(".x", ast.Store()), ast.Name(".xs", ast.Load()), [], 0)])
-            self.synthetic(k, key, "key", ast.arguments([], [ast.arg(".xs")], None, [], [], None, []), [ast.Return(each)])
-        self.callee(key)
-        fn = self.lw.made[k]
+        f = self.callee(key)
+        each = ast.ListComp(self.applied(f, [ast.Name(".x", ast.Load())]), [ast.comprehension(ast.Name(".x", ast.Store()), ast.Name(".xs", ast.Load()), [], 0)])
+        fn = self.synthetic((key, self.maybe(f), "key"), key, "key", ast.arguments([], [ast.arg(".xs")], None, [], [], None, []), [ast.Return(each)])
         if busy in fn.free:
             raise Refuse(key, f"`{busy}` is empty while it is being sorted, so its `key` can't use it")
         return self.within(n, self.module, fn, {".xs": xs}, f"{self.fn.name}.key")
@@ -2696,10 +2720,10 @@ class Body:
                 a = x.t[0] if len(x.t) == 1 else ()
                 if a and a[0] == "table" and self.lw.things[a[1]].values is not None:
                     return self.look_up(a, k, lambda i: self.lw.things[a[1]].values[i], other[0] if other else NOTHING)
-                if a[:2] != ("record", "dict") or len(k.t) != 1 or k.t[0][0] != "str" or len(k.t[0][1]) != 1:
-                    raise Refuse(n, "`.get` is only supported on a dict, with a name that is written out")
-                s = k.t[0][1][0]
-                return self.field(x, a, s) if s in dict(a[2]) else other[0] if other else NOTHING
+                if a[:2] != ("record", "dict") or len(k.t) != 1 or k.t[0][0] != "str":
+                    raise Refuse(n, "`.get` is only supported on a dict, with one of a few known texts")
+                known, texts = dict(a[2]), k.t[0][1]
+                return self.pick([({"is": s, "of": k.e} if i + 1 < len(texts) else YES, self.field(x, a, s) if s in known else other[0] if other else NOTHING) for i, s in enumerate(texts)])
 
             return self.shares([me, *map(self.expr, n.args)], one)
         if name == "bit_length" and not n.args and not n.keywords:
@@ -2731,7 +2755,6 @@ class Body:
     def comprehension(self, n, kind):
         """`kind` says what is made of the values: a list, a sum, or whether any or all are true."""
         self.saw(n)
-        k = (n, kind)
         targets = loop_names(n)
         # The first part belongs to the scope outside, where the name means something else.
         if names_used(n.generators[0].iter) & targets:
@@ -2739,32 +2762,33 @@ class Body:
         for g in n.generators:
             if g.is_async:
                 raise Refuse(n, "async code is not supported")
-        if k not in self.lw.made:
-            load = lambda x: ast.Name(x, ast.Load())
-            store = lambda x: ast.Name(x, ast.Store())
-            give = lambda b: ast.Return(ast.Constant(b))
-            if kind == "list":
-                before, after = ast.Assign([store(".out")], ast.List([], ast.Load())), ast.Return(load(".out"))
-                inner = ast.Expr(ast.Call(ast.Attribute(load(".out"), "append", ast.Load()), [n.elt], []))
-            elif kind == "first":
-                before, after = ast.Pass(), give(None)
-                inner = ast.Return(ast.Tuple([n.elt], ast.Load()))
-            elif kind == "text":
-                before, after, inner = ast.Pass(), give(None), Text(n.elt, TEXT)
-            elif kind == "sum":
-                before, after = ast.Assign([store(".out")], ast.Constant(0)), ast.Return(load(".out"))
-                inner = ast.Assign([store(".out")], ast.BinOp(load(".out"), ast.Add(), n.elt))
-            else:
-                before, after = ast.Pass(), give(kind == "all")
-                test = n.elt if kind == "any" else ast.UnaryOp(ast.Not(), n.elt)
-                inner = ast.If(test, [give(kind == "any")], [])
-            for g in reversed(n.generators):
-                for c in reversed(g.ifs):
-                    inner = ast.If(c, [inner], [])
-                inner = ast.For(g.target, g.iter, [inner], [])
-            self.synthetic(k, n, "comprehension", ast.arguments([], [], None, [], [], None, []), [before, inner, after])
+        load = lambda x: ast.Name(x, ast.Load())
+        store = lambda x: ast.Name(x, ast.Store())
+        give = lambda b: ast.Return(ast.Constant(b))
+        if kind == "list":
+            before, after = ast.Assign([store(".out")], ast.List([], ast.Load())), ast.Return(load(".out"))
+            inner = ast.Expr(ast.Call(ast.Attribute(load(".out"), "append", ast.Load()), [n.elt], []))
+        elif kind == "first":
+            before, after = ast.Pass(), give(None)
+            inner = ast.Return(ast.Tuple([n.elt], ast.Load()))
+        elif kind == "text":
+            before, after, inner = ast.Pass(), give(None), Text(n.elt, TEXT)
+        elif kind == "sum":
+            before, after = ast.Assign([store(".out")], ast.Constant(0)), ast.Return(load(".out"))
+            inner = ast.Assign([store(".out")], ast.BinOp(load(".out"), ast.Add(), n.elt))
+        else:
+            before, after = ast.Pass(), give(kind == "all")
+            test = n.elt if kind == "any" else ast.UnaryOp(ast.Not(), n.elt)
+            inner = ast.If(test, [give(kind == "any")], [])
+        for g in reversed(n.generators):
+            for c in reversed(g.ifs):
+                inner = ast.If(c, [inner], [])
+            inner = ast.For(g.target, g.iter, [inner], [])
+        fn = self.synthetic((n, kind), n, "comprehension", ast.arguments([], [], None, [], [], None, []), [before, inner, after])
+        # These belong to the function around it, and keep their values from one time that it runs to the next.
+        fn.outside = {x.target.id for x in ast.walk(n) if isinstance(x, ast.NamedExpr)}
         before, self.stops = self.stops, False
-        v = self.within(n, self.module, self.lw.made[k], {}, f"{self.fn.name}.{kind}")
+        v = self.within(n, self.module, fn, {}, f"{self.fn.name}.{kind}")
         if getattr(n, "quiet", False):
             self.quietly(n, before)
         self.stops |= before
@@ -2778,9 +2802,9 @@ class Body:
             return self.generator(node.args[0])
         if name not in ("map", "filter"):
             return node if isinstance(node, ast.GeneratorExp) else None
-        k = (node, "generator")
+        f, xs = self.passed(node)
+        k = (node, self.maybe(f), "generator")
         if k not in self.lw.made:
-            f, xs = self.passed(node)
             names = [f".x{i}" for i in range(len(xs))]
             each = [ast.Name(x, ast.Load()) for x in names]
             to = [ast.Name(x, ast.Store()) for x in names]
@@ -2790,7 +2814,6 @@ class Body:
             made = ast.GeneratorExp(call if name == "map" else each[0], [ast.comprehension(to, over, [] if name == "map" else [call], 0)])
             made.quiet = True
             self.lw.made[k] = ast.fix_missing_locations(ast.copy_location(made, node))
-        self.passed(node)
         return self.lw.made[k]
 
     def x_ListComp(self, n):
@@ -3259,6 +3282,33 @@ def names_used(node):
     return set().union(*map(names_used, inside)) - own | set().union(*map(names_used, outside))
 
 
+def mixed_up(roots, own):
+    """A variable that Python takes for another one with the same name, and the code around both. Or `None`. `own` are the names of the function.
+
+    From 3.12 on, comprehensions are a part of the function around them. If one of them has a loop variable `x`, an `x` from
+    further out that is used next to it is lost (a `NameError`), or gets the value of the loop variable. In 3.12.0 to 3.12.3, that
+    can also be a global name or a built-in function. It doesn't matter which Python runs now: the code can run in another one.
+    """
+    inside = lambda nodes, kinds: [x for n in nodes for x in ast.walk(n) if isinstance(x, kinds)]
+    names = lambda f, nodes: set().union(*map(f, nodes))
+
+    def rest(c):
+        """What a comprehension uses in its own scope, of what is defined outside."""
+        first = c.generators[0]
+        return names(names_used, [*([c.key, c.value] if isinstance(c, ast.DictComp) else [c.elt]), *first.ifs, *c.generators[1:]]) - loop_names(c)
+
+    # A generator still is a function of its own.
+    functions, moved = (*FUNCTIONS, ast.Lambda), (ast.ListComp, ast.SetComp, ast.DictComp)
+    for nodes, free, me in [(roots, names(names_used, roots) - own, None), *(([n], names_used(n), n) for n in inside(roots, (*functions, *COMPREHENSIONS)))]:
+        others = [c for c in inside(nodes, COMPREHENSIONS) if c is not me]
+        found = free & names(loop_names, [c for c in others if isinstance(c, moved)]) & (names(names_used, inside(nodes, functions)) | names(rest, others))
+        if isinstance(me, COMPREHENSIONS):
+            found |= rest(me) & names(loop_names, inside([me.generators[0].iter], moved))
+        if found:
+            return min(found), nodes[0]
+    return None
+
+
 def unsupported(what):
     return f"`{'.'.join(map(str, what))}` is not supported. Only some of Python's standard library is"
 
@@ -3317,13 +3367,6 @@ def private(node):
     parts = (v for n in ast.walk(node) if not isinstance(n, ast.Constant) for _, v in ast.iter_fields(n))
     names = (x for v in parts for x in (v if isinstance(v, list) else [v]) if isinstance(x, str))
     return any(x.startswith("__") and not x.endswith("__") for x in names)
-
-
-def defaults_of(a):
-    positional = [p.arg for p in (*a.posonlyargs, *a.args)]
-    out = dict(zip(positional[len(positional) - len(a.defaults) :], a.defaults))
-    out.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
-    return out
 
 
 def atoms(t):

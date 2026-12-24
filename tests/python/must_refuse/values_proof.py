@@ -3,7 +3,6 @@ from holdsup import contract, ints, lists
 from values import (
     all_see_the_last_one,
     asks_too_much,
-    changes_while_it_is_mapped,
     comes_back,
     deeply_nested,
     dict_with_a_lambda,
@@ -39,7 +38,6 @@ contract(comes_back, inputs={"x": ints(0, 5)}, ensures={"is itself": lambda resu
 
 contract(list_through_a_function, inputs={"x": ints(0, 5)}, ensures={"is itself": lambda result: result == result})
 
-contract(changes_while_it_is_mapped, inputs={"xs": lists(ints(0, 5), min=1, max=3)}, ensures={"is itself": lambda result: result == result})
 
 contract(gives_a_function, inputs={"x": ints(0, 5)}, ensures={"is itself": lambda result: result == result})
 

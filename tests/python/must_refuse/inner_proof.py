@@ -8,7 +8,6 @@ from inner import (
     default_value,
     ends_early,
     ends_early_by_hand,
-    given_twice,
     inner_generator,
     list_is_replaced,
     method_in_a_comprehension,
@@ -18,7 +17,6 @@ from inner import (
     method_of_none,
     method_passed_on,
     name_with_two_meanings,
-    one_of_two,
     recursive,
     returns_a_function,
     second_name,
@@ -65,9 +63,7 @@ contract(decorated, inputs={"n": ints(0, 5)}, ensures={"is itself": lambda resul
 
 contract(returns_a_function, inputs={"n": ints(0, 5)}, ensures={"is itself": lambda result: result == result})
 
-contract(one_of_two, inputs={"n": ints(0, 5)}, ensures={"is itself": lambda result: result == result})
 
-contract(given_twice, inputs={"n": ints(0, 5)}, ensures={"is itself": lambda result: result == result})
 
 contract(inner_generator, inputs={"n": ints(0, 5)}, ensures={"is itself": lambda result: result == result})
 

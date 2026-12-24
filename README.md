@@ -47,9 +47,10 @@ Every rule is now a test. This one fails, because the discount can be larger tha
 A test that passes covers all 1,000,002,000,001 combinations. The whole run takes about a second. The code itself stays as it is: contracts live in files
 of their own.
 
-> **Status: in development, not ready for real use yet.** holdsup is attacked again and again to find a `PROVEN` that isn't true, and the last round
-> still found some, for Rust, C, C++, Java, Go and Python, some of them in ordinary code. They are being fixed. [docs/SOUNDNESS.md](docs/SOUNDNESS.md) lists them, and every such mistake before. Linux is
-> tested the most. The tests on Windows and macOS run on GitHub, and some of them still fail.
+> **Status: in development, not ready for real use yet.** holdsup is attacked again and again to find a `PROVEN` that isn't true. The last
+> complete round found some in each language that can be proven, a few of them in ordinary code. Those of Rust, C and C++ are still being
+> fixed. [docs/SOUNDNESS.md](docs/SOUNDNESS.md) lists every such mistake so far. Linux is tested the most. The tests on Windows and macOS
+> run on GitHub, and some of them still fail.
 >
 > Nothing is published on npm, PyPI or anywhere else yet. holdsup proves small, pure functions well: prices, limits, permissions,
 > dates, conversions. It says `UNKNOWN` for much else. **On new code, expect about one function in four to be fully proven:** 10 of 38 functions
@@ -150,6 +151,8 @@ An agent that is asked to make a check pass can also weaken the check. holdsup i
       If max(a: 1, b: 0) returned 0, this contract would still pass. Now it returned 1.
         line 2: a choice the wrong way round
   ```
+
+  `STRONG` means that it caught them, and `UNDECIDED` that it couldn't tell for most of them.
 - **A [skill](integrations/skills/holdsup/SKILL.md) for AI agents** explains how to write good contracts, what to do with each answer, and which changes a
   person has to hear about. `holdsup init --agents` adds it to your project.
 - **`holdsup mcp`** lets an agent check its own work. It can't approve anything.

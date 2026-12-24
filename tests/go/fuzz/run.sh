@@ -4,11 +4,20 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-shares=$(go run -C "$here" . "${1:-1}" "${2:-1100}" "$dir")
+old=
+printf 'module example.com/generated\n\ngo 1.27\n' > "$dir/go.mod"
+if ! (cd "$dir" && go list -m) > "$dir/said" 2>&1; then
+  old='^\\\.Or|^Case.*Point'
+  echo "there is no Go 1.27 here, so methods with type parameters and keys for fields of embedded structs are left out:"
+  cat "$dir/said"
+fi
+shares=$(go run -C "$here" . "${1:-1}" "${2:-1100}" "$dir" ${old:+older})
 cd "$dir"
+go version
 # An edit of the generator once removed half of its statements, and nobody noticed. So each kind has to be there.
 sed -n '/^func f0/,$p' fuzz.go > made
 while [ "${2:-1100}" -ge 300 ] && read -r kind; do
+  [ -n "$old" ] && echo "$kind" | grep -Eq "$old" && continue
   grep -Eq -- "$kind" made || { echo "no function has \`$kind\` any more, so this would test less than it says" >&2; exit 1; }
 done <<'KINDS'
 ^if
@@ -51,6 +60,11 @@ rows = append\(rows, v[0-9]+\[
 ^for .*, .* := 0
 ^switch v[0-9]+ :=
 ^return$
+/ (-0\.5|2|8|0x1p-1000)\)* [-+] 
+(<<|>>)=? \(1 << \(
+<< \(1<<63\)
+\(1 << .* >> 62
+0x1p75
 clamp\[
 conv\[
 mask\[
@@ -101,7 +115,17 @@ again=$(grep -c '#u[0-9]*@' why) || true
 if grep '#u[0-9]*@' why | grep -v 'is changed in this function\|for a slice that this function made itself\|and something else could still read that\|this writes into the caller'\''s slice\|for one that this function made itself\|into a slice that this function made itself\|looping over a slice that the loop itself\|replacing a slice and then writing into the old one' | cut -c1-300 | grep . >&2; then exit 1; fi
 grep -v '#u[0-9]*@' why > rest || true
 mv ./rest ./why
+# Only where Go may round once, such as with GOAMD64=v3. The generator writes a few products without a conversion then.
+joined=$(grep -c 'join this product or quotient' why) || true
+[ "$joined" -eq 0 ] || [ $((joined * 3)) -le "${2:-1100}" ] || { echo "$joined functions with products can't be read" >&2; exit 1; }
+grep -v 'join this product or quotient' why > rest || true
+mv ./rest ./why
+# Go 1.24 to 1.26 only.
+skipped=$(grep -c '"go1\.2[4-6][^ ]* can skip this array' why) || true
+[ $((skipped * 20)) -le "${2:-1100}" ] || { echo "$skipped functions with arrays can't be read" >&2; exit 1; }
+grep -v '"go1\.2[4-6][^ ]* can skip this array' why > rest || true
+mv ./rest ./why
 if grep -v 'is changed in this function and also shared\|replacing a slice and then writing into the old one\|Go leaves open whether a panic' why | cut -c1-300 | grep . >&2; then exit 1; fi
 # In a few functions, a panic can come before a call that may not end.
 open=$(grep 'Go leaves open whether a panic' why | grep -c '\$call"') || true
-[ "$open" -le $((1 + ${2:-1100} / 25)) ] && [ "$refused" -le $((shares + open + again)) ] || { echo "$refused functions can't be read, but only $shares give a slice that changes a second name, and $open leave the order of a panic open" >&2; exit 1; }
+[ "$open" -le $((1 + ${2:-1100} / 25)) ] && [ "$refused" -le $((shares + open + again + joined + skipped)) ] || { echo "$refused functions can't be read, but only $shares give a slice that changes a second name, and $open leave the order of a panic open" >&2; exit 1; }

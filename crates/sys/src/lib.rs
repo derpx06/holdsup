@@ -123,6 +123,20 @@ impl Process {
         self.stop()
     }
 
+    /// Whether something else ended it by force: the watch over its memory on a Mac, or a system that has no memory left.
+    pub fn killed(&mut self) -> bool {
+        for _ in 0..20 {
+            if let Some(_s) = self.ended() {
+                #[cfg(unix)]
+                return std::os::unix::process::ExitStatusExt::signal(&_s) == Some(9);
+                #[cfg(not(unix))]
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
     /// Ends all of it now.
     pub fn stop(&mut self) -> Option<ExitStatus> {
         self.group.kill(&mut self.child);

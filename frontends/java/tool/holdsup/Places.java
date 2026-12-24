@@ -255,7 +255,8 @@ final class Places {
   /** The letter of the type if an instruction can fail or reads from memory, and gives a value. Otherwise 0. */
   private char kept(int p) {
     return switch (b[p] & 255) {
-      case 46, 51, 52, 53, 108, 112, 190 -> 'I';
+      // JBMC has no answer for `(x instanceof Shop) ^ sale` without this.
+      case 46, 51, 52, 53, 108, 112, 190, 193 -> 'I';
       case 47, 109, 113 -> 'J';
       case 48 -> 'F';
       case 49 -> 'D';
@@ -297,13 +298,37 @@ final class Places {
     };
   }
 
+  /** Where the jumps in some code go to. A place is in it as often as there are ways to it, also those without a jump. */
+  private List<Integer> targets(int start, int end) {
+    List<Integer> all = new ArrayList<>();
+    for (int p = start; p < end; p += size(p, start)) {
+      int op = b[p] & 255, pc = p - start, pad = p + 1 + (3 - pc % 4);
+      if (op >= 153 && op <= 167 || op == 198 || op == 199) all.add(pc + (short) u2(p + 1));
+      if (op == 170 || op == 171) {
+        all.add(pc + s4(pad));
+        for (int at = pad + 12; at < p + size(p, start); at += op == 170 ? 4 : 8) all.add(pc + s4(at));
+      }
+    }
+    Set<Integer> jumps = Set.copyOf(all);
+    for (int p = start; p < end; p += size(p, start)) if (falls(b[p] & 255) && jumps.contains(p + size(p, start) - start)) all.add(p + size(p, start) - start);
+    return all;
+  }
+
+  /** Whether the next instruction can come after this one. */
+  private static boolean falls(int op) { return op != 167 && (op < 170 || op > 177) && op != 191; }
+
+  private static void number(ByteArrayOutputStream out, int n) {
+    for (int k = 24; k >= 0; k -= 8) out.write(n >> k);
+  }
+
   /** A jump whose target is not known yet: where the instruction starts, where its offset is, how long that is, and the old target. */
   private record Jump(int from, int where, int bytes, int target) {}
 
   /** The new contents of one `Code` attribute, or null if there is no room for more. */
   private byte[] code(int i, String[] method) throws IOException {
     int length = s4(i + 4), start = i + 8, end = start + length;
-    int[] moved = new int[length + 1];
+    // `begins` is before a `nop`: JBMC looks for the first value of a variable right before the place where it begins.
+    int[] moved = new int[length + 1], begins = new int[length + 1];
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     List<Jump> jumps = new ArrayList<>();
     Set<Integer> starts = new HashSet<>(Set.of(0));
@@ -317,8 +342,16 @@ final class Places {
     boolean steps = !method[1].equals("<clinit>") && !method[1].equals("values") && !method[1].equals("$values");
     if (!steps && !marked) return null;
 
+    List<Integer> targets = targets(start, end);
+    Set<Integer> meets = Set.copyOf(targets);
+    boolean falls = false;
     for (int p = start; p < end; ) {
       int op = b[p] & 255, size = size(p, start), pc = p - start;
+      // Where two ways meet, JBMC copies what is on the stack before the last step of each. A step that changes a variable can still move
+      // some of that, as in `r * 3 + (c ? 7 : (v *= 2))`. This one changes nothing.
+      begins[pc] = out.size();
+      if (calls && falls && meets.contains(pc)) out.write(0);
+      falls = falls(op);
       moved[pc] = out.size();
       Map.Entry<Integer, Integer> line = lines.floorEntry(pc);
       String[] place = {method[0], method[1], method[2], line == null ? "0" : line.getValue().toString()};
@@ -332,13 +365,35 @@ final class Places {
         jump(out, jumps, pc + (short) u2(p + 1));
         call(out, place);
       } else if (op == 167) {
+        int to = pc + (short) u2(p + 1);
+        if (calls && to > pc && Collections.frequency(targets, to) == 1) {
+          // Without a second way to get there, JBMC reads `q` in `case 1 -> { int q = x; yield q + 1; }` only when it is gone. `if (0 != 0)` is one.
+          out.write(3);
+          out.write(153);
+          out.write(0);
+          out.write(6);
+          jump(out, jumps, to);
+        }
         jump(out, jumps, pc + (short) u2(p + 1));
       } else if (op == 170 || op == 171) {
         int from = out.size(), pad = p + 1 + (3 - pc % 4), at;
-        out.write(op);
+        // JBMC counts up to the last number of a table, and never gets past the largest one that there is.
+        boolean list = calls && op == 170 && s4(pad + 8) == Integer.MAX_VALUE;
+        out.write(list ? 171 : op);
         while (out.size() % 4 != 0) out.write(0);
         Map<Integer, List<Integer>> to = new LinkedHashMap<>();
-        for (at = pad; at < p + size; at += 4) {
+        if (list) {
+          to.computeIfAbsent(pc + s4(pad), t -> new ArrayList<>()).add(out.size());
+          int low = s4(pad + 4), n = s4(pad + 8) - low + 1;
+          number(out, 0);
+          number(out, n);
+          for (int k = 0; k < n; k++) {
+            number(out, low + k);
+            to.computeIfAbsent(pc + s4(pad + 12 + 4 * k), t -> new ArrayList<>()).add(out.size());
+            number(out, 0);
+          }
+        }
+        for (at = list ? p + size : pad; at < p + size; at += 4) {
           boolean target = at == pad || (op == 170 ? at >= pad + 12 : at >= pad + 12 && (at - pad) % 8 == 4);
           if (target) to.computeIfAbsent(pc + s4(at), t -> new ArrayList<>()).add(out.size());
           out.write(b, at, 4);
@@ -388,7 +443,7 @@ final class Places {
       }
       p += size;
     }
-    moved[length] = out.size();
+    moved[length] = begins[length] = out.size();
     byte[] code = out.toByteArray();
     if (code.length > 32767 || slots > 65535 || found.size() > MOST) return drop(before);
     for (Jump j : jumps) {
@@ -416,9 +471,9 @@ final class Places {
       kept++;
       t.write(b, x, 8);
       for (int n = 0, row = x + 8; n < u2(x + 6); n++, row += variables ? 10 : 4) {
-        int from = moved[u2(row)];
+        int from = variables ? begins[u2(row)] : moved[u2(row)];
         t.writeShort(from);
-        if (variables) t.writeShort(moved[u2(row) + u2(row + 2)] - from);
+        if (variables) t.writeShort(begins[u2(row) + u2(row + 2)] - from);
         t.write(b, row + (variables ? 4 : 2), variables ? 6 : 2);
       }
     }

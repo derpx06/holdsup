@@ -29,14 +29,17 @@ func wrong(at ast.Node, format string, args ...any) {
 	panic(mistake{at.Pos(), fmt.Sprintf(format, args...)})
 }
 
-func translate(library, root string, files []string) E {
+func translate(library, root string, files []string, err error) E {
 	out := &output{errors: []E{}, sources: []string{}, contracts: []E{}}
 	lw := &lowerer{root: root, decls: map[*types.Func]*decl{}, done: map[*types.Func][]*entry{}, names: map[string]int{}, functions: []E{}, refusals: []E{}, strings: &stringSet{names: []string{""}}, helpers: map[string]string{}}
 	programs := []program{}
 	fail := func(file string, line int, why string) {
 		out.errors = append(out.errors, E{"file": lw.relative(file), "line": line, "message": why})
 	}
-	testRoot, err := asBuilt(library, os.Getenv("HOLDSUP_GO_TEST"))
+	testRoot := ""
+	if err == nil {
+		testRoot, err = asBuilt(library, os.Getenv("HOLDSUP_GO_TEST"))
+	}
 	if err != nil {
 		fail(files[0], 1, err.Error())
 		files = nil
@@ -61,6 +64,9 @@ func translate(library, root string, files []string) E {
 		lw.project = p
 		lw.arch = p.env.GOARCH
 		lw.fuses = p.env.GOARCH != "amd64" || p.env.GOAMD64 != "" && p.env.GOAMD64 != "v1" && p.env.GOAMD64 != "v2"
+		if p.env.GOARCH == "amd64" {
+			lw.arch += " with GOAMD64=" + p.env.GOAMD64
+		}
 		found := map[string]bool{}
 		all := seen{map[*ast.Ident]bool{}, map[types.Object]bool{}}
 		for _, path := range roots {

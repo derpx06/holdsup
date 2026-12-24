@@ -8,11 +8,13 @@ package main
 
 import (
 	"fmt"
+	"go/version"
 	"maps"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -341,10 +343,35 @@ func (g *gen) literal(t string) string {
 	return c
 }
 
+// The programs are for Go 1.27, or for the one that runs this if there is a fourth argument. Before 1.27, methods had no type parameters, and
+// literals no keys for the fields of embedded structs.
+var (
+	latest = len(os.Args) < 5
+	newer  = regexp.MustCompile(`(?s)func \(p Pair\[A, B\]\) Or\[.*?\n}\n`)
+)
+
+// fuses says whether Go may round a product and a sum only once. holdsup refuses products there, unless something stands around them.
+var fuses = runtime.GOARCH != "amd64" || os.Getenv("GOAMD64") > "v2"
+
+// once leaves one of `most` products as it is.
+func (g *gen) once(most int, product string) string {
+	if fuses && g.Intn(most) > 0 {
+		return fmt.Sprintf(g.of("float64(%s)", "math.Abs(float64(%s))", "-(float64(%s))"), product)
+	}
+	return product
+}
+
+// count is for a shift, and has no type of its own.
+func (g *gen) count() string {
+	n := g.of("%s", "%s %% 64") // of the inner shift
+	n = "(" + fmt.Sprintf(n, g.solid("uint8")) + ")"
+	return fmt.Sprintf(g.of("(1 << %s >> 62 & 7)", "(1 << %s)", "(-3 >> %s)", "('a' << %s >> 28 & 7)", "(^(3 << %s) >> 59)", "(5 << %s >> 63 << 2)", "(0xff << %s %% 9)"), n)
+}
+
 func (g *gen) constant(t string) string {
 	switch {
 	case t == "float64":
-		return g.of("0", "1", "0.5", "2.5", "-1.5", "0.1", "1e16", "1e300", "5e-324", "3", "100", "Rate", "math.MaxFloat64", "4503599627370497.5", "-0.0", "math.Inf(1)", "math.Inf(-1)", "math.NaN()")
+		return g.of("0", "1", "0.5", "2.5", "-1.5", "0.1", "1e16", "1e300", "5e-324", "2.5e-323", "0x1p-1022", "1e-310", "0x1p1023", "3", "100", "Rate", "math.MaxFloat64", "4503599627370497.5", "-0.0", "math.Inf(1)", "math.Inf(-1)", "math.NaN()")
 	case t == "bool":
 		return g.of("true", "false")
 	case t == "Color":
@@ -608,7 +635,11 @@ func (g *gen) build(t string) string {
 		}
 		return fmt.Sprintf("(Point{%s, %s, %s})", g.expr("int16"), g.expr("int16"), g.expr("float64"))
 	case "Case":
-		switch g.Intn(4) {
+		kind := g.Intn(4)
+		if !latest && kind != 2 {
+			kind = 0
+		}
+		switch kind {
 		case 0:
 			return fmt.Sprintf("(Case{Cells: %s, Box: %s, N: %s})", g.expr("Grid"), g.expr("Box"), g.expr("int8"))
 		case 1:
@@ -628,7 +659,7 @@ func (g *gen) build(t string) string {
 		}
 		return fmt.Sprintf("(Grid{{%s, %s}, {1: %s}})", g.expr("int8"), g.expr("int8"), g.expr("int8"))
 	case "Box":
-		if g.Intn(3) == 0 {
+		if g.Intn(3) == 0 && latest {
 			return fmt.Sprintf("(Box{Y: %s, On: %s, X: %s})", g.expr("int16"), g.expr("bool"), g.expr("int16"))
 		}
 		return fmt.Sprintf("(Box{Tag: %s, Point: %s, Size: %s})", g.expr("Color"), g.expr("Point"), g.expr("[3]int"))
@@ -716,6 +747,9 @@ func (g *gen) compound(t string) string {
 		if t == "bool" {
 			t = "int8"
 		}
+		if g.Intn(12) == 0 {
+			return "(1 << " + g.solid("uint8") + g.of(" >> 62", " >> 7") + g.of(" < ", " == ", " > ") + g.of("0", "-2", "1", "'a'") + ")" // of two int
+		}
 		return "(" + g.solid(t) + " " + g.of("<", "<=", ">", ">=", "==", "!=") + " " + g.expr(t) + ")"
 	case t == "float64":
 		x := g.solid(t)
@@ -730,11 +764,22 @@ func (g *gen) compound(t string) string {
 			return "float64(" + g.solid(g.of(ints...)) + ")"
 		case 4:
 			return g.of("math.Inf("+g.expr("int")+")", "math.NaN()", x)
+		case 5:
+			// The compiler makes the first ones products.
+			if g.Intn(2) == 0 {
+				// Halves of the smallest number. Rounding them once or twice makes a difference for every second one.
+				tiny := func() string { return "float64(" + g.solid(g.of("int8", "uint8", "int16")) + ") / 0x1p1000 / 0x1p75" }
+				return "(" + g.once(4, tiny()) + g.of(" + ", " - ") + "float64(" + tiny() + "))"
+			}
+			return "(" + g.once(4, x+g.of(" / 2", " / 8", " / -0.5", " / 0x1p-1000", " * 0.25", " * 2", " / 3")) + g.of(" + ", " - ") + g.expr(t) + ")"
 		}
 		y := g.expr(t)
 		o := g.of("+", "-", "*", "/")
 		if o == "/" && !strings.Contains(y, "(") {
 			y = g.solid(t)
+		}
+		if o == "*" || o == "/" {
+			return "(" + g.once(30, x+" "+o+" "+y) + ")"
 		}
 		return "(" + x + " " + o + " " + y + ")"
 	case isInt(t):
@@ -776,7 +821,10 @@ func (g *gen) compound(t string) string {
 			return t + "(max(" + low + ", min(" + g.solid("float64") + ", 100.5)))"
 		case 4, 5:
 			if g.Intn(3) == 0 {
-				return "(" + x + g.of(" << ", " >> ") + fmt.Sprint(g.Intn(70)) + ")"
+				return "(" + x + g.of(" << ", " >> ", " << (1<<63) << ", " << (1<<64 - 2) >> ") + g.of(fmt.Sprint(g.Intn(70)), "2.0") + ")"
+			}
+			if g.Intn(3) == 0 {
+				return "(" + x + g.of(" << ", " >> ") + g.count() + ")"
 			}
 			if g.Intn(3) == 0 {
 				// A count whose low bits alone look harmless.
@@ -1157,7 +1205,11 @@ func (g *gen) stmt() {
 		g.noBreak, g.vars, g.early = was, g.vars[:count], early
 	case 27:
 		a, b, t := g.fresh(), g.fresh(), g.of("int8", "int16", "State", "uint8", "Flags")
-		switch g.Intn(3) {
+		kind := g.Intn(3)
+		if !latest {
+			kind = g.Intn(2)
+		}
+		switch kind {
 		case 0:
 			t = "State"
 			g.line("%s, %s := next(%s, %s)", a, b, g.solid("State"), g.solid("uint8"))
@@ -1201,9 +1253,20 @@ func (g *gen) stmt() {
 	case 5:
 		to, t := g.place()
 		if isInt(t) {
+			if g.Intn(8) == 0 {
+				g.line("%s %s= %s", to, g.of("<<", ">>"), g.count())
+				return
+			}
 			g.line("%s %s= %s", to, g.of("+", "-", "*", "&", "|", "^", "&^", "<<", ">>", "/", "%"), g.solid(t))
 		} else if t == "float64" {
-			g.line("%s %s= %s", to, g.of("+", "-", "*", "/"), g.solid(t))
+			o := g.of("+", "-", "*", "/")
+			if o == "*" || o == "/" {
+				if value := to + " " + o + " " + g.solid(t); fuses {
+					g.line("%s = %s", to, g.once(30, value))
+					return
+				}
+			}
+			g.line("%s %s= %s", to, o, g.solid(t))
 		} else {
 			g.line("%s = %s", to, g.expr(t))
 		}
@@ -1502,10 +1565,18 @@ func main() {
 	n, _ := strconv.Atoi(os.Args[2])
 	dir := os.Args[3]
 	g := &gen{Rand: rand.New(rand.NewSource(seed))}
+	lang := "1.27"
+	if !latest {
+		lang = strings.TrimPrefix(version.Lang(runtime.Version()), "go")
+	}
 	var proofs strings.Builder
 	proofs.WriteString("//go:build holdsup\n\npackage fuzz\n\nimport (\n\t\"holdsup\"\n\t\"errors\"\n\t\"fmt\"\n\t\"math\"\n\t\"math/bits\"\n\t\"cmp\"\n\t\"slices\"\n)\n\nvar _, _, _, _ = math.Pi, errors.New, fmt.Errorf, bits.Len\nvar _, _ = cmp.Less[int], slices.Max[[]int]\n")
 	var code strings.Builder
-	code.WriteString(prelude + slicesPrelude)
+	if latest {
+		code.WriteString(prelude + slicesPrelude)
+	} else {
+		code.WriteString(newer.ReplaceAllString(prelude, "") + slicesPrelude)
+	}
 	shares := 0
 	for i := range n {
 		f := function{name: fmt.Sprintf("f%d", i), params: []variable{{name: "a0", typ: "int8"}}}
@@ -1592,7 +1663,7 @@ func main() {
 		code.WriteString(body)
 		proofs.WriteString(proof)
 	}
-	for name, text := range map[string]string{"go.mod": "module example.com/generated\n\ngo 1.27\n", "fuzz.go": code.String(), "fuzz_holdsup_test.go": strings.ReplaceAll(proofs.String(), "\x00", "")} {
+	for name, text := range map[string]string{"go.mod": "module example.com/generated\n\ngo " + lang + "\n", "fuzz.go": code.String(), "fuzz_holdsup_test.go": strings.ReplaceAll(proofs.String(), "\x00", "")} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

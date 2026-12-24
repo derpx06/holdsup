@@ -41,28 +41,7 @@ func pushed[T ~[]int](a int) int {
 
 func pushedInts(a int) int { return pushed[[]int](a) }
 
-// How long a type parameter is isn't constant, so Go looks at the row.
-func width[T ~[3]int](rows []T, k int) int {
-	n := 0
-	for i := range rows[k] {
-		n += i
-	}
-	return n
-}
-
-func widthHit(x int) int { return width([]Clock{{1, 2, 3}}, hit(x)) }
-
-func rounds[T ~[3]int](rows []T, k int) int {
-	n := 0
-	for range rows[k] {
-		n++
-	}
-	return n
-}
-
-func roundsHit(x int) int { return rounds([]Clock{{1, 2, 3}}, hit(x)) }
-
-// The length of this one is constant.
+// The length of this one is constant, so Go doesn't look at the row.
 func widthOf[T any](rows [][3]T, k int) int {
 	n := 0
 	for i := range rows[k] {

@@ -465,6 +465,7 @@ func (b *body) builtin(e *ast.CallExpr, name string) value {
 			n := len(t.from.(*ast.CompositeLit).Elts)
 			return value{e: bv(int64(n), tGoInt), t: b.typeOf(e), n: integer(n)}
 		}
+		b.sized(e.Args[0])
 		xs := b.expr(e.Args[0])
 		if xs.t.k == kString {
 			return value{e: E{"call": "len$string", "args": []E{xs.e}}, t: b.typeOf(e)}

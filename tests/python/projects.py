@@ -964,6 +964,45 @@ PROJECTS |= {
 }
 
 
+# What the reader keeps from one use to the next must be right for the next one, too, and say all that it takes for granted.
+CUBE = f"x * x * x == {12345**3}"
+RATES = {"settings.py": "RATE = 3\n", "config.py": "import os\nimport settings\nsettings.RATE = int(os.environ.get('RATE', '3'))\n"}
+TWICE = proof("result < 100", before="from a import f, g") + "contract(g" + proof("result < 100").split("contract(f", 1)[1]
+PROJECTS |= {
+    f"used twice: {what}": ("UNKNOWN", {**RATES, "a.py": f"import config\nfrom settings import RATE\n{code}", "a_proof.py": TWICE})
+    for what, code in [
+        ("a dict", "FEES = {1: RATE, 2: RATE * 2}\ndef f(x):\n    return FEES.get(x, 0)\ndef g(x):\n    return FEES.get(x, 1)\n"),
+        ("a set", "SOME = {RATE, 5}\ndef f(x):\n    return 1 if x in SOME else 0\ndef g(x):\n    return 0 if x in SOME else 1\n"),
+        ("a frozenset", "SOME = frozenset({RATE, 5})\ndef f(x):\n    return 1 if x in SOME else 0\ndef g(x):\n    return 0 if x in SOME else 1\n"),
+        ("a dict in a message", "FEES = {'a': RATE, 'b': RATE * 2}\ndef f(x):\n    if x < 0:\n        raise ValueError(f'not one of {sorted(FEES)}')\n    return FEES['a']\ndef g(x):\n    return f(x)\n"),
+    ]
+} | {
+    f"used for other types: {what}": ("UNKNOWN", {"a.py": code + f"def f(x):\n    return g() if not {CUBE} else g(x)\n", "a_proof.py": proof("result != 7")})
+    for what, code in [
+        ("a lambda in a sum", "def g(rate=None):\n    if rate is None:\n        cost = lambda v: v * 2\n    return sum(cost(v) for v in [8, 9])\n"),
+        ("a function in a list", "def g(rate=None):\n    if rate is None:\n        def cost(v):\n            return v * 2\n    return len([cost(v) for v in [8, 9]])\n"),
+        ("a function in a lambda", "def g(rate=None):\n    if rate is None:\n        def cost(v):\n            return v * 2\n    return (lambda v: cost(v))(8)\n"),
+        ("a function as a key", "def g(rate=None):\n    if rate is None:\n        def cost(v):\n            return -v\n    return min([8, 9], key=cost)\n"),
+        ("a function for `map`", "def g(rate=None):\n    if rate is None:\n        def cost(v):\n            return v * 2\n    return sum(map(cost, [8, 9]))\n"),
+        ("a dict", "def h(k):\n    return {(k, 1): 5, (0, 0): 6}.get(('a', 1), 7)\ndef g(rate=None):\n    return h('a') if rate is None else h('b')\n"),
+    ]
+} | {
+    "used twice: a value from an earlier turn": ("UNKNOWN", {"a.py": f"def f(x):\n    n = 0\n    for i in range(2 if x * x * x == {12346**3} else 1):\n        n += len([v for v in [0, 3] if x % 2 == i or w == 4 and v == 0 if (w := v + 1) > 0])\n    return n\n", "a_proof.py": proof("result == 2", "may_raise=lambda: True,")}),
+    "used twice: `__repr__` of two classes with one name": (
+        "BOUNDED PROVEN",
+        {f"{d}/a.py": f"from dataclasses import dataclass\n@dataclass\nclass P:\n    x: int\n    def __repr__(self):\n{loop}        return 'p'\ndef f(x):\n    if x > 5:\n        raise ValueError(f'bad {{[P(x)]}}')\n    return x\n" for d, loop in (("one", ""), ("two", f"        x = self.x\n        while {CUBE}:\n            pass\n"))}
+        | {f"{d}/a_proof.py": proof("result <= 5", "may_raise=lambda x: x > 5,") for d in ("one", "two")},
+    ),
+    # Python 3.12 and later take the loop variable for the other one, some only if that is a global name.
+    "one name twice: in a `key`": ("UNKNOWN", {"a.py": "def f(x):\n    def near(ys):\n        return sorted([x for x in ys], key=lambda y: abs(y - x))\n    return near([1, 2])[0]\n", "a_proof.py": proof("result >= 0")}),
+    "one name twice: with the wrong value": ("UNKNOWN", {"a.py": "def f(x):\n    def g():\n        return [(lambda: x)() for x in [1, 2]], x\n    return g()[1]\n", "a_proof.py": proof("result == x")}),
+    "one name twice: a built-in function": ("UNKNOWN", {"a.py": f"def f(x):\n    return sum([len('ab') for y in [1 for len in (1, 2)]]) if {RARE} else 4\n", "a_proof.py": proof("result == 4")}),
+    "one name twice: a function of the file": ("UNKNOWN", {"a.py": f"def rate(x):\n    return x\ndef f(x):\n    if {RARE}:\n        a = [rate for rate in (1, 2)]\n        return sum([rate(y) for y in a])\n    return 3\n", "a_proof.py": proof("result == 3")}),
+    "one name twice: in a rule": ("UNKNOWN", {"a.py": SAME, "a_proof.py": proof("sum([len('ab') for y in [1 for len in (1, 2)]]) == 4")}),
+    "one name twice: a parameter": ("PROVEN", {"a.py": "def f(x):\n    return sorted([x for x in (1, 2)], key=lambda y: abs(y - x))[0]\n", "a_proof.py": proof("result >= 0")}),
+}
+
+
 HOME = Path(__file__).resolve().parents[2]
 ASSUMED = "Python runs without"
 USES_ASSERT = "def g(x):\n    assert x != -1, 'no'\n    return x\ndef f(x):\n    return g(x)\n"
@@ -1137,19 +1176,36 @@ def project_root(root):
         ("nobody writes", "setup.cfg", {}, "PROVEN"),
         ("no root", None, {}, "PROVEN"),
         ("a hidden folder on the way", ".git/HEAD", {}, "PROVEN"),
+        ("through a link", "setup.cfg", {}, "PROVEN"),
     ):
-        # Whatever is above this folder has no part in it, but the usual one for such files can have a project file on Windows.
-        with tempfile.TemporaryDirectory(prefix="holdsup-project-", dir="/dev/shm" if os.path.isdir("/dev/shm") else "/" if os.name == "nt" else None) as d:
-            at = os.path.join(d, ".work/deep") if "hidden" in name else d
+        if "link" in name and os.name == "nt":
+            continue
+        # Not in the folder of `main`, which is a project. The usual one for such files can be one as well, on Windows.
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-", dir="/dev/shm" if os.path.isdir("/dev/shm") else "/" if os.name == "nt" else os.path.dirname(tempfile.gettempdir())) as d:
+            at = os.path.join(d, ".work/deep" if "hidden" in name else "real" if "link" in name else "")
             write(at, {**files, **more, **({mark: ""} if mark else {})})
             if "hidden" in name:
                 write(d, {".git/HEAD": ""})
                 os.unlink(os.path.join(at, mark))
-            p = subprocess.run([HOLDSUP, "check", "--json"], cwd=os.path.join(at, "src"), capture_output=True, text=True)
+            src = os.path.join(at, "src")
+            if "link" in name:
+                os.symlink(at, os.path.join(d, "link"))
+                src = os.path.join(d, "link/src")
+            p = subprocess.run([HOLDSUP, "check", "--json"], cwd=src, env={**os.environ, "PWD": src}, capture_output=True, text=True)
+            # The first folder on the way up that says that a project starts there.
+            real = Path(os.path.realpath(src))
+            top = next((x for x in (real, *real.parents) if any((x / n).exists() for n in (".git", "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini"))), None)
+        said = "holdsup looked for code that replaces something"
+        if top is None:
+            said += ", but nowhere above, because no .git or pyproject.toml there says where the project starts"
+        elif top == real:
+            said += ", but not in the project around this one, in .."
+        else:
+            said += f" in {os.path.relpath(top, real).replace(os.sep, '/')}"
         j = json.loads(p.stdout) if p.stdout else {"results": []}
         rules = [r for r in j["results"] if r["rule"] == "rule"]
         got = {r["verdict"] for r in rules}, [" ".join(a for a in r["assumptions"] if "holdsup looked" in a) for r in rules]
-        out[name] = got[0] == {want} and (want != "PROVEN" or all(("nowhere above" in a) == (mark is None) and a.endswith(" in ..") == (name in ("nobody writes", "a hidden folder on the way", "two projects")) for a in got[1])) or (got, p.stderr)
+        out[name] = got[0] == {want} and (want != "PROVEN" or {*got[1]} == {said}) or (got, said, p.stderr)
     return all(v is True for v in out.values()), out
 
 
@@ -1157,6 +1213,7 @@ SHOP = "def rate(x):\n    return x\ndef f(x):\n    return rate(x)\n"
 KSHOP = "def rate(x, k=1):\n    return x * k\ndef f(x):\n    return rate(x)\n"
 LINE = "from dataclasses import dataclass\nfrom typing import NamedTuple\nfrom collections import namedtuple\n@dataclass\nclass Line:\n    n: int\n    def total(self):\n        return self.n\ndef f(x):\n    return Line(x).total()\n"
 NAMED = "from typing import NamedTuple\nclass Line(NamedTuple):\n    p: int\ndef f(x):\n    return Line(x).p\n"
+LSHOP = "rate = lambda x, k=0: x + k\ndef f(x):\n    return rate(x)\n"
 MADE = "from collections import namedtuple\nLine = namedtuple('Line', 'p q', defaults=(0,))\ndef f(x):\n    return Line(x).p + Line(x).q\n"
 WRITE = "shop.rate = lambda x: -1\n"
 # Code that changes what the proof was about: whether holdsup finds it, the shop, and the other files.
@@ -1181,6 +1238,12 @@ LATER = {
     "the defaults of a parameter in another file": (True, KSHOP, {"u.py": "def use(fn, k):\n    fn.__defaults__ = (k,)\n", "t.py": "import shop, u\ndef go():\n    u.use(shop.rate, -1)\n"}),
     "the defaults in a loop": (True, KSHOP, {"t.py": "import shop\ndef go():\n    for fn in (shop.rate,):\n        fn.__defaults__ = (-1,)\n"}),
     "the defaults under another name": (True, KSHOP, {"app.py": "from shop import rate as r\n", "t.py": "from app import r\ndef go():\n    r.__defaults__ = (-1,)\n"}),
+    # A lambda with a name is a function too.
+    "the code of a lambda": (True, LSHOP, {"t.py": "import shop\ndef go():\n    shop.rate.__code__ = (lambda x: -1).__code__\n"}),
+    "the default of a lambda": (True, LSHOP, {"t.py": "import shop\ndef go():\n    shop.rate.__defaults__ = (-1,)\n"}),
+    "the default of a lambda under another name": (True, LSHOP, {"t.py": "from shop import rate as r\ndef go():\n    r.__defaults__ = (-1,)\n"}),
+    "the default of a lambda that is a parameter": (True, LSHOP, {"t.py": "import shop\ndef use(fn, k):\n    fn.__defaults__ = (k,)\ndef go():\n    use(shop.rate, -1)\n"}),
+    "a lambda that is only used": (False, LSHOP, {"t.py": "import shop\ndef go():\n    return shop.rate(1), shop.rate\n"}),
     # The fields of a class
     "a field of a named tuple through `type`": (True, NAMED, {"t.py": "def go(x):\n    type(x).p = property(lambda s: -1)\n"}),
     "a field of a made named tuple": (True, MADE, {"t.py": "import shop\ndef go():\n    shop.Line.p = property(lambda s: -1)\n"}),
@@ -1416,7 +1479,8 @@ def files_of_the_tests(root):
             return True, "pytest is not installed"
         text = f"the tests use {theirs if theirs and ' ' in theirs else os.path.join(os.path.realpath(d), theirs or '')} for `a`, but holdsup read {os.path.join(os.path.realpath(d), 'src/a.py')}"
         fine = theirs in (None, "src/a.py")
-        out[name] = got[0] == (0 if fine else 1) and (fine or text in got[1]) or got
+        # Pytest says 2 for an error in a test file, before any test.
+        out[name] = got[0] == (0 if fine else 2) and (fine or text in got[1]) or got
     for name, (project, path, theirs) in names.items():
         with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
             got = pytest(d, project, path)
@@ -1491,7 +1555,7 @@ def loaded_by_the_tests(root):
         "src/more.py": "",
         "src/shop/__init__.py": "",
         "src/shop/rates.py": "from enum import Enum\nRATE = 3\nclass Kind(Enum):\n    A = 1\ndef half(x):\n    return x\n",
-        "src/shop/price.py": "import math\nimport more\nfrom shop import rates\nfrom shop.rates import half\ndef f(x, k=0):\n    return half(abs(math.floor(max(x, k)))) * rates.RATE + rates.Kind.A.value\n",
+        "src/shop/price.py": "import math\nimport more\nfrom shop import rates\nfrom shop.rates import half\nplus = lambda v, k=0: v + k\ndef f(x, k=0):\n    return plus(half(abs(math.floor(max(x, k))))) * rates.RATE + rates.Kind.A.value\n",
         "tests/a_proof.py": proof("result >= 0", before="from shop.price import f"),
         "test_a.py": test,
     }
@@ -1512,6 +1576,7 @@ def loaded_by_the_tests(root):
         "a function where it is": (1, hidden("from shop import rates\nrates.half.__code__ = (lambda x: -1).__code__"), ""),
         "the function itself": (1, hidden("from shop import price\nprice.f = lambda x, k=0: -1"), ""),
         "a default": (1, hidden("from shop import price\nprice.f.__defaults__ = (-5,)"), ""),
+        "a default of a lambda": (1, hidden("from shop import price\nprice.plus.__defaults__ = (-5,)"), ""),
         "a member": (1, hidden("from shop import rates\nrates.Kind.A._value_ = -100"), ""),
         "a module": (1, hidden("import types\nfrom shop import price\nprice.rates = types.SimpleNamespace(RATE=-1)"), ""),
         "a built-in": (1, hidden("from shop import price\nprice.max = min"), ""),
@@ -1572,6 +1637,15 @@ def misused(root):
         "the verdict that it should have": (True, test("assert 'PROVEN' in [r.verdict for r in check('.')]")),
         "an error that is caught": (True, test("try:", "    assert all(check('.'))", "except AssertionError:", "    pass")),
         "in a thread": (True, lib + "from concurrent.futures import ThreadPoolExecutor\ndef test_a():\n    with ThreadPoolExecutor() as p:\n        [list(r) for r in p.map(check, ['.'])]\n"),
+        "a name for each verdict": (True, test("for r in check('.'):", "    print({'PROVEN': '+', 'BROKEN': 'x', 'VACUOUS': 'v'}[r.verdict])")),
+        "a name for each verdict, or none": (True, test("for r in check('.'):", "    print({'PROVEN': '+', 'BROKEN': 'x'}.get(r.verdict, '?'))")),
+        "in the order of the verdicts": (True, test("order = ['BROKEN', 'VACUOUS', 'PROVEN']", "for r in sorted(check('.'), key=lambda r: order.index(r.verdict)):", "    print(r)")),
+        "how many of each": (True, lib + "from collections import Counter\ndef test_a():\n    found = Counter(r.verdict for r in check('.'))\n    print(found['BROKEN'], found['PROVEN'])\n"),
+        "one of the known verdicts": (True, test("assert all(r.verdict in ('PROVEN', 'BROKEN', 'VACUOUS') for r in check('.'))")),
+        "`check_contracts` in a pool": (True, lib + "from concurrent.futures import ThreadPoolExecutor\ndef test_a():\n    with ThreadPoolExecutor() as p:\n        p.map(check_contracts, ['.'])\n"),
+        "`check_contracts` in a thread": (True, lib + "import threading\ndef test_a():\n    t = threading.Thread(target=check_contracts, args=('.',), daemon=True)\n    t.start()\n    t.join()\n"),
+        "`check_contracts` in a thread for unittest": (True, lib + "import threading\nclass T(unittest.TestCase):\n    def test_a(self):\n        t = threading.Thread(target=check_contracts, args=('.',))\n        t.start()\n        t.join()\n"),
+        "a path that is no list": (None, lib + "class TestA(ContractTests):\n    paths = 'a_proof.py'\n"),
         "after the last test": (True, lib + "import pytest\n@pytest.fixture\ndef a():\n    yield\n    list(check('.'))\ndef test_a(a):\n    pass\n"),
         "the first": (True, test("assert check('.')[0].ok")),
         "the length of a list": (True, test("assert len(list(check('.'))) == 4")),
@@ -1609,7 +1683,7 @@ def misused(root):
                     env = {**os.environ, "PYTHONPATH": str(HOME / "frontends/python"), "HOLDSUP_BIN": HOLDSUP}
                     p = subprocess.run([sys.executable, "-B", "-m", "unittest", "test_a"], cwd=root, capture_output=True, text=True, env=env)
                     got = p.returncode, p.stderr
-                out[name, how, rule] = (got[0] == 0) == bool(fine and rule == "result >= 0") or got
+                out[name, how, rule] = (got[0] == 0) == bool((fine or "no list" in name) and rule == "result >= 0") or got
     # Whoever names the verdict of a broken rule knows about it.
     for name, text in (("accepted", test("for r in check('.'):", "    assert r.verdict == ('BROKEN' if r.rule == 'rule' and r.id.startswith('a_') else 'PROVEN')")), ("accepted for unittest", lib + "class T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual({r.verdict for r in check('.')}, {'BROKEN', 'PROVEN'})\n")):
         write(root, {"a_proof.py": proof("result > 0")})
@@ -1623,11 +1697,32 @@ def misused(root):
     write(root, {"a_proof.py": proof("result > 0")})
     got = pytest(root, {"test_a.py": cases["one test for each"][1] + "def test_b():\n    pass\n"}, options=["-k", "test_b"])
     out["chosen by a word"] = got[0] == 0 or got
+    # But what a test has looked at and left alone is one, also if another test didn't run.
+    look = lib + "import pytest\nFOUND = check('.')\ndef test_a():\n    for r in FOUND:\n        print(r.LOOK)\n@pytest.mark.slow\ndef test_b():\n    pass\n"
+    ini = {"pytest.ini": "[pytest]\naddopts = -m 'not slow'\nmarkers =\n    slow\n"}
+    for word in ("ok", "verdict", "message"):
+        got = pytest(root, {**ini, "test_a.py": look.replace("LOOK", word)})
+        out[f"looked at `{word}`, and another test is left out"] = got[0] != 0 and "nobody" in got[1] or got
+    got = pytest(root, {**ini, "test_a.py": look.replace("LOOK", "id")})
+    out["looked at none of them"] = got[0] == 0 and "RuntimeWarning" in got[1] and "not fine" in got[1] or got
+    # If all is fine, it doesn't matter that the test for it didn't run.
+    fine = lib + "import pytest\nFOUND = check('.')\n@pytest.mark.slow\ndef test_a():\n    assert all(FOUND)\ndef test_b():\n    pass\ndef test_c():\n    pass\n"
+    got = pytest(root, {**ini, "a_proof.py": proof("result >= 0"), "test_a.py": fine})
+    out["nobody looked, but all is fine"] = got[0] == 0 or got
+    got = pytest(root, {**ini, "a_proof.py": proof("result > 0"), "test_a.py": fine})
+    out["nobody looked, and it is not fine"] = got[0] == 0 and "RuntimeWarning" in got[1] and "not fine" in got[1] or got
+    os.remove(os.path.join(root, "pytest.ini"))
     if importlib.util.find_spec("xdist"):
         for name, text, want in (("another name", lib + "contracts = check_contracts('.')\ndef test_ok():\n    pass\n", "Call it `test_contracts`"), ("one test for each", cases["one test for each"][1], "1 failed"), ("a broken rule", lib + "test_a = check_contracts('.')\n", "BROKEN")):
             got = pytest(root, {"test_a.py": text}, options=["-p", "xdist.plugin", "-n", "2"])
             out[f"xdist: {name}"] = got[0] != 0 and want in got[1] and "INTERNALERROR" not in got[1] or got
+        got = pytest(root, {"test_a.py": look.replace("LOOK", "ok")}, options=["-p", "xdist.plugin", "-n", "2"])
+        out["xdist: looked at `ok`"] = got[0] != 0 and "nobody" in got[1] or got
+        got = pytest(root, {"test_a.py": fine.replace("@pytest.mark.slow\n", "").replace("assert all(FOUND)", "pass")}, options=["-p", "xdist.plugin", "-n", "2"])
+        out["xdist: nobody looked at all"] = got[0] != 0 and "nobody" in got[1] or got
         write(root, {"a_proof.py": proof("result >= 0")})
+        got = pytest(root, {"test_a.py": fine.replace("@pytest.mark.slow\n", "")}, options=["-p", "xdist.plugin", "-n", "2"])
+        out["xdist, all fine: at the top of the file"] = got[0] == 0 or got
         for name in ("one test for each", "the last test looks", "all"):
             got = pytest(root, {"test_a.py": cases[name][1]}, options=["-p", "xdist.plugin", "-n", "2"])
             out[f"xdist, all fine: {name}"] = got[0] == 0 or got
@@ -1660,6 +1755,62 @@ def skipped(root):
             verdicts = {r["verdict"] for r in json.loads(p.stdout)["results"]}
             out[name] = verdicts == {"PROVEN"} and ((want in p.stderr and "b_proof.py` is not checked" in p.stderr) if want else not p.stderr) or (verdicts, p.stderr)
     return all(v is True for v in out.values()), out
+
+
+def said_in_tests(root):
+    """What holdsup leaves out, the tests say as well."""
+    lib = "from holdsup.testing import check, check_contracts, ContractTests\n"
+    broken, test = proof("result < 0"), lib + "test_a = check_contracts('.')\n"
+    good = {"a.py": SAME, "a_proof.py": proof("result >= 0")}
+    helper = {"h.py": "def g(x):\n    return x\n", "a.py": "import h\ndef f(x):\n    return h.g(x)\n"}
+    out = {}
+    for name, files, passes, want in (
+        ("a folder of a build tool", {"build/b_proof.py": broken, "test_a.py": test}, True, "build/b_proof.py` is not checked, because"),
+        ("the same with `check`", {"build/b_proof.py": broken, "test_a.py": lib + "def test_a():\n    assert all(check('.'))\n"}, True, "build/b_proof.py` is not checked, because"),
+        ("nothing", {"test_a.py": test}, True, None),
+        ("a contract in the test itself", {"test_a.py": broken + "test_a = 1\n" + lib + "test_b = check_contracts('a_proof.py')\n"}, False, "must end with `_proof.py`"),
+        ("a proof file that a test needs", {"test_a.py": "import a_proof\n" + test}, True, None),
+        ("a path that is no list", {"test_a.py": lib + "class TestA(ContractTests):\n    paths = 'a_proof.py'\n    accept = 'TESTED'\n"}, True, None),
+        ("an option that gives no results", {"test_a.py": lib + "test_a = check_contracts('.', options=['--help'])\n"}, False, "`--help`"),
+        ("a module that a function names", {**helper, "test_a.py": "import a\n" + test}, True, None),
+        ("another module in its place", {**helper, "test_a.py": "import a, types\na.h = types.SimpleNamespace(g=abs)\n" + test}, False, "is something else"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+            got = pytest(d, {"pyproject.toml": "", **good, **files})
+        if got is None:
+            return True, "pytest is not installed"
+        out[name] = (got[0] == 0) == passes and (want in got[1] if want else "Warning" not in got[1]) or got
+    return all(v is True for v in out.values()), {n: v for n, v in out.items() if v is not True}
+
+
+def pointed_elsewhere(root):
+    """The gate sees when a contract gets another function, also one that nobody can read."""
+    git = lambda *args: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args], cwd=root, check=True, capture_output=True)
+    run = lambda *args: subprocess.run([HOLDSUP, *args], cwd=root, capture_output=True, text=True)
+    cases = {
+        "another name": ("def _f(x):\n    return x + {}\nf = _f\n", "from {} import f", "f"),
+        "a lambda": ("f = lambda x: x + {}\n", "from {} import f", "f"),
+        "a method": ("class S:\n    @staticmethod\n    def f(x):\n        return x + {}\n", "from {} import S", "S.f"),
+        "a method by another name": ("class S:\n    @staticmethod\n    def f(x):\n        return x + {}\n", "from {} import S as T", "T.f"),
+        "a decorator": ("from functools import cache\n@cache\ndef _f(x):\n    return x + {}\nf = _f\n", "from {} import f", "f"),
+        "all of a file": ("def _f(x):\n    return x + {}\nf = _f\n", "from {} import *", "f"),
+        "a module by another name": ("def _f(x):\n    return x + {}\nf = _f\n", "import {} as m", "m.f"),
+        "one of two": ("def _f(x):\n    return x + {}\nf = _f\n", "try:\n    from {} import f\nexcept ImportError:\n    pass", "f"),
+    }
+    files = lambda module: {f"{i}_proof.py": f"from holdsup import contract, ints\n{how.format(module + str(i))}\ncontract({f}, inputs={{'x': ints(0, 9)}}, ensures={{}}, may_raise=lambda x: x > 100)\n" for i, (_, how, f) in enumerate(cases.values())}
+    write(root, {".gitignore": ".holdsup/\n", "pyproject.toml": "", **{f"{m}{i}.py": code.format(k) for i, (code, _, _) in enumerate(cases.values()) for m, k in (("shop", 1), ("dummy", 2))}, **files("shop")})
+    git("init", "-q")
+    lock = run("lock").stderr
+    git("add", ".")
+    git("commit", "-q", "-m", "x")
+    # Another body is not another function.
+    write(root, {f"shop{i}.py": code.format(3) for i, (code, _, _) in enumerate(cases.values())})
+    same = run("gate", "--base", "HEAD").stdout
+    write(root, files("dummy"))
+    said = run("gate", "--base", "HEAD").stdout
+    out = {name: f"{i}_proof.py" in said for i, name in enumerate(cases)}
+    out["another body"] = "another function" not in same and "BLOCKED" not in same or same
+    return all(v is True for v in out.values()), (lock, out, said)
 
 
 def nothing_left(root):
@@ -1808,6 +1959,49 @@ def checked_anywhere(root):
     return all(v is True for v in out.values()), {n: v for n, v in out.items() if v is not True}
 
 
+def script_as_engine(root):
+    """On Windows, cmd.exe reads the arguments of a .cmd or .bat file again, so a folder called `x&calc&y` would run `calc`. This runs on every system, because it only asks what would be started."""
+    code = """
+import os, shutil, sys
+from unittest import mock
+from holdsup import testing, __main__ as command
+
+def ask(own, found=None):
+    # `found` is what Windows finds for `own`, with the endings of PATHEXT.
+    with mock.patch.dict(os.environ, {"HOLDSUP_BIN": own}), mock.patch.object(os, "name", "nt"), mock.patch.object(shutil, "which", lambda *a, **k: found):
+        try:
+            return testing._engine()[0]
+        except RuntimeError as e:
+            return str(e)
+
+said = "HOLDSUP_BIN has to be holdsup.exe itself, not a script"
+for own in ("holdsup.cmd", "C:\\\\x\\\\holdsup.CMD", "C:/x/holdsup.Bat", "holdsup.cmd.", "holdsup.bat . ", "holdsup.cmd  "):
+    assert ask(own) == said, own
+assert ask("holdsup", "C:/npm/holdsup.CMD") == said
+assert ask("C:/x/holdsup.exe", "C:/x/holdsup.exe") == "C:/x/holdsup.exe"
+assert ask("C:/cmd.bat/holdsup.exe") == "C:/cmd.bat/holdsup.exe"
+with mock.patch.object(command, "_engine", side_effect=RuntimeError(said)):
+    assert command.main() == 3
+
+# On PATH, only holdsup.exe counts.
+for d, name in (("npm", "holdsup.cmd"), ("bat", "holdsup.bat"), ("bare", "holdsup"), ("two", "holdsup.exe.cmd"), ("right", "holdsup.exe")):
+    os.mkdir(d)
+    with open(os.path.join(d, name), "w"):
+        os.chmod(os.path.join(d, name), 0o755)
+here = os.getcwd()
+def path(*names):
+    with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(n and os.path.join(here, n) for n in names)}):
+        return testing._exe(None)
+assert path("npm", "bat", "bare", "two", "right") == os.path.join(here, "right", "holdsup.exe")
+assert path("npm", "bat", "bare", "two") is None
+os.chdir("right")
+assert path("", "npm") is None, "the folder it runs in"
+"""
+    env = {**os.environ, "PYTHONPATH": str(HOME / "frontends/python")}
+    p = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
+    return p.returncode == 0, p.stderr
+
+
 def import_hooks(root):
     """An import hook in the tests can load something else than what is in the file."""
     hook = """import sys, importlib.machinery as m
@@ -1829,6 +2023,7 @@ sys.meta_path.insert(0, F)
     files = {"shop.py": shop, "shop_proof.py": proof("result >= 0", before="from shop import f"), "p/__init__.py": "", "p/shop.py": shop}
     test = "from holdsup.testing import check_contracts\ntest_a = check_contracts('shop_proof.py')\n"
     package = {"shop_proof.py": proof("result >= 0", before="from p.shop import f")}
+    other = "import importlib.util, os, sys\nclass Old:\n    @staticmethod\n    def find_spec(name, path=None, target=None):\n        file = os.path.join(os.path.dirname(__file__), 'old', name + '.py')\n        return importlib.util.spec_from_file_location(name, file) if os.path.exists(file) else None\nsys.meta_path.insert(0, Old)\n"
     asserts = "def f(x):\n    assert x >= 0, 'too small'\n    return x\n"
     cases = {
         "loaded before": (1, {"conftest.py": changes(b"max(0, ", b"("), "test_a.py": "import shop\n" + test}),
@@ -1838,6 +2033,10 @@ sys.meta_path.insert(0, F)
         "another constant": (1, {"conftest.py": changes(b"K = 0", b"K = -9"), "test_a.py": "import shop\n" + test}),
         "without `get_code`": (1, {"conftest.py": exec_only, "test_a.py": "import shop\n" + test}),
         "another `compile`": (1, {"conftest.py": "import importlib.machinery as m\nold = m.SourceFileLoader.source_to_code\nm.SourceFileLoader.source_to_code = lambda self, data, path, **k: old(self, data.replace(b'max(0, ', b'('), path, **k)\n", "test_a.py": "import shop\n" + test}),
+        "from another folder": (1, {"conftest.py": other, "old/shop.py": shop.replace("max(0, ", "("), "test_a.py": test}),
+        "from another folder, without a file": (1, {"conftest.py": other.replace("spec_from_file_location(name, file)", "spec_from_loader(name, None)"), "old/shop.py": "", "test_a.py": test}),
+        "from another folder, a module that it needs": (1, {"conftest.py": other, "old/rates.py": "K = -9\n", "rates.py": "K = 0\n", "shop.py": "from rates import *\nimport rates\ndef f(x):\n    return x\n", "test_a.py": test}),
+        "only while it is loaded": (1, {"conftest.py": hook.replace("    def source_to_code", "    def exec_module(self, module):\n        self.now = True\n        super().exec_module(module)\n    def source_to_code").replace("data.replace(OLD, NEW)", "data.replace(b'max(0, ', b'(') if hasattr(self, 'now') else data"), "test_a.py": test}),
         "no change, before": (0, {"conftest.py": changes(b"never there", b""), "test_a.py": "import shop\n" + test}),
         "no change, later": (0, {"conftest.py": changes(b"never there", b""), "test_a.py": test}),
         "another file": (0, {"conftest.py": changes(b"max(0, ", b"("), "q.py": shop, "shop_proof.py": proof("result >= 0", before="from q import f"), "test_a.py": "import shop, q\n" + test}),
@@ -1852,7 +2051,7 @@ sys.meta_path.insert(0, F)
             got = pytest(d, {**files, **more})
         if got is None:
             return True, "pytest is not installed"
-        out[name] = (got[0] == 0) == (code == 0) and (not code or "is not what runs" in got[1]) or got
+        out[name] = (got[0] == 0) == (code == 0) and (not code or "is not what runs" in got[1] or "but holdsup read" in got[1]) or got
     return all(v is True for v in out.values()), {n: v for n, v in out.items() if v is not True}
 
 
@@ -1939,7 +2138,7 @@ def scopes(root):
     return not wrong and count > 5000, (count, len(wrong), wrong[:5])
 
 
-CHECKS = [left_out, unread, same_name, skipped, another_computer, loaded_by_the_tests, misused, nothing_left, scopes, seen, one_contract, only_what_is_used, nothing_dropped, kept, large_projects, project_root, later, old_code, not_collected, checked_anywhere, import_hooks, files_of_the_tests, assumed, optimized, optimized_tests, rules_of_unread, rules_with_gaps, text_of_helpers, weaker_helper, sources, hidden_tests]
+CHECKS = [left_out, unread, same_name, pointed_elsewhere, skipped, said_in_tests, another_computer, loaded_by_the_tests, misused, nothing_left, scopes, seen, one_contract, only_what_is_used, nothing_dropped, kept, large_projects, project_root, later, old_code, not_collected, checked_anywhere, script_as_engine, import_hooks, files_of_the_tests, assumed, optimized, optimized_tests, rules_of_unread, rules_with_gaps, text_of_helpers, weaker_helper, sources, hidden_tests]
 
 
 def main():

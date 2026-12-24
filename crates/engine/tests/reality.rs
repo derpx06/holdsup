@@ -119,6 +119,33 @@ fn a_long_loop_in_an_input_rule_is_not_a_contradiction() {
     assert!(r.iter().all(|r| r.verdict == Verdict::Unknown && r.reason.as_ref().unwrap().contains("unroll")), "{r:?}");
 }
 
+/// A loop over the hours of a day is certain to do more rounds than the usual limit. Then the solver can follow it.
+#[test]
+fn a_loop_that_is_certain_to_go_on_is_followed() {
+    let count = |times, last| {
+        let mut body = repeat(times, json!({"set": "n", "value": op("int.add", var("n"), int(1))}));
+        body.push(json!({"return": last}));
+        json!(body)
+    };
+    let yes = || json!([{"return": {"bool": true}}]);
+    let max = "1000000000000";
+    let verdicts = |r: &[Report]| r.iter().map(|r| r.verdict).collect::<Vec<_>>();
+    // `n + x` after 24 rounds. One input is wrong, and nobody finds it by trying.
+    let r = looping(count(int(24), op("int.add", var("n"), var("x"))), max, yes(), json!([{"return": op("int.eq", var("r"), op("int.add", var("x"), int(24)))}]));
+    assert_eq!(verdicts(&r), [Verdict::Proven, Verdict::Proven], "{r:?}");
+    let r = looping(count(int(24), op("int.add", var("n"), var("x"))), max, yes(), json!([{"return": {"op": "bool.not", "args": [op("int.eq", var("r"), int(909_349_024))]}}]));
+    assert_eq!(verdicts(&r), [Verdict::Proven, Verdict::Broken], "{r:?}");
+    // Too long even for that. Then nothing was checked, which isn't "holds up to a limit".
+    let r = looping(count(int(5000), var("n")), max, yes(), json!([{"return": op("int.lt", var("r"), int(9000))}]));
+    assert!(r.iter().all(|r| r.verdict == Verdict::Unknown && r.reason.as_ref().unwrap().contains("nothing was checked")), "{r:?}");
+    // The rule loops too long, and the function doesn't.
+    let r = looping(json!([{"return": var("x")}]), max, yes(), count(int(5000), op("int.eq", var("n"), int(5000))));
+    assert_eq!(verdicts(&r), [Verdict::Proven, Verdict::Unknown], "{r:?}");
+    // Some inputs stay within the limit.
+    let r = looping(count(var("x"), var("n")), max, yes(), json!([{"return": op("int.eq", var("r"), var("x"))}]));
+    assert_eq!(verdicts(&r), [Verdict::Bounded, Verdict::Bounded], "{r:?}");
+}
+
 /// Loops in loops, and numbers that double their length in each round, must end after a while.
 #[test]
 fn a_huge_calculation_ends() {

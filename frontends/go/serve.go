@@ -1,3 +1,5 @@
+//go:build go1.24
+
 package holdsup
 
 import (
@@ -9,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
-	"runtime/debug"
 	"runtime/metrics"
 	"strconv"
 	"time"
@@ -30,7 +31,6 @@ const memoryLimit = 1 << 30
 // starts with a mark, because the code under test may print to standard output too.
 func Serve() {
 	mark := os.Getenv("HOLDSUP_MARK")
-	debug.SetMaxStack(64 << 20)
 	lines := make(chan []byte)
 	go func() {
 		in := bufio.NewReader(os.Stdin)

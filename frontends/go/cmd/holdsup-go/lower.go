@@ -403,7 +403,26 @@ func (b *body) typeOf(e ast.Expr) *T {
 	if t == nil {
 		b.refuse(e, "the type of this is not known")
 	}
+	if u, ok := t.(*types.Basic); ok && u.Info()&types.IsUntyped != 0 && u.Info()&types.IsNumeric != 0 {
+		t = b.untyped(u, b.info.About(e).Value)
+	}
 	return b.typ(t, e)
+}
+
+// untyped is the type that the compiler gives to what go/types leaves without one, such as the count in `x << (1 << b)`. See idealType
+// in cmd/compile/internal/noder.
+func (b *body) untyped(t *types.Basic, v constant.Value) types.Type {
+	switch {
+	case t.Kind() == types.UntypedRune:
+		return types.Typ[types.Int32]
+	case v == nil:
+		return types.Typ[types.Uint]
+	case constant.ToInt(v).Kind() != constant.Int:
+		return t
+	case constant.Sign(v) < 0:
+		return types.Typ[types.Int]
+	}
+	return types.Typ[types.Uint]
 }
 
 func (b *body) isNil(e ast.Expr) bool {
@@ -673,7 +692,7 @@ func (p *project) linked(obj *types.Var) bool {
 				return err != nil || what.Match(src)
 			})
 		}
-		if has(slices.Concat(l.GoFiles, l.CgoFiles, l.TestGoFiles, l.XTestGoFiles), linked) || has(slices.Concat(l.SFiles, l.CFiles, l.CXXFiles, l.HFiles, l.SysoFiles), named) {
+		if has(slices.Concat(l.GoFiles, l.CgoFiles, l.TestGoFiles, l.XTestGoFiles), linked) || has(l.others(), named) {
 			return true
 		}
 	}
@@ -790,10 +809,11 @@ func (b *body) combine(at ast.Node, o token.Token, l, r value, y ast.Expr) value
 		}
 		return value{e: op("bv."+arithmetic[o], l.e, r.e), t: l.t}
 	case kFloat:
-		if o == token.MUL && !b.rounded(at) {
-			b.en.note("the program is built for amd64 below GOAMD64=v3, where Go never fuses x*y + z into one operation")
+		if (o == token.MUL || o == token.QUO) && !b.rounded(at) {
+			// Go turns x/8 into x*0.125, also if it only finds out later that it is always 8.
+			b.en.note("the program is built for amd64 below GOAMD64=v3, where Go never fuses x*y + z or x/8 + z into one operation")
 			if b.fuses {
-				b.refuse(at, "on %s, Go may join this product with an addition and round only once. Write `float64(x * y)` to rule that out", b.arch)
+				b.refuse(at, "on %s, Go may join this product or quotient with an addition and round only once. Write `float64(x %s y)` to rule that out", b.arch, o)
 			}
 		}
 		return value{e: op("f64."+arithmetic[o], l.e, r.e), t: l.t}
@@ -804,14 +824,19 @@ func (b *body) combine(at ast.Node, o token.Token, l, r value, y ast.Expr) value
 	return value{}
 }
 
-// rounded says whether a conversion to float64 stands directly around the expression. That rules out fusing it.
+// rounded says whether a conversion stands directly around the expression that rules out fusing it. One to `uint64` may subtract 2^63 first.
 func (b *body) rounded(n ast.Node) bool {
 	for {
 		switch p := b.parents[n].(type) {
 		case *ast.ParenExpr:
 			n = p
 		case *ast.CallExpr:
-			return b.info.About(p.Fun).IsType()
+			to := b.info.About(p.Fun)
+			if !to.IsType() {
+				return false
+			}
+			u, ok := under(to.Type).(*types.Basic)
+			return ok && (u.Info()&types.IsUnsigned == 0 || b.sizes.Sizeof(u) < 8)
 		default:
 			return false
 		}
@@ -920,9 +945,15 @@ func (b *body) shift(o token.Token, x, count value, at ast.Node) value {
 	}
 	name := map[token.Token]string{token.SHL: "bv.shl", token.SHR: "bv.shr"}[o]
 	want := &T{k: kInt, bits: x.t.bits}
+	// Go 1.27 takes such a count for a negative one in `x >> n & 1 << 3`, if it knows it while compiling.
+	const wrong = "Go's compiler can get a right shift by 2^63 or more wrong"
+	risky := o == token.SHR && x.t.signed && count.t.bits == 64 && !count.t.signed
 	if count.literal {
 		// Go has checked that it isn't negative.
 		n, _ := new(big.Int).SetString(count.n["int"].(string), 10)
+		if risky && n.BitLen() == 64 {
+			b.refuse(at, wrong)
+		}
 		if !n.IsInt64() || n.Int64() > int64(want.bits) {
 			n = big.NewInt(int64(want.bits))
 		}
@@ -941,6 +972,9 @@ func (b *body) shift(o token.Token, x, count value, at ast.Node) value {
 			shifted := op(name, l, n)
 			if count.t.signed {
 				return cond(op("bv.lt", c, bv(0, count.t)), b.stop(x.t), shifted)
+			}
+			if risky {
+				return cond(op("bv.lt", c, bigBv("9223372036854775808", count.t)), shifted, E{"gap": wrong, "type": b.vir(x.t)})
 			}
 			return shifted
 		})

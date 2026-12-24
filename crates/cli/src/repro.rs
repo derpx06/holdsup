@@ -10,6 +10,7 @@ use engine::{Report, Verdict};
 use serde_json::{Value as Json, json};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 use vir_interp::in_domain;
 
 /// What running a rule again showed.
@@ -19,13 +20,13 @@ pub enum Again {
 }
 
 /// Runs the real function once and looks at one rule. `id` is what `check` prints: `file#function/rule`.
-pub fn replay(root: &Path, id: &str, input: &Json) -> Result<Again, String> {
+pub fn replay(root: &Path, id: &str, input: &Json, timeout: Option<Duration>) -> Result<Again, String> {
     let (contract, rule) = id.rsplit_once('/').filter(|(c, _)| c.contains('#')).ok_or_else(|| format!("`{id}` is not the id of a rule. `holdsup check --json` lists them"))?;
     let file = contract.split('#').next().unwrap_or("").to_owned();
     let Some((lang, files)) = langs::find(root, &[file], None)?.pop() else { return Err("that file holds no contracts".into()) };
     let missing = || format!("there is no contract `{contract}`");
     let (contracts, mut runner) = if !lang.frontend.is_empty() {
-        let p = lang.read(root, &files)?;
+        let p = lang.read(root, &files, timeout)?;
         if let Some(e) = p.errors.first() {
             return Err(format!("{}:{}: {}", e.file, e.line, e.message));
         }
@@ -43,11 +44,11 @@ pub fn replay(root: &Path, id: &str, input: &Json) -> Result<Again, String> {
                 *answer.lock().expect("no panic") = Some(look(c, rule, input, run));
             }
         };
-        let set = backends::Settings { root, home: &langs::home(), inputs: 0, timeout: None, visit: Some(&visit) };
+        let set = backends::Settings { root, home: &langs::home(), inputs: 0, timeout, visit: Some(&visit) };
         let problems = work::outside(lang, &files, &set).map_or(vec![], |d| d.1);
         return answer.into_inner().expect("no panic").unwrap_or_else(|| Err(problems.first().map_or_else(missing, |p| format!("{}:{}: {}", p.file, p.line, p.message))));
     } else {
-        lang.describe(root, &files)?
+        lang.describe(root, &files, timeout)?
     };
     let c = contracts.iter().find(|c| c.id == contract).ok_or_else(missing)?;
     look(c, rule, input, || runner.call(contract, input))

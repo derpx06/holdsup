@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import struct
+import sys
 import typing
 from collections.abc import Callable, Mapping
 from typing import Any, Generic, TypeVar, overload
@@ -143,4 +144,7 @@ def contract(
     unroll     how many times to follow each loop. The default is 16, or the longest list if that is more
     timeout    the time limit for each question to the solver, in seconds. The default is 10
     """
+    file = sys._getframe(1).f_code.co_filename
+    if file.endswith(".py") and not file.endswith("_proof.py"):
+        raise ValueError(f"nothing would check this contract, because the name of a proof file must end with `_proof.py`, and this is {file}")
     _recorded.append({"function": function, "inputs": inputs, "ensures": ensures, "requires": requires or {}, "may_raise": may_raise})

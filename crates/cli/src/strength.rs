@@ -36,18 +36,34 @@ impl Strength {
     fn tried(&self) -> usize {
         self.caught + self.missed.len()
     }
+    /// `UNDECIDED` unless most of the changes were decided: a contract that caught 1 of 50 is not known to be strong.
+    pub fn answer(&self) -> &'static str {
+        match self {
+            _ if self.skipped.is_some() => "SKIPPED",
+            _ if !self.missed.is_empty() => "WEAK",
+            _ if self.caught > self.undecided => "STRONG",
+            _ => "UNDECIDED",
+        }
+    }
     pub fn to_json(&self) -> Json {
         let missed: Vec<Json> = self.missed.iter().map(|m| json!({"line": m.line, "change": m.change, "input": m.example.input, "correct": m.example.results.0, "accepted": m.example.results.1})).collect();
-        json!({"id": self.id, "function": self.function, "skipped": self.skipped, "caught": self.caught, "missed": missed, "undecided": self.undecided, "harmless": self.harmless})
+        json!({"id": self.id, "function": self.function, "answer": self.answer(), "skipped": self.skipped, "caught": self.caught, "missed": missed, "undecided": self.undecided, "harmless": self.harmless})
     }
     pub fn text(&self, st: Style) -> String {
         if let Some(why) = &self.skipped {
             return format!("{} {}\n    {why}\n", st.dim("· SKIPPED"), st.bold(&self.id));
         }
-        let (v, word) = if self.missed.is_empty() { (Verdict::Proven, "✓ STRONG ") } else { (Verdict::Bounded, "~ WEAK   ") };
+        let (v, word) = match self.answer() {
+            "STRONG" => (Verdict::Proven, "✓ STRONG "),
+            "WEAK" => (Verdict::Bounded, "~ WEAK   "),
+            _ => (Verdict::Unknown, "? UNDECIDED"),
+        };
         let mut out = format!("{} {}\n    {} of {} deliberate bugs caught", st.verdict(v, word), st.bold(&self.id), self.caught, self.tried());
         if self.undecided > 0 {
             out += &format!(", {} undecided", self.undecided);
+        }
+        if self.answer() == "UNDECIDED" {
+            out += ". That says nothing about the contract. Smaller ranges or a higher `--timeout` can help";
         }
         out.push('\n');
         // One example per line of code says enough.
@@ -62,6 +78,12 @@ impl Strength {
     }
 }
 
+/// 0 only if something was measured, and all of that is strong.
+pub fn exit_code(all: &[Strength]) -> i32 {
+    let has = |a: &str| all.iter().any(|s| s.answer() == a);
+    if has("STRONG") && !has("WEAK") && !has("UNDECIDED") { 0 } else { 2 }
+}
+
 pub fn run(found: Found, set: &Settings) -> Result<Vec<Strength>, String> {
     let o = Options { solver: set.solver()?, timeout: Some(set.timeout.unwrap_or(Duration::from_secs(3))), samples: 200, agreement: 1, exhaustive: 20_000, try_unread: 0 };
     let mut out = Vec::new();
@@ -70,7 +92,7 @@ pub fn run(found: Found, set: &Settings) -> Result<Vec<Strength>, String> {
             out.push(Strength { id: lang.name.into(), function: String::new(), skipped: Some("holdsup can't read this language, so it can't change the code".into()), caught: 0, undecided: 0, harmless: 0, missed: vec![] });
             continue;
         }
-        let p = lang.read(&set.root, &files)?;
+        let p = lang.read(&set.root, &files, set.timeout)?;
         for i in 0..p.module.contracts.len() {
             out.push(one(&p.raw, &p.module, i, &o));
         }

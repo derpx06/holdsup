@@ -11,6 +11,7 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.*;
 import java.util.*;
+import java.util.stream.Stream;
 import javax.tools.*;
 
 /** Compiles one proof file and the code it uses, writes the entry points for JBMC, and prints what the contracts say as JSON. */
@@ -35,13 +36,15 @@ final class Prepare {
     proof = Path.of(args[0]);
     out = Path.of(args[1]);
     try {
-      System.out.println(run(args[2], args[3]));
+      // The library for tests fills this in. If two classes on it have one name, this could look at the wrong one.
+      String tests = System.getenv().getOrDefault("HOLDSUP_CLASSPATH", "");
+      System.out.println(run(args[2], args[3], Stream.of(tests.split(File.pathSeparator)).filter(p -> !p.isEmpty()).toList()));
     } catch (Wrong e) {
       System.out.println("{\"line\":" + e.line + ",\"error\":" + Json.text(e.getMessage()) + "}");
     }
   }
 
-  static String run(String lib, String prover) throws Exception {
+  static String run(String lib, String prover, List<String> tests) throws Exception {
     String text = Files.readString(proof);
     options(text);
     List<Found> found = new ArrayList<>();
@@ -53,10 +56,17 @@ final class Prepare {
       if (!root.getFileName().toString().equals(p)) throw new Wrong(1, "it says `package " + pkg[0] + "`, but its folder doesn't");
       root = root.getParent();
     }
-    sourcepath.add(root.toString());
-    // Maven's and Gradle's layout.
-    String main = root.toString().replaceFirst("src/test/java$", "src/main/java");
-    if (Files.isDirectory(Path.of(main))) sourcepath.add(main);
+    // What the proof file names comes after that, as in the class path of the tests.
+    if (inSet(root)) {
+      Path main = main(root);
+      if (Files.isDirectory(main) && !main.equals(root)) sourcepath.add(0, main.toString());
+    }
+    sourcepath.add(0, root.toString());
+    // javac would look in other folders, and say nothing about it.
+    for (List<String> l : List.of(sourcepath, classpath))
+      for (String p : l)
+        if (p.contains(File.pathSeparator))
+          throw new Wrong(1, "the path `" + p + "` has a `" + File.pathSeparator + "` in it. Java takes that for the end of one path and the start of the next, so it would look in the wrong folders. Rename the folder");
 
     Path copy = out.resolve("proof").resolve(pkg[0].replace('.', '/')).resolve(proof.getFileName());
     Files.createDirectories(copy.getParent());
@@ -65,11 +75,12 @@ final class Prepare {
     List<String> cp = new ArrayList<>(classpath);
     cp.add(lib);
     Set<Path> units = new LinkedHashSet<>(List.of(copy));
-    Set<String> compiled = new TreeSet<>();
+    Project project = new Project(proof, sourcepath, classpath, tests);
+    String log;
     do {
       clear(classes);
-      compile(classes, cp, String.join(File.pathSeparator, sourcepath), units.toArray(new Path[0]));
-    } while (units.addAll(Classes.gather(classes, classpath, sourcepath, compiled)));
+      log = compile(classes, cp, String.join(File.pathSeparator, sourcepath), units.toArray(new Path[0]));
+    } while (units.addAll(project.gather(classes, log)));
     cp = List.of(classes.toString(), lib);
 
     StringBuilder harness = new StringBuilder(pkg[0].isEmpty() ? "" : "package " + pkg[0] + ";\n").append("final class HoldsupHarness {\n");
@@ -97,10 +108,7 @@ final class Prepare {
           call.add("x" + call.size());
         }
         harness.append("    ").append(f.className.replace('$', '.')).append(".").append(f.method).append("(").append(String.join(", ", call)).append(");\n");
-        // A rule can be checked in several places. One of them is enough.
-        Map<String, List<String>> done = new LinkedHashMap<>();
-        for (int k = 0; k < f.ensures.size(); k++) done.computeIfAbsent(f.ensures.get(k)[0], n -> new ArrayList<>()).add("holdsup.Rules.done" + k);
-        for (List<String> d : done.values()) harness.append("    holdsup.Rules.skip").append(d.get(0).substring(18)).append("(").append(String.join(" | ", d)).append(");\n");
+        for (int k = 0; k < f.ensures.size(); k++) harness.append("    holdsup.Rules.skip").append(k).append("(holdsup.Rules.done").append(k).append(");\n");
         // Mentions every mark, because JBMC doesn't accept a question about code that it hasn't loaded.
         harness.append("  }\n  static void search").append(i).append("() throws Throwable {\n    if (holdsup.Rules.never) holdsup.Marks.all();\n    c").append(i).append("();\n  }\n");
         json.append("],\"requires\":").append(pairs(f.requires)).append(",\"ensures\":").append(pairs(f.ensures)).append("}");
@@ -127,11 +135,17 @@ final class Prepare {
     json.append("],\"added\":[");
     json.append(String.join(",", places.passedOn.stream().map(p -> "[" + String.join(",", p.stream().map(Json::text).toList()) + "]").toList()));
     json.append("],\"compiled\":[");
-    json.append(String.join(",", compiled.stream().map(Json::text).toList()));
+    json.append(String.join(",", project.compiled.stream().map(Json::text).toList()));
     json.append("],\"sources\":[");
     json.append(String.join(",", sourcepath.stream().map(Json::text).toList()));
-    return json.append("]}").toString();
+    return json.append("],\"java\":").append(Runtime.version().feature()).append("}").toString();
   }
+
+  /** Whether this is a folder like `src/test/java` or `src/integrationTest/java`, as Maven and Gradle have them. Never as text: Windows writes `src\test\java`. */
+  static boolean inSet(Path root) { return root.endsWith("java") && root.getNameCount() > 2 && root.getParent().getParent().endsWith("src"); }
+
+  /** The code that the tests in such a folder are about. */
+  static Path main(Path root) { return root.getParent().resolveSibling("main").resolve("java"); }
 
   static void clear(Path folder) throws Exception {
     if (Files.isDirectory(folder))
@@ -236,6 +250,8 @@ final class Prepare {
           wrong(c, "the name of a rule must be a string literal");
           return;
         }
+        // A broken one would be shown with the text of the other.
+        if (to == in.ensures && to.stream().anyMatch(r -> r[0].equals(s))) wrong(c, "two rules of `" + in.method + "` are called `" + s + "`. Give each its own name");
         ExpressionTree e = c.getArguments().get(1);
         long name = at.getStartPosition(unit, l), start = at.getStartPosition(unit, e), end = at.getEndPosition(unit, e);
         edits.put(name, new Edit(start, text.substring((int) name, (int) start).replaceAll("[^\\r\\n]", "")));
@@ -250,16 +266,25 @@ final class Prepare {
     return b.toString();
   }
 
-  static void compile(Path to, List<String> cp, String sources, Path... units) throws Exception {
-    javac(List.of("--release", "17", "-g", "-parameters", "-proc:none", "-Xprefer:source", "-nowarn", "-implicit:class", "-d", to.toString(),
+  static String compile(Path to, List<String> cp, String sources, Path... units) throws Exception {
+    return javac(List.of("-verbose", "--release", "17", "-g", "-parameters", "-proc:none", "-Xprefer:source", "-nowarn", "-implicit:class", "-d", to.toString(),
         "-cp", String.join(File.pathSeparator, cp), "-sourcepath", sources), units);
   }
 
-  static void javac(List<String> o, Path... units) throws Exception {
+  /** Returns what the compiler says about its work. */
+  static String javac(List<String> o, Path... units) throws Exception {
     DiagnosticCollector<JavaFileObject> problems = new DiagnosticCollector<>();
     StandardJavaFileManager files = JAVAC.getStandardFileManager(problems, null, java.nio.charset.StandardCharsets.UTF_8);
-    JAVAC.getTask(new StringWriter(), files, problems, o, null, files.getJavaFileObjects(units)).call();
+    // The rest of holdsup knows no modules, and the tests of a project see into its module.
+    var plain = new ForwardingJavaFileManager<JavaFileManager>(files) {
+      @Override public JavaFileObject getJavaFileForInput(Location at, String name, JavaFileObject.Kind kind) throws java.io.IOException {
+        return name.equals("module-info") ? null : super.getJavaFileForInput(at, name, kind);
+      }
+    };
+    StringWriter log = new StringWriter();
+    JAVAC.getTask(log, plain, problems, o, null, files.getJavaFileObjects(units)).call();
     check(problems);
+    return log.toString();
   }
 
   static void check(DiagnosticCollector<JavaFileObject> problems) throws Wrong {

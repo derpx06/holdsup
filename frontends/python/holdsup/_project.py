@@ -215,6 +215,7 @@ class Project:
                         load(f"{base}.{x}")
                         loaded.append(f"{base}.{x}")
                 needs |= {where[m][1] for m in loaded if m in where}
+        self.places = {name: file for name, (_, file) in where.items()}
 
     def imports(self, file):
         """Every import in a file, also those inside functions: how many dots, the module, and the names from it."""
@@ -473,6 +474,8 @@ class Project:
     def constant(self, module, name, value):
         if isinstance(value, ast.Lambda):
             self.use(module, name, "function", place(value))
+            for p, d in defaults_of(value.args).items():
+                self.default(module, name, p, d)
         else:
             self.use(module, name, "constant", ast.unparse(value))
         return "constant", (module, value)
@@ -508,6 +511,8 @@ class Project:
     def member(self, module, name, node):
         """`module.name`."""
         if not self.has(module, name, node):
+            if (isinstance(module, Namespace) or module.package == module.name) and self.find(f"{module.name}.{name}", node):
+                raise Refuse(node, f"`{module.name}.{name}` is a module of its own. Write `import {module.name}.{name} as ...`, so that it is clear that it is loaded")
             raise Refuse(node, f"`{name}` is not defined in `{module.name}`")
         return self.resolve(module, name, node)
 
@@ -528,6 +533,13 @@ class Namespace:
 def modules_in(folder):
     """The names of the files and folders that can be imported from a folder."""
     return {e.name.split(".")[0] for e in os.scandir(folder) if e.is_dir() or e.name.endswith(MODULES)}
+
+
+def defaults_of(a):
+    positional = [p.arg for p in (*a.posonlyargs, *a.args)]
+    out = dict(zip(positional[len(positional) - len(a.defaults) :], a.defaults))
+    out.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
+    return out
 
 
 def place(node):

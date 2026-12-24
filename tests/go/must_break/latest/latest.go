@@ -72,3 +72,26 @@ func as(x int) int {
 }
 
 func (p Profile) IsFrozen() bool { return p.Frozen && p.Level > 3 }
+
+type Clock [3]int
+
+// How long a type parameter is isn't constant, so Go looks at the row. An older Go doesn't.
+func width[T ~[3]int](rows []T, k int) int {
+	n := 0
+	for i := range rows[k] {
+		n += i
+	}
+	return n
+}
+
+func widthHit(x int) int { return width([]Clock{{1, 2, 3}}, hit(x)) }
+
+func rounds[T ~[3]int](rows []T, k int) int {
+	n := 0
+	for range rows[k] {
+		n++
+	}
+	return n
+}
+
+func roundsHit(x int) int { return rounds([]Clock{{1, 2, 3}}, hit(x)) }

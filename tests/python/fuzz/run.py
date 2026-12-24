@@ -1,10 +1,12 @@
 """`run.py [PAIRS] [SEED]` compares random Python functions with holdsup's model of them, until PAIRS inputs have been run.
 
 A difference is a bug in holdsup. Its program is kept, and the exit code is 1.
+Without SEED, every run makes other programs. The same ones again would find nothing new. No seed is better than another: Python hashes it.
 """
 
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -35,7 +37,7 @@ KINDS = {
  in range\(;;\blen\(range\(.*, .*, ;;\blen\(range\(;;math\.gcd\(.*, ;;math\.isqrt;;math\.prod;;, start=;;Tone\.HALF\.value;;Level\.NINE\.value;;Tone\.NAME;;STEPS\[;; in STEPS;;\btuple\(\[;;sum\(tuple\(;; if \(\w+ := .*\]
 \.startswith\(;;\.endswith\(;;\.lower\(;;\.upper\(;;\.strip\(;;^\w+ = \w+\.pop\(\);;^\w+ = \w+\.pop\(0\);;^\w+\.pop\(;;^\w+\.insert\(;;^\w+ = -?\w+\.pop\(.*\) [-+*/%]
 Rank\.NEXT\.value;;Count\.THREE\.value;;Word\.LONG\.value;;(max|min|sum|len)\(WHOLE\);;sorted\(WHOLE""",
-    "names.py": r"""\bo\.Line\(;;\bo\.Line\(y=;;\.area;;\.add\(;;\bBox\(;;\.with_\(;;\.total\(;;\.big;;\bbase\(.*k=;;\bint2\(;;\bo\.abs\(;;\bscale\(;;\bfold\(;;\bshape\(;;\bearly\(;;GRID\[;;KINDS\[;;NEXT\.get;;\bin BY\b
+    "names.py": r"""\bo\.Line\(;;\bo\.Line\(y=;;\.area;;\.add\(;;\bBox\(;;\.with_\(;;\.total\(;;\.big;;\bbase\(.*k=;;\bint2\(;;\bo\.abs\(;;\bscale\(;;\bfold\(;;\bshape\(;;\bearly\(;;GRID\[;;KINDS\[;;NEXT\.get;;\bin BY\b;;\(\((\[|Box).* if .* else .*\), .*\) in BY\b;;BY\.get\(\(\(.* if ;;FEES\[;;FEES\.get\(;; in SOME\b;;^\w+ = lambda;;^for \w+ in map\(\w+, ;;\bstepped\(;;\bscaled\(;;\(scaled\(.* \+ scaled\(
 ^case \w+ if ;;^case "a" \| "";;^(sum|max|min|len|abs|sorted|list|int|range|zip) = ;;lambda (sum|max|min|len|abs|sorted|list|int|range|zip)\b;; for .* for .* in ;;^def g\d\(;;^\w+\[0\], \w+\[-1\] = ;;\[\[
 ^\w+, \(\w+, \w+\) = ;;^\w+ \+= \w+$;;^if ;;^elif ;;^else:;;^for ;;^while ;;^break$;;^continue$;;^return ;;^match ;;^case None;;^def ;;^\w+\.append\(;;^\w+\[.*\] = ;;^\w+ \+= ;;\bmap\(lambda;;\bzip\(;;\benumerate\(;;\bnext\(\(;;\bdivmod\(;;\bany\(;;\bisinstance\(;;key=lambda;;, reverse=;;\._replace\(;;\.rows;;\.line;;\.size;; in \[;;\[::-1\];; \* \[;;operator\.xor|operator\.mul""",
 }
@@ -59,9 +61,29 @@ def generate(seed, here, missing):
     return missing
 
 
+def compare(here, *files):
+    done = subprocess.run([HOLDSUP, "compare", "--json", *files], cwd=here, capture_output=True, text=True)
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        sys.exit(f"in {here}: {done.stderr}")
+
+
+def replaced(seed, here):
+    """What goes unnoticed if a file that holdsup can't read gives `RATE` another value: a proof has to name everything that it counts on."""
+    text = f"import other_{seed}\nother_{seed}.RATE = 5\n"
+    (here / f"conf_{seed}.py").write_text(f"exec(bytes.fromhex('{text.encode().hex()}'), {{}})\n")
+    found = compare(here, f"prog_{seed}_proof.py")["differences"]
+    unnoticed = [{"replaced": "RATE", **d} for d in found if "error" not in d]
+    if not unnoticed and not any("is something else" in d["error"] for d in found):
+        sys.exit(f"seed {seed}, in {here}: no contract names `RATE`, so this says nothing")
+    return unnoticed
+
+
 def main():
     want = int(sys.argv[1]) if len(sys.argv) > 1 else 100_000
-    first = seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+    first = seed = int(sys.argv[2]) if len(sys.argv) > 2 else random.randrange(2**40)
+    print(f"from seed {seed}, with Python {sys.version.split()[0]}", flush=True)
     folder = Path(tempfile.mkdtemp(prefix="holdsup-fuzz-"))
     # Wherever this runs, what is above has no part in it.
     (folder / "pyproject.toml").touch()
@@ -72,11 +94,8 @@ def main():
     while total["compared"] < want:
         here = folder / str(seed)
         missing = generate(seed, here, missing)
-        done = subprocess.run([HOLDSUP, "compare", "--json"], cwd=here, capture_output=True, text=True)
-        try:
-            out = json.loads(done.stdout)
-        except ValueError:
-            sys.exit(f"seed {seed}, in {here}: {done.stderr}")
+        out = compare(here)
+        out["differences"] = out["differences"] or replaced(seed, here)
         for k in ("contracts", "refused", "compared"):
             total[k] += out[k]
         first_of = {str(d.get("contract")): d for d in reversed(out["differences"])}

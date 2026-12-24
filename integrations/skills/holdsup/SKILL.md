@@ -17,7 +17,8 @@ proof files next to the code, and run as ordinary tests.
 3. **Hook it into the tests** once per project, as that page shows. Then run the project's tests.
    Each function also gets the rule "never fails", or "fails only when allowed", without your asking.
 4. **Run `holdsup strength PATH`.** It plants small bugs, and names the ones that your rules would miss. Add rules until nothing important is left.
-   It skips contracts that aren't fully `PROVEN`.
+   It skips contracts that aren't fully `PROVEN`. `UNDECIDED` says nothing about the contract: try smaller ranges or `--timeout 60`, and don't
+   report it as strong. The exit code is 0 only if all that was measured is `STRONG`.
 5. **Report** what is proven, for which ranges, and what is not.
 
 ## What the answers mean, and what to do
@@ -48,5 +49,5 @@ proof files next to the code, and run as ordinary tests.
 - `check [PATH]`: all contracts, without a test runner. `--changed`: only what your edits affect. `--try`: run functions that can't be read on many
   inputs. `--accept TESTED`: let those pass. In JavaScript, TypeScript and Python, each `BROKEN` rule leaves a small test in `.holdsup/repro/`, which you can copy to your tests
 - `explain ID`: more about one result
-- `strength [PATH]`: which bugs the contracts would miss
+- `strength [PATH]`: which bugs the contracts would miss. Its answers are `STRONG`, `WEAK`, `UNDECIDED` and `SKIPPED`
 - `doctor`: what is missing on this machine

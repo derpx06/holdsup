@@ -77,3 +77,36 @@ def key_without_answer(xs):
 
 def wrong_key(xs):
     return sorted(xs, key=lambda x: 1 // (x - 3))
+
+
+def one_or_the_other(n, m):
+    if n > 2:
+        f = lambda x: x + m
+    else:
+        f = lambda x: x - m
+    return f(n)
+
+
+def only_in_one_case(n):
+    if n > 2:
+        f = lambda: 1
+    return f()
+
+
+def default_that_is_replaced(n):
+    f = lambda x, by=2, *, more=3: x * by + more
+    return f(n) if n < 5 else f(n, 1, more=0)
+
+
+def fee(kind):
+    return {"small": 5, "large": 9}.get(kind)
+
+
+def changes_while_it_is_mapped(xs):
+    f = abs
+    # `map` keeps the first one.
+    n = 0
+    for x in map(f, xs):
+        f = lambda v: v
+        n += x
+    return n

@@ -44,3 +44,6 @@ repository does its part:
 - `CODEOWNERS` asks for a person's approval for proof files, `holdsup.lock` and the CI workflows.
 
 **Without these, anyone who can write to the repository can get around the gate**, and that includes an AI agent.
+
+A rule that holdsup can't read can take its limit from code outside of the proof file. The gate shows that and doesn't stop it.
+[What the gate can't see](CI.md#what-it-cant-see) lists this for each language.

@@ -107,12 +107,12 @@ a built-in or adds to one, or changes how Node.js loads files, gets an `ERROR`.
 ## Python
 
 **Works:** `int` of any size, `float`, `bool`, `str` as one of a few known texts, lists, tuples, named tuples, dataclasses with plain methods and properties, and `None`;
-dicts, sets and lists at module level that never change, also as `key=TABLE.get`; `Color.RED.value` of an `Enum` with plain values or `auto()`, also with
+dicts, sets and lists at module level that never change, also as `key=TABLE.get`; `.get` on a dict with a few known texts; `Color.RED.value` of an `Enum` with plain values or `auto()`, also with
 `str` or `int` and `@unique`; `sum`, `min`, `max`, `sorted` and `len` of a set of whole numbers; `append`, `extend`, `insert`, `sort`,
 `reverse`, `clear`, and `pop` of the first or the last item where Python works that out first, as in `xs.pop() + 1`, on lists that the
 function made; known functions as values, also from `operator`; `& | ^` with a written-out
 mask, or up to 64 bits; `if`, `for`, `while`, `raise`, comprehensions and generators inside `sum`, `min`, `max`, `all`, `any` and `sorted`; slices; functions inside
-functions and lambdas, also as `key=`; `zip`, `enumerate`, `map`, `filter`, `next`, `divmod`, `pow` with whole numbers and a written-out power; the digits of a whole
+functions and lambdas, also as `key=`, with plain constants as defaults, and lambdas that an `if` chooses; `zip`, `enumerate`, `map`, `filter`, `next`, `divmod`, `pow` with whole numbers and a written-out power; the digits of a whole
 number, as `for c in str(n)` or `len(str(n))`, and `int` of known texts; `len`, `<`, `in`, `startswith`, `endswith`, `lower`, `upper` and `strip` on known texts; `n in
 range(a, b)` and `len(range(a, b))` without a loop; `:=` as the first thing that the condition of an `if` or a `while` works out, also in a comprehension; `bisect`,
 `islice`, `groupby` without a key; and the exact parts of `math`, with `gcd`, `isqrt`, and `prod` of whole numbers.
@@ -129,7 +129,7 @@ test or a fixture, and without pytest, `check_contracts` checks everything right
 such as one in a list, stops the run with an error, except when single tests are chosen with `file::test`. `check("src")` only returns the results. One that is not fine
 raises an `AssertionError` as soon as it is used as true or false, so `assert all(check("src"))` works, and `any`, `filter` or an `if` can't hide it. In the end, the run
 also fails if there was such a result that nobody accepted: with `accept`, or by comparing its `verdict` with what it is, as in `assert r.verdict == "BROKEN"`. Reading
-`ok` or `message` is not enough. That holds for pytest, also in threads and fixtures, and for tests of a `TestCase`. In plain unittest, `check` raises right away outside
+`ok` or `message` is not enough, and neither is looking something up by the verdict, as in `ICONS[r.verdict]`. If only some of the tests run, a result of `check` that none of them read is only a warning, because another test may look at it. That holds for pytest, also in threads and fixtures, and for tests of a `TestCase`. In plain unittest, `check` raises right away outside
 of a test. In a program that is neither, there is only a `RuntimeWarning` if nobody looks. Two `ContractTests` with the same name in one file, or a class in front of it
 with its own `test_contracts`, are an error, because one of them would never run. `options` can't have `--changed`, `--base` or `--language`: tests that leave out contracts
 promise nothing about those.
@@ -138,11 +138,14 @@ promise nothing about those.
 runs the tests, and if the tests import a module from another file than the one that was read, such as an old installed copy, the result is an `ERROR` that names both. That
 goes for every module of the project that the proof loads. What the contracts use is also compared with what the tests have at that moment, so a `conftest.py` that replaced
 a value is an error. That looks at every module that was loaded from such a file, under any name, also if pytest rewrote its asserts, and compares built-ins and the parts
-of the library that a proof uses with those of a Python that was just started. A module with a class of its own can't be compared, so it is an error. Not seen: a module that the tests can't find yet when `check_contracts` is called, and a path or a value that changes after that, as with
+of the library that a proof uses with those of a Python that was just started. A module with a class of its own can't be compared, so it is an error. Not seen: a module that the tests can't find yet when `check_contracts` is called, a finder in `sys.meta_path` that is added later, and a path or a value that changes after that, as with
 `monkeypatch.setattr`. The command `holdsup check` knows nothing about the tests, and uses `.venv` in the project if there is one. If something replaces a
 function, a default, a constant, a class or a part of the library when it is imported, and holdsup didn't find where, the result is an `ERROR`. The same goes for byte code in `__pycache__` that is
 older than the source, if the Python of the tests would run it, and for an import hook of the tests that changes the code of a file that a contract uses. pytest's own,
 which rewrites `assert`, is fine: holdsup does the same to the file, and compares that.
+
+**One name for two variables:** from 3.12 on, Python itself can take the loop variable of a comprehension for another variable of the same name, as in
+`sorted([x for x in xs], key=lambda y: abs(y - x))` inside an inner function. Such code is refused with every Python, because it can run in another one than the proof did.
 
 **What changes a value:** a proof is about the values and functions as they are written in the files. holdsup looks for code of the project that changes something that a
 contract uses, and says `UNKNOWN` with the file and the line if it finds some. It can't find everything, because Python has ways that no search sees. That is why every
@@ -180,6 +183,8 @@ booleans, `None`, texts, functions, classes and dicts of constants, and for list
 `for` and `range` loops, `switch`, several results (also passed on, as in `add(two(n))`), `len` of strings, constants from C, methods with a value receiver, generic functions and methods, panics such as an index out of range or a
 division by zero, and `math/bits` except for `Div` and `Rem` of 64 bits. A contract can also name a method that a struct has from an embedded one. Its input is then
 the outer struct. What is new in the language up to Go 1.27 is supported, such as the promoted fields in `Account{ID: 1}`, or refused.
+holdsup needs Go 1.24 or newer. If `go.mod` asks for a newer Go than the installed one, Go gets that by itself, and holdsup reads and runs the code with the same one.
+Go before 1.27 can skip an array of a generic type if only its length counts, as in `len(rows[i])`, and doesn't notice a bad index there. That is `UNKNOWN` with such a Go.
 
 - **Function literals** that are called where they stand, or through a variable that never gets another function. They can read the variables around them, but not change them.
 - **Lists, structs and maps of constants**, such as a package-level `var rates = map[string]int{"eu": 5}`, if nothing in the program changes them, takes their address or
@@ -367,13 +372,18 @@ message such as `"bad " + x` if `x` is a number; loops, recursion and every form
 - a `try` in which only `xs.length` can fail
 - classes in which JBMC would take another method than Java, or a field with the same name in two classes above. The message says what to rename
 - `finalize`, and exceptions with their own `fillInStackTrace`
+- code that uses a class of which there are two that differ: in two modules, in two jars, in a module and in a jar, or in the tests and in what they test, as with
+  a second class in `ShopTest.java` that is called like one of yours. Which one runs depends on the order of the class path, and holdsup doesn't know your build
+- two rules with one name in a contract, also in the two halves of an `if`. Say it in one rule: `ensures("...", x < 0 ? r == -1 : r == 0)`
+- a project in a folder with a `:` in its name, or with a `;` on Windows, because Java separates paths with it
 - jars with an annotation processor, such as Lombok. holdsup compiles without it, so it would check other code. Name the folder with the compiled classes instead
 
 holdsup doesn't read your build files. If the code uses another module or a jar, name it at the top of the proof file, seen from its folder, as in
 `// holdsup: -sourcepath ../../../../core/src/main/java` or `// holdsup: -cp ../lib/money.jar`. Without that it is an error, never a pass.
 
-holdsup compiles your code with `--release 17` and runs it with the `java` that it finds. If your build uses another compiler, or tools that change class
-files afterwards, that part is not checked.
+holdsup compiles your code with `--release 17`, without its `module-info.java`, and runs it with the `java` from `JAVA_HOME`, or else from `PATH`. A proof is about
+that version, and names it, because a jar can have other classes for each one. `Contracts.check` takes the Java that your tests run on, and also
+looks for classes that are twice in their class path. If your build uses another compiler, or tools that change class files afterwards, that part is not checked.
 
 A proof that reads a static field assumes that no other code changed it, or an object or array in it, and says so.
 
@@ -383,7 +393,13 @@ If a contract can end before one of its rules, as with an early `return`, the pr
 
 holdsup runs your function on edge cases and random inputs, and makes a failing input smaller. It is a quick way to find mistakes, but it
 proves nothing, and holdsup says `TESTED`. The gate treats any edit to such a proof file as a changed contract, because it can't
-read the rules.
+read the rules. If a rule takes its limit from another file, the gate only shows a `REVIEW` line when the project changes, so
+[write limits as numbers](CI.md#what-it-cant-see).
+
+Each call may take 5 seconds, or longer with `--timeout`. If one takes longer, the answer is `UNKNOWN`.
+
+Two rules of one contract can't have the same name. In PHP, Lua, C#, Kotlin, Dart and Scala the first of them would vanish, so holdsup looks for
+the names in the text of the proof file. It doesn't notice names that are put together while the file runs, or that a loop adds.
 
 If an input can't be made, for example because a function of yours in a range fails, the answer is `ERROR`. Haskell only makes an input when the
 code uses it, so there such a failure counts as one of the code.

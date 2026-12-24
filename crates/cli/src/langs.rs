@@ -112,6 +112,18 @@ fn chosen(variable: &str) -> Option<PathBuf> {
     Some(if p.components().count() == 1 { sys::find(&p.to_string_lossy()).unwrap_or(p) } else { p })
 }
 
+/// How long a function of the project may take for one input. `--timeout` can raise that. A small limit for the solver is none for the code.
+pub fn patience(timeout: Option<Duration>) -> Duration {
+    timeout.unwrap_or_default().max(Duration::from_secs(5))
+}
+
+/// Two rules with one name: the verdict of one would stand for both.
+fn twice(c: &vir::Contract) -> Option<String> {
+    let again = |rs: &[vir::Rule]| rs.iter().enumerate().find(|(i, r)| rs[..*i].iter().any(|o| o.name == r.name)).map(|(_, r)| r.name.clone());
+    let name = again(&c.requires).or_else(|| again(&c.ensures))?;
+    Some(format!("{}:{}: the contract for {} has two rules with the name \"{name}\". Give each rule a name of its own", c.file, c.line, c.label))
+}
+
 impl Language {
     fn present(&self) -> Result<(), String> {
         let dir = folder(self.dir);
@@ -139,11 +151,11 @@ impl Language {
     }
 
     /// The runner for a language without a frontend, and the contracts that it declares.
-    pub fn describe(&self, root: &Path, files: &[PathBuf]) -> Result<(Vec<vir::Contract>, Runner), String> {
+    pub fn describe(&self, root: &Path, files: &[PathBuf], timeout: Option<Duration>) -> Result<(Vec<vir::Contract>, Runner), String> {
         self.present()?;
         let s = self.start(self.runner, root, files, "runner").map_err(|e| format!("can't load the {} proof files: {e}", self.name))?;
         // Described once as the start-up message too, because loading the project may take a while.
-        let mut runner = Runner::new(RunnerCommand { limit_memory: true, apart: self.runner == BUILT, program: s.program, args: s.args, cwd: root.to_owned(), env: s.env, timeout: Duration::from_secs(5), setup: Some(serde_json::json!({"op": "describe"})) });
+        let mut runner = Runner::new(RunnerCommand { limit_memory: true, apart: self.runner == BUILT, program: s.program, args: s.args, cwd: root.to_owned(), env: s.env, timeout: patience(timeout), setup: Some(serde_json::json!({"op": "describe"})) });
         let j = runner.describe().map_err(|e| format!("can't load the {} proof files: {e}", self.name))?;
         if let Some(e) = j["error"].as_str() {
             return Err(format!("can't load the {} proof files: {e}", self.name));
@@ -155,10 +167,22 @@ impl Language {
         for c in j["contracts"].as_array().into_iter().flatten() {
             out.push(contract(c).map_err(|e| format!("a {} contract is written wrongly: {e}", self.name))?);
         }
+        if let Some(e) = out.iter().find_map(twice) {
+            return Err(e);
+        }
+        // Some languages drop the first of the two before anyone else sees it. Then only the text of the file tells.
+        for f in files {
+            let rules: Vec<&str> = out.iter().flat_map(|c| c.requires.iter().chain(&c.ensures)).map(|r| &*r.name).collect();
+            let text = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            if let Some(name) = crate::names::twice(self.dir, &String::from_utf8_lossy(&text), &rules) {
+                let f = sys::slashed(f.strip_prefix(root).unwrap_or(f));
+                return Err(format!("{f}: a contract has two rules with the name \"{name}\", and {} would drop one of them. Give each rule a name of its own", self.name));
+            }
+        }
         Ok((out, runner))
     }
 
-    pub fn read(&self, root: &Path, files: &[PathBuf]) -> Result<Project, String> {
+    pub fn read(&self, root: &Path, files: &[PathBuf], timeout: Option<Duration>) -> Result<Project, String> {
         self.present()?;
         let s = self.start(self.frontend, root, files, "frontend")?;
         let program = s.program;
@@ -179,7 +203,7 @@ impl Language {
             module,
             errors: errors.collect(),
             sources: j["sources"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(PathBuf::from)).collect(),
-            runner: RunnerCommand { limit_memory: true, apart: false, program: s.program, args: s.args, cwd: root.to_owned(), env: s.env, timeout: Duration::from_secs(5), setup: j.get("setup").cloned() },
+            runner: RunnerCommand { limit_memory: true, apart: false, program: s.program, args: s.args, cwd: root.to_owned(), env: s.env, timeout: patience(timeout), setup: j.get("setup").cloned() },
             raw: j["module"].take(),
         })
     }
@@ -256,7 +280,7 @@ pub fn is_proof(p: &Path) -> bool {
     language_of(p).is_some()
 }
 
-fn language_of(p: &Path) -> Option<&'static Language> {
+pub fn language_of(p: &Path) -> Option<&'static Language> {
     let name = p.file_name()?.to_str()?;
     LANGUAGES.iter().find(|l| l.endings.iter().any(|e| name.ends_with(e)))
 }
@@ -310,27 +334,76 @@ fn misnamed(p: &Path, only: Option<&str>) -> Option<&'static Language> {
 }
 
 /// Whether a file gets holdsup's library, and a line of it starts with a contract. Helpers that proof files share don't have such a line.
-// ponytail: only looks at how lines start. Zig's contracts have no word of their own, so those aren't found.
+// ponytail: only looks at how lines start.
 fn any_contract(text: &str, dir: &str) -> bool {
     // Elsewhere, an indented line is in a helper, or in a text.
     let inside = ["kotlin", "dart", "swift", "scala", "ocaml", "haskell", "csharp"].contains(&dir);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let words = |s: &str| -> Vec<String> { s.split(|c| !is_word(c)).filter(|w| !w.is_empty()).map(str::to_owned).collect() };
+    let of_holdsup = |s: &str| words(s).iter().any(|w| w.eq_ignore_ascii_case("holdsup"));
     let library = |line: &str| {
-        let l = line.trim_start().to_ascii_lowercase();
+        let l = line.trim_start().to_ascii_lowercase().replace("# include", "#include");
         let comment = ["//", "/*", "*", "--", "%"].iter().any(|c| l.starts_with(c)) || l.starts_with('#') && !l.starts_with("#include");
-        let gets = ["import", "from ", "use ", "using ", "require", "include", "library(", "open "].iter().any(|w| l.contains(w));
-        !comment && l.contains("holdsup") && (gets || l.trim_end() == "\"holdsup\"")
+        let gets = ["import", "from ", "use ", "using ", "require", "include", "library(", "open ", "extern crate ", "alias ", "holdsup.proofs"].iter().any(|w| l.contains(w));
+        // `h "holdsup"` in the list of imports of a Go file.
+        !comment && l.contains("holdsup") && (gets || l.trim_end().strip_suffix("\"holdsup\"").is_some_and(|b| b.trim_end().chars().all(|c| is_word(c) || c == '.')))
     };
-    let contract = |line: &str| {
-        let l = if inside { line.trim_start_matches([' ', '\t', '[', ',']) } else { line };
+    // Whole imports, which can have several lines, and the names in them.
+    let lines: Vec<&str> = text.lines().collect();
+    let depth = |part: &[&str]| part.iter().flat_map(|l| l.chars()).map(|c| i32::from("({".contains(c)) - i32::from(")}".contains(c))).sum::<i32>();
+    let imports: Vec<String> = (0..lines.len())
+        .filter(|&i| library(lines[i]) && of_holdsup(lines[i]))
+        .map(|i| {
+            let (mut from, mut to) = (i, i + 1);
+            while from > 0 && depth(&lines[from..to]) < 0 {
+                from -= 1;
+            }
+            while to < lines.len() && depth(&lines[from..to]) > 0 {
+                to += 1;
+            }
+            lines[from..to].join(" ")
+        })
+        .collect();
+    let modules: Vec<String> = imports.iter().flat_map(|i| words(i)).collect();
+    let known = |head: &str| of_holdsup(head) || words(head).first().is_some_and(|w| modules.contains(w));
+    // `contract as prove`, `contract: prove`, `prove = h.contract`
+    let first = |s: &str| words(s).into_iter().next();
+    let renamed = imports.iter().flat_map(|i| i.match_indices("contract").map(|(at, w)| i[at + w.len()..].trim_start()).collect::<Vec<_>>());
+    let mut aliases: Vec<String> = renamed.filter_map(|r| ["as ", ":", "=>"].iter().find_map(|a| r.strip_prefix(a)).filter(|r| !r.starts_with(':')).and_then(first)).collect();
+    aliases.extend(lines.iter().filter_map(|l| {
+        let (name, value) = l.split_once('=')?;
+        let head = value.trim_end_matches([';', ' ']).strip_suffix("contract")?.strip_suffix(['.', ':', '\\'])?;
+        if known(head) { words(name).pop() } else { None }
+    }));
+    let calls = |l: &str| {
+        let own = ["contract", "Contract", "CONTRACT"].into_iter().chain(aliases.iter().map(String::as_str));
+        let after = own.filter_map(|w| l.strip_prefix(w));
+        after.into_iter().any(|rest| ["(", "!(", "!{", "! {", " \"", " &", " \\&", " method(", " method "].iter().any(|s| rest.starts_with(s)))
+    };
+    let start = |line: &'_ str| -> String {
+        let l = if inside { line.split_once(" = [").map_or(line, |x| x.1).trim_start_matches([' ', '\t', '[', ',']) } else { line };
         // `/** The price. */ contract(`
         let l = l.strip_prefix("/*").and_then(|l| l.split_once("*/")).map_or(l, |(_, rest)| rest.trim_start());
-        let l = l.strip_prefix("var _ = ").unwrap_or(l);
-        // `h.contract(` and `holdsup.Contract(`
-        let l = l.split_once('.').filter(|(m, _)| !m.is_empty() && m.chars().all(|c| c.is_alphanumeric() || c == '_')).map_or(l, |(_, rest)| rest);
-        let Some(rest) = ["contract", "Contract", "CONTRACT"].iter().find_map(|w| l.strip_prefix(w)) else { return false };
-        ["(", "!(", "!{", "! {", " \"", " &", " \\&", " method(", " method "].iter().any(|s| rest.starts_with(s))
+        l.strip_prefix("var _ = ").unwrap_or(l).to_owned()
     };
-    text.lines().any(library) && (text.lines().any(contract) || dir == "csharp" && csharp_contract(text))
+    // `h.contract(` and `holdsup.Contract(`
+    let contract = |line: &&str| {
+        let l = start(line);
+        calls(&l) || l.split_once('.').is_some_and(|(m, rest)| !m.is_empty() && m.chars().all(is_word) && calls(rest))
+    };
+    // `\Holdsup\contract(` and `Holdsup::contract(` need no import.
+    let by_full_name = |line: &&str| {
+        let l = start(line);
+        let head = l.find("contract").or_else(|| l.find("Contract")).map_or("", |i| &l[..i]);
+        let plain = !head.contains(char::is_whitespace) && !["#", "//", "--"].iter().any(|c| head.starts_with(c));
+        plain && head.ends_with(['.', ':', '\\']) && known(head) && calls(&l[head.len()..])
+    };
+    lines.iter().any(by_full_name)
+        || lines.iter().any(|l| library(l))
+            && (lines.iter().any(contract)
+                || dir == "csharp" && csharp_contract(text, &imports)
+                // Zig's contracts have no word of their own.
+                || dir == "zig" && lines.iter().any(|l| l.trim_start().starts_with("pub const inputs")))
 }
 
 /// Whether there is an annotation `@Contract` from holdsup outside of comments and texts.
@@ -344,8 +417,13 @@ fn java_contract(text: &str) -> bool {
 }
 
 /// Whether there is an attribute `[Proof]` outside of comments and texts.
-fn csharp_contract(text: &str) -> bool {
+fn csharp_contract(text: &str, imports: &[String]) -> bool {
     let code = code_only(text);
+    // `using P = Holdsup.ProofAttribute;`
+    let alias = |i: &String| i.trim_start().strip_prefix("using ").and_then(|i| i.split_once('=')).filter(|x| x.1.contains("Holdsup.Proof")).map(|x| x.0.trim().to_owned());
+    if imports.iter().filter_map(alias).any(|a| code.contains(&format!("[{a}]"))) {
+        return true;
+    }
     code.match_indices("Proof").any(|(i, w)| {
         let before = code[..i].trim_end();
         let before = before.strip_suffix("Holdsup.").unwrap_or(before).trim_end();
@@ -403,7 +481,12 @@ fn skipped_proof(p: &Path, only: Option<&str>, left: &mut usize) -> Option<PathB
     inner.iter().find_map(|d| skipped_proof(d, only, left))
 }
 
-/// `above` are the real places of the project and of the folders on the way to this one. A link back to one of them would lead in circles.
+/// Go builds nothing in folders with these names, unless somebody names the folder.
+fn unbuilt(folder: &Path) -> bool {
+    folder.file_name().is_some_and(|n| n == "testdata" || n.to_string_lossy().starts_with('_'))
+}
+
+/// `above` are the real places of the project, of the folder that was asked for, and of the folders on the way to this one. A link back to one of them would lead in circles.
 fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) -> Result<(), String> {
     if p.is_file() {
         if language_of(p).is_some_and(|l| only.is_none_or(|o| o == l.dir)) {
@@ -424,6 +507,9 @@ fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<Pa
         let to = if link { sys::real(&e.path()).ok() } else { None };
         // CI often keeps caches in the project, and holdsup's own has copies of proof files.
         let cache = crate::work::cache_dir().is_some_and(|c| c.file_name() == Some(&e.file_name()) && sys::real(&c).is_ok_and(|c| sys::real(&e.path()).is_ok_and(|e| e == c)));
+        if link && to.is_none() && !name.starts_with('.') && language_of(&e.path()).is_some_and(|l| only.is_none_or(|o| o == l.dir)) {
+            return Err(format!("`{}` is a link that leads nowhere, so nothing in that proof file would be checked. Repair the link or delete it", sys::slashed(e.path().strip_prefix(&above[0]).unwrap_or(&e.path()))));
+        }
         if name == ".git" || cache || installed(&name) || link && to.as_ref().is_none_or(|to| above.iter().any(|d| d.starts_with(to))) {
             continue;
         }
@@ -441,7 +527,7 @@ fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<Pa
         }
         if e.path().is_dir() || language_of(&e.path()).is_some() {
             walk(&e.path(), only, above, out)?;
-        } else if let Some(l) = misnamed(&e.path(), only) {
+        } else if let Some(l) = misnamed(&e.path(), only).filter(|l| l.dir != "go" || !above[2..].iter().any(|d| unbuilt(d))) {
             let p = above.last().map_or(p, |d| d).join(&*name);
             let p = p.strip_prefix(&above[0]).unwrap_or(&p);
             let proof = name.to_ascii_lowercase().contains("proof");

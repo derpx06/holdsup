@@ -18,7 +18,7 @@ fn tools() -> Json {
     json!([
         tool("check", "Checks contracts for every allowed input, and returns a failing input for each rule that is broken. Runs the project's code.", json!({"path": path}), json!([])),
         tool("explain", "Explains one result in plain language.", json!({"id": {"type": "string", "description": "The `id` of a result of `check`."}}), json!(["id"])),
-        tool("strength", "Plants small bugs in the code, in memory only, and shows the ones that no contract would notice.", json!({"path": path}), json!([])),
+        tool("strength", "Plants small bugs in the code, in memory only, and shows the ones that no contract would notice. The answer for each contract is STRONG, WEAK, UNDECIDED or SKIPPED.", json!({"path": path}), json!([])),
     ])
 }
 

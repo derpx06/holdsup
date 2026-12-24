@@ -20,6 +20,14 @@ class StepsProof {
     ensures("the sum, or it doesn't fit", (long) a + b == (int) (a + b) ? r == a + b : r == Long.MAX_VALUE);
   }
   @Contract static void hour(@Range(min = -1000, max = 1000) int h) { int r = returned(Steps.hour(h)); ensures("0 to 23", r >= 0 && r < 24); }
+  @Contract static void doubled(boolean gift, @Range(min = 1, max = 9) int v) { int r = returned(Steps.doubled(gift, v)); ensures("22 or more", r == (gift ? 2200 + v : (15 + v * 2) * 100 + v * 2)); }
+  @Contract static void halved(boolean gift, @Range(min = 1, max = 9) int v) { float r = returned(Steps.halved(gift, v)); ensures("ten times and once", r == (gift ? 10 + v : (v - 0.5f) * 11)); }
+  @Contract static void chosen(@Range(min = 1, max = 9) int k, @Range(min = 1, max = 9) int v) { int r = returned(Steps.chosen(k, v)); ensures("the sum", r == 15 + v * 2 + k); }
+  @Contract static void kept(boolean gift, @Range(min = 1, max = 9) int v) { int r = returned(new Steps().kept(gift, v)); ensures("the old count", r == 300 + (gift ? 7 : v)); }
+  @Contract static void charged(@Range(min = 0, max = 10) int k, boolean free) { boolean r = returned(Steps.charged(k, free)); ensures("one of them", r == (k > 5 != free)); }
+  @Contract static void both(@Range(min = 0, max = 10) int k, boolean free) { boolean r = returned(Steps.both(k, free)); ensures("both", r == (k > 5 && free)); }
+  @Contract static void either(@Range(min = 0, max = 10) int k, boolean free) { boolean r = returned(Steps.either(k, free)); ensures("either", r == (k > 5 || free)); }
+  @Contract static void last(int x) { int r = returned(Steps.last(x)); ensures("by number", r == (x == Integer.MAX_VALUE - 2 ? 1 : x == Integer.MAX_VALUE ? 2 : x == Integer.MAX_VALUE - 1 ? 3 : 4)); }
   @Contract static void positive(int x) {
     int r = 0;
     try { r = Steps.positive(x); } catch (IllegalArgumentException e) { r = -1; }

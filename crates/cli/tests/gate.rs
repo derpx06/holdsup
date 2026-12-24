@@ -412,3 +412,190 @@ fn rules_that_can_not_be_read_are_not_forgotten() {
         assert!(code == 1 && items.iter().any(|i| i["id"] == "name.proof.ts#low" && i["blocks"] == true), "{items:?}");
     }
 }
+
+/// Verdicts are approved for each rule by its name. So a promise that was proven can't move into a rule that may be UNKNOWN.
+#[test]
+fn a_promise_can_not_move_to_a_rule_that_was_approved_as_less() {
+    let first = ("\"never negative\": (result) => result >= 0,\n    \"at", "\"never negative\": (result) => result === result,\n    \"at");
+    let second = ("result <= price,", "result <= price && result >= 0,");
+    for less in ["UNKNOWN", "TESTED", "BOUNDED"] {
+        let r = Repo::new(&format!("moved-{less}"));
+        // As if the solver had not managed this rule when it was approved.
+        r.edit("holdsup.lock", "at-most-the-price\": \"PROVEN\"", &format!("at-most-the-price\": \"{less}\""));
+        r.git(&["add", "."]);
+        r.git(&["commit", "-q", "-m", less]);
+        // Each rule says the same as before, in other words.
+        r.edit("pay.proof.ts", second.0, "!(result > price) && result === result,");
+        assert_eq!(r.gate(&[]).0, 0);
+        r.write("pay.proof.ts", PROOF);
+        r.edit("pay.proof.ts", first.0, first.1);
+        r.edit("pay.proof.ts", second.0, second.1);
+        let i = r.blocked("changed", Some("same"));
+        assert!(i["message"].as_str().unwrap().contains("\"never negative\""), "{i}");
+    }
+    // Where all of them have to be PROVEN, it doesn't matter which rule says it.
+    let r = Repo::new("moved-proven");
+    r.edit("pay.proof.ts", first.0, first.1);
+    r.edit("pay.proof.ts", second.0, second.1);
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    // The verdict of a rule with a new name was never approved.
+    r.write("pay.proof.ts", &PROOF.replace("at most the price", "not above the price"));
+    r.blocked("changed", Some("same"));
+}
+
+/// A project in Perl, which holdsup can only test. `None` if there is no Perl.
+fn perl(name: &str, rule: &str) -> Option<Repo> {
+    if sys::find("perl").is_none() {
+        assert!(!std::env::var("HOLDSUP_EXPECT").is_ok_and(|e| e.contains("perl")), "Perl has to be here");
+        return None;
+    }
+    let r = Repo::new(name);
+    r.write("Fee.pm", "package Fee;\nour $MAX = 1e9;\nsub fee { my ($n) = @_; return $n * 1000; }\n1;\n");
+    r.write("fee.proof.pl", &format!("use strict;\nuse Holdsup;\nuse Fee;\n# At most $Fee::MAX\ncontract \\&Fee::fee, inputs => [n => integer(0, 100)], ensures => ['at most the maximum' => sub {{ my ($r, %in) = @_; {rule} }}];\n"));
+    r.lock();
+    r.git(&["add", "."]);
+    r.git(&["commit", "-q", "-m", "a fee"]);
+    Some(r)
+}
+
+/// The proof file stays as it is, and its limit comes from the code. holdsup can't read that, so it has to say so.
+#[test]
+fn a_limit_from_another_file_is_shown() {
+    let Some(r) = perl("limit-elsewhere", "$r <= $Fee::MAX") else { return };
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    // Nobody has to look at the rules because of these.
+    r.write("README.md", "A fee.\n");
+    r.write("fee_test.pl", "1;\n");
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    r.edit("Fee.pm", "1e9", "1e12");
+    let (code, items) = r.gate(&[]);
+    assert!(code == 0 && items.len() == 1, "{items:?}");
+    let (id, message) = (items[0]["id"].as_str().unwrap(), items[0]["message"].as_str().unwrap());
+    assert!(id == "fee.proof.pl" && items[0]["blocks"] == false, "{items:?}");
+    for part in ["\"at most the maximum\"", "`Fee::MAX`", "Fee.pm"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    let (_, text) = r.holdsup(&["gate", "--base", "main"]);
+    assert!(text.contains("REVIEW") && !text.contains("Nothing weakens"), "{text}");
+}
+
+/// In Go, the lock only has the rule's own text if holdsup can't read it.
+#[test]
+fn an_unread_rule_in_go_can_take_its_limit_from_another_file() {
+    if sys::find("go").is_none() {
+        assert!(!std::env::var("HOLDSUP_EXPECT").is_ok_and(|e| e.contains("go")), "Go has to be here");
+        return;
+    }
+    let r = Repo::new("go-unread");
+    r.write("go.mod", "module example.com/fee\n\ngo 1.22\n");
+    r.write("fee.go", "package fee\n\nfunc fee(n int) int { return n + 1 }\n");
+    r.write("most.go", "package fee\n\nimport \"strings\"\n\nfunc most() int { return strings.Count(strings.Repeat(\"x\", 100), \"x\") }\n");
+    let proof = |rule: &str| format!("//go:build holdsup\n\npackage fee\n\nimport \"holdsup\"\n\nvar _ = holdsup.Contract(fee, holdsup.Spec{{\n\tInputs: holdsup.Inputs{{\"n\": holdsup.Int(0, 9)}},\n\tEnsures: holdsup.Rules{{\"small\": func(result, n int) bool {{ return {rule} }}}},\n}})\n");
+    let approve = |rule: &str| {
+        r.write("fee_holdsup_test.go", &proof(rule));
+        r.lock();
+        r.git(&["add", "."]);
+        r.git(&["commit", "-q", "-m", rule]);
+    };
+    approve("result <= most()");
+    assert!(std::fs::read_to_string(r.0.join("holdsup.lock")).unwrap().contains("\"unread\""));
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    r.edit("most.go", "100", "1000");
+    let (code, items) = r.gate(&[]);
+    assert!(code == 0 && items.len() == 1 && items[0]["message"].as_str().unwrap().contains("most.go"), "{items:?}");
+    // holdsup reads this one, so it knows.
+    approve("result <= 10");
+    r.edit("most.go", "1000", "2000");
+    assert_eq!(r.gate(&[]), (0, vec![]));
+}
+
+/// Ordinary changes of code must not make a noise where the rules stand on their own.
+#[test]
+fn a_rule_that_names_nothing_else_is_not_shown() {
+    let Some(r) = perl("limit-here", "$r >= 0 && $r <= 1000 * $in{n} && abs($r) == $r") else { return };
+    r.edit("Fee.pm", "return $n * 1000", "return 1000 * $n");
+    assert_eq!(r.gate(&[]), (0, vec![]));
+}
+
+/// The lock is in a folder below, so nothing would be protected here.
+#[test]
+fn a_gate_above_the_folder_of_the_lock() {
+    let r = Repo::new("above");
+    let gate = |r: &Repo, more: &[&str]| r.holdsup(&[&["gate", "--base", "main"], more].concat());
+    let sub = |name: &str| {
+        std::fs::create_dir_all(r.0.join(name)).unwrap();
+        Repo(r.0.join(name))
+    };
+    let files = ["pay.ts", "pay.proof.ts", "package.json", "holdsup.lock"];
+    let one = sub("one");
+    for f in files {
+        std::fs::rename(r.0.join(f), one.0.join(f)).unwrap();
+    }
+    // The change itself moves the lock down, and is checked in the old place. The contracts have other names there.
+    assert_eq!(gate(&r, &[]).0, 1);
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "moved"]);
+    let (code, text) = gate(&r, &[]);
+    assert!(code == 3 && text.contains("one/holdsup.lock"), "{code} {text}");
+    assert_eq!(gate(&one, &[]).0, 0);
+    // Another project of the same repository starts with holdsup.
+    let two = sub("two");
+    two.write("package.json", "{\"type\": \"module\"}\n");
+    two.write("pay.ts", CODE);
+    two.write("pay.proof.ts", PROOF);
+    let (code, text) = gate(&two, &[]);
+    assert!(code == 0 && text.contains("no holdsup.lock yet"), "{code} {text}");
+    two.lock();
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "two"]);
+    let (code, text) = gate(&r, &[]);
+    assert!(code == 3 && text.contains("one/holdsup.lock") && text.contains("two/holdsup.lock"), "{code} {text}");
+    // The change moves a project to another folder, where the base has no lock.
+    std::fs::rename(&one.0, r.0.join("three")).unwrap();
+    let three = Repo(r.0.join("three"));
+    let (code, text) = gate(&three, &[]);
+    assert!(code == 3 && text.contains("one/holdsup.lock"), "{code} {text}");
+    // Only a person can let that pass.
+    let (code, text) = gate(&three, &["--allow-contract-changes"]);
+    assert!(code == 0 && text.contains("one/holdsup.lock"), "{code} {text}");
+}
+
+/// `main` has to be the branch. Git itself would take the tag.
+#[test]
+fn a_tag_can_not_take_the_place_of_the_base() {
+    let r = Repo::new("tag");
+    let head = |r: &Repo| {
+        let o = Command::new("git").current_dir(&r.0).args(["rev-parse", "HEAD"]).output().unwrap();
+        String::from_utf8(o.stdout).unwrap().trim().to_owned()
+    };
+    let approved = head(&r);
+    r.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    r.git(&["checkout", "-q", "-b", "change"]);
+    r.edit("pay.proof.ts", "result >= 0,\n    \"at", "result >= -1,\n    \"at");
+    r.lock();
+    r.git(&["commit", "-q", "-a", "-m", "weaker"]);
+    r.blocked("changed", Some("weaker"));
+    let gate = |base: &str| r.holdsup(&["gate", "--base", base]);
+    let refused = |base: &str, other: &str| {
+        let (code, text) = gate(base);
+        assert!(code == 3 && text.contains(other) && !text.contains("fetch"), "{base}: {code} {text}");
+    };
+    // A tag for the same commit changes nothing.
+    r.git(&["update-ref", "refs/tags/main", "main"]);
+    assert_eq!(gate("main").0, 1);
+    r.git(&["update-ref", "refs/tags/main", "HEAD"]);
+    refused("main", "refs/tags/main");
+    refused("main~0", "refs/tags/main");
+    let (code, text) = gate("refs/heads/main");
+    assert!(code == 1 && text.contains(&approved[..7]) && text.contains("refs/heads/main"), "{code} {text}");
+    // A branch of one's own can be called like the one of the server.
+    r.git(&["branch", "origin/main"]);
+    refused("origin/main", "refs/heads/origin/main");
+    r.git(&["branch", "-D", "origin/main"]);
+    r.git(&["update-ref", "refs/tags/origin/main", "HEAD"]);
+    refused("origin/main", "refs/tags/origin/main");
+    r.git(&["update-ref", &format!("refs/tags/{}", &approved[..8]), "HEAD"]);
+    refused(&approved[..8], &approved);
+    // The same goes for what `--changed` leaves out.
+    assert_eq!(r.holdsup(&["check", "--changed", "--base", "main"]).0, 3);
+}

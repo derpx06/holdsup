@@ -70,7 +70,9 @@ pub struct Real {
 pub enum RunError {
     /// The function did not finish in time.
     Timeout,
-    /// The process died, for example by running out of memory or stack.
+    /// It ran out of memory. holdsup sets the limit, so that says nothing about the function.
+    Memory,
+    /// The process died, for example by running out of stack.
     Died(String),
     /// The program doesn't follow the protocol.
     Protocol(String),
@@ -80,6 +82,7 @@ impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RunError::Timeout => write!(f, "it did not finish in time"),
+            RunError::Memory => write!(f, "it ran out of memory. holdsup allows {} GB", MEMORY_MB >> 10),
             RunError::Died(m) => write!(f, "the process running it stopped: {m}"),
             RunError::Protocol(m) => write!(f, "{m}"),
         }
@@ -91,6 +94,20 @@ const SETUP_TIME: Duration = Duration::from_secs(120);
 
 /// Enough for a compiler or a virtual machine, and too little to bring the computer to a stop.
 pub const MEMORY_MB: u64 = 3 << 10;
+
+/// Whether the last words of a program say that it had no memory left.
+fn no_memory(said: &str) -> bool {
+    ["ut of memory", "ut Of Memory", "OutOfMemory", "MemoryError", "ot enough memory", "annot allocate memory", "Allowed memory size", "eap exhausted", "memory allocation of "].iter().any(|w| said.contains(w))
+}
+
+/// The same for an error that the program caught. Only the kind of error counts, or the whole message where the language has no kinds: a message
+/// of the user's can be about the memory of something else.
+fn caught_no_memory(threw: &str) -> bool {
+    let kind = threw.split(':').next().unwrap_or_default().trim();
+    ["MemoryError", "OutOfMemoryException", "Out_of_memory"].iter().any(|w| kind.ends_with(w))
+        || ["not enough memory", "Out of Memory"].contains(&threw.trim())
+        || threw.contains("rror: cannot allocate vector of size ")
+}
 
 impl Runner {
     pub fn new(cmd: RunnerCommand) -> Self {
@@ -176,7 +193,11 @@ impl Runner {
                 self.stop();
                 Err(RunError::Timeout)
             }
-            Err(RecvTimeoutError::Disconnected) => Err(RunError::Died(self.stop())),
+            Err(RecvTimeoutError::Disconnected) => {
+                let killed = self.live.as_mut().is_some_and(|l| l.process.killed());
+                let said = self.stop();
+                Err(if self.cmd.limit_memory && (killed || no_memory(&said)) { RunError::Memory } else { RunError::Died(said) })
+            }
         }
     }
 
@@ -198,6 +219,9 @@ impl Program for Runner {
         }
         let allowed = r.get("allowed").and_then(Json::as_bool).ok_or_else(odd)?;
         let threw = r.get("threw").and_then(Json::as_str).map(str::to_owned);
+        if self.cmd.limit_memory && threw.as_deref().is_some_and(caught_no_memory) {
+            return Err(RunError::Memory);
+        }
         let returned = r.get("returned").cloned();
         if allowed && threw.is_some() == returned.is_some() {
             return Err(odd());

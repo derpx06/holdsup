@@ -3,6 +3,7 @@ mod gate;
 mod langs;
 mod launch;
 mod mcp;
+mod names;
 mod repro;
 mod setup;
 mod show;
@@ -34,7 +35,8 @@ Usage: holdsup check [PATH...]     check every proof file, or only those under P
 Options:
   --json             print one JSON document
   --inputs N         how many inputs to run for each contract, where inputs are run
-  --timeout SECONDS  time limit for each question to the solver
+  --timeout SECONDS  time limit for each question to the solver. If it is more than 5, your functions also get that long
+                     for each input, except in C, C++, Java and Rust, where that stays 5
   --allow-contract-changes
                      for `gate`: list changed contracts, but don't block on them. Only for a run that a person approved
   --changed          for `check`: only what differs from the last commit, or from `--base REF`
@@ -46,7 +48,8 @@ Options:
   --no-cache         ask the solver everything again
   --debug            print the translated program, and keep the solver's input in .holdsup/debug
 
-Exit codes: 0 everything is proven. 1 something is broken, or checks nothing. 2 something is not decided. 3 an error.";
+Exit codes: 0 everything is proven. 1 something is broken, or checks nothing. 2 something is not decided. 3 an error.
+`strength` ends with 0 only if every contract that it measured is STRONG, and with 2 otherwise. `explain` ends with 0 for any result that it can explain, also a broken one.";
 
 fn fail(msg: impl std::fmt::Display) -> ! {
     eprintln!("holdsup: {msg}");
@@ -166,7 +169,7 @@ fn compare(a: Args) {
         if lang.frontend.is_empty() {
             continue;
         }
-        let p = lang.read(&root, &files).unwrap_or_else(|e| fail(e));
+        let p = lang.read(&root, &files, a.timeout).unwrap_or_else(|e| fail(e));
         differences.extend(p.errors.iter().map(|e| json!({"file": e.file, "line": e.line, "error": e.message})));
         let mut runner = Runner::new(p.runner);
         for (i, c) in p.module.contracts.iter().enumerate() {
@@ -212,18 +215,20 @@ fn check(a: Args) {
     let found = match &set.changed {
         None => found,
         Some(base) => {
-            let (found, n) = work::only_changed(found, &set.root, base).unwrap_or_else(|e| fail(e));
+            let (found, n) = work::only_changed(found, &set, base).unwrap_or_else(|e| fail(e));
             left_out = n;
             found
         }
     };
     let w = work::run(found, &set).unwrap_or_else(|e| fail(e));
-    let code = if w.errors.is_empty() { exit_code(w.reports.iter().map(|r| r.verdict).filter(|v| !a.accept.contains(v))) } else { 3 };
+    // Where holdsup's model and the real program disagree, holdsup has a mistake. Nobody can settle for that.
+    let accepted = |r: &Report| a.accept.contains(&r.verdict) && r.tool_bug.is_none();
+    let code = if w.errors.is_empty() { exit_code(w.reports.iter().filter(|r| !accepted(r)).map(|r| r.verdict)) } else { 3 };
     if a.json {
         // `ok` and `message` are for the libraries, so that they all judge and explain a result in the same way.
         let result = |r: &Report| {
             let mut j = r.to_json();
-            j["ok"] = json!(r.verdict == Verdict::Proven || a.accept.contains(&r.verdict));
+            j["ok"] = json!(r.verdict == Verdict::Proven || accepted(r));
             j["message"] = json!(show::message(r));
             j
         };
@@ -280,14 +285,20 @@ fn explain(a: Args) {
         let errors: Vec<String> = w.errors.iter().map(|e| format!("  {}:{}: {}", e.file, e.line, e.message)).collect();
         fail(format!("there is no result `{id}`. These exist in that file:\n{}", [near, errors].concat().join("\n")));
     }
+    // It explains, and judges nothing: `check` has the exit codes for that. But a file with errors was not read as a whole.
+    for e in &w.errors {
+        eprintln!("holdsup: {}:{}: {}", e.file, e.line, e.message);
+    }
+    let code = if w.errors.is_empty() { 0 } else { 3 };
     if a.json {
         let st = show::Style { color: false };
         let all: Vec<_> = hits.iter().map(|r| json!({"result": r.to_json(), "explanation": explain::text(r, st)})).collect();
-        println!("{:#}", json!({"schema": 1, "exit": 0, "results": all}));
+        println!("{:#}", json!({"schema": 1, "exit": code, "results": all}));
     } else {
         let st = show::Style::detect();
         hits.iter().for_each(|r| println!("{}", explain::text(r, st)));
     }
+    exit(code)
 }
 
 fn replay(a: Args) {
@@ -297,7 +308,7 @@ fn replay(a: Args) {
         [id, input] => (id.clone(), serde_json::from_str(input).unwrap_or_else(|e| not_json(e))),
         _ => fail("replay needs the id of a rule and an input as JSON"),
     };
-    let r = repro::replay(&settings(&a).root, &id, &input).unwrap_or_else(|e| fail(e));
+    let r = repro::replay(&settings(&a).root, &id, &input, a.timeout).unwrap_or_else(|e| fail(e));
     let code = i32::from(matches!(r, repro::Again::Fails(_)));
     if a.json {
         let (repro::Again::Holds(j) | repro::Again::Fails(j)) = &r;
@@ -325,8 +336,7 @@ fn strength(a: Args) {
     let set = settings(&a);
     let found = langs::find(&set.root, &a.paths, None).unwrap_or_else(|e| fail(e));
     let results = strength::run(found, &set).unwrap_or_else(|e| fail(e));
-    let missed: usize = results.iter().map(|r| r.missed.len()).sum();
-    let code = if missed > 0 { 2 } else { 0 };
+    let code = strength::exit_code(&results);
     if a.json {
         println!("{:#}", json!({"schema": 1, "exit": code, "results": results.iter().map(strength::Strength::to_json).collect::<Vec<_>>()}));
     } else {
@@ -339,15 +349,17 @@ fn strength(a: Args) {
 
 fn gate(a: Args) {
     let Some(base) = &a.base else { fail("gate needs `--base`, the branch that the change goes into, such as `--base origin/main`") };
-    let (items, _) = gate::gate(&settings(&a), base, a.allow_contract_changes).unwrap_or_else(|e| fail(e));
+    let (items, compared) = gate::gate(&settings(&a), base, a.allow_contract_changes).unwrap_or_else(|e| fail(e));
     let blocked = items.iter().filter(|i| i.blocks).count();
     let code = i32::from(blocked > 0);
     if a.json {
-        println!("{:#}", json!({"schema": 1, "exit": code, "items": items.iter().map(gate::Item::to_json).collect::<Vec<_>>()}));
+        println!("{:#}", json!({"schema": 1, "exit": code, "base": {"name": compared.name, "commit": compared.commit}, "items": items.iter().map(gate::Item::to_json).collect::<Vec<_>>()}));
     } else {
         let st = show::Style::detect();
         items.iter().for_each(|i| println!("{}", i.text(st)));
-        println!("{}", if blocked > 0 { format!("Blocked by {blocked} of these. A person has to approve a change of contracts, or the code has to be fixed.") } else { "Nothing weakens an approved contract.".into() });
+        println!("{}", st.dim(&format!("Compared with {}, commit {}", compared.name, compared.commit.get(..12).unwrap_or(&compared.commit))));
+        let unsure = items.iter().any(|i| i.kind != "new");
+        println!("{}", if blocked > 0 { format!("Blocked by {blocked} of these. A person has to approve a change of contracts, or the code has to be fixed.") } else if unsure { "Nothing is blocked. But some of what is marked REVIEW could weaken an approved contract, so a person should read that.".into() } else { "Nothing weakens an approved contract.".into() });
     }
     exit(code)
 }

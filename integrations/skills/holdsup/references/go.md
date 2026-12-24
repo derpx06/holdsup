@@ -20,7 +20,7 @@ var _ = holdsup.Contract(applyDiscount, holdsup.Spec{
 })
 ```
 
-- **Ranges:** `Int(min, max)`, `Uint(min, max)` for limits above the largest `int64`, `Float`, `Whole` (floats without a fraction), `OneOf("a", "b")`, `Slice(item, min, max)`, `Array(item)`,
+- **Ranges:** `Int(min, max)`, `Uint(min, max)` for limits above the largest `int64`, `Float`, `Whole` (floats without a fraction, never -0), `OneOf("a", "b")`, `Slice(item, min, max)`, `Array(item)`,
   `Struct(holdsup.Fields{"Balance": holdsup.Int(0, 100)})`. `Any()` is every value of the type, also of a whole struct
 - **Rules are Go code:** `int64` wraps around in them as in the function. With unbounded inputs, `balance - result >= -overdraft` can itself overflow.
   Give the inputs real limits, or write a helper that checks before it adds

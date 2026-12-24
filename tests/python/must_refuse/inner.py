@@ -135,20 +135,6 @@ def returns_a_function(n):
     return lambda: n
 
 
-def one_of_two(n):
-    if n > 2:
-        f = lambda: 1
-    else:
-        f = lambda: 2
-    return f()
-
-
-def given_twice(n):
-    f = lambda: 1
-    f = lambda: 2
-    return f()
-
-
 def inner_generator(n):
     def numbers():
         yield n

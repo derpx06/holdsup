@@ -395,6 +395,35 @@ fn a_proof_file_with_a_wrong_name_is_an_error() {
         ("fee_proof.r", "library(holdsup)\ncontract(fee, inputs = list())\n"),
         ("fee_proof.ex", "import Holdsup\ncontract &Shop.fee/1, inputs: []\n"),
         ("fee.jl", "using Holdsup\ncontract(fee; inputs = ())\n"),
+        // By its full name, which needs no import in these languages.
+        ("fee.php", "<?php\n\\Holdsup\\contract('fee', inputs: []);\n"),
+        ("fee2.php", "<?php\nuse Holdsup as H;\nH\\contract('fee', inputs: []);\n"),
+        ("Fee.pm", "package Fee;\nHoldsup::contract(\\&fee, inputs => []);\n1;\n"),
+        ("fee.R", "holdsup::contract(fee, inputs = list())\n"),
+        ("fee.rs", "holdsup::contract!(fee, {});\n"),
+        ("fee.exs", "Holdsup.contract &Shop.fee/1, inputs: []\n"),
+        ("Fees.kt", "val fees = holdsup.proofs {\n    contract(\"fee\") {\n"),
+        ("Fee.scala", "object Fees extends holdsup.Proofs:\n  contract(\"fee\") {\n"),
+        ("fee.ml", "let () =\n  Holdsup.contract \"fee\" (fun c -> ())\n"),
+        ("Fee2.cs", "static class Fees {\n    [Holdsup.Proof]\n    static void Fee() => Holdsup.Proofs.Contract(Shop.Fee);\n"),
+        ("fee.cjs", "require(\"holdsup\").contract(off, {});\n"),
+        // Under another name.
+        ("d.ts", "import { contract as prove, int } from \"holdsup\";\nprove(off, { inputs: {}, ensures: {} });\n"),
+        ("e.ts", "import {\n  contract as prove,\n  int,\n} from 'holdsup';\nprove(off, { inputs: {}, ensures: {} });\n"),
+        ("d.cjs", "const { contract: prove } = require(\"holdsup\");\nprove(off, {});\n"),
+        ("e.mjs", "import * as h from \"holdsup\";\nconst prove = h.contract;\nprove(off, {});\n"),
+        ("fees.py", "from holdsup import (\n    contract as prove,\n    ints,\n)\nprove(off, inputs={}, ensures={})\n"),
+        ("fees.php", "<?php\nuse function Holdsup\\contract as prove;\nprove('fee', inputs: []);\n"),
+        ("fees.rs", "use holdsup::contract as prove;\nprove!(fee, {});\n"),
+        ("fees.jl", "using Holdsup: contract as prove\nprove(fee; inputs = ())\n"),
+        ("Alias.kt", "import holdsup.contract as prove\nval fees = proofs {\n    prove(\"fee\") {\n"),
+        ("fee.lua", "local prove = require(\"holdsup\").contract\nprove(fee, {})\n"),
+        ("fees.ex", "alias Holdsup, as: H\nH.contract &Shop.fee/1, inputs: []\n"),
+        ("Fee.hs", "module Fee where\nimport qualified Holdsup as H\nfees = [ H.contract \"fee\" $ do\n  ]\n"),
+        ("Fee3.cs", "using P = Holdsup.ProofAttribute;\nstatic class Fees {\n    [P]\n    static void Fee() => Holdsup.Proofs.Contract(Shop.Fee);\n"),
+        ("fees_test.go", "package shop\nimport (\n\t. \"holdsup\"\n)\nvar _ = Contract(fee, Spec{})\n"),
+        ("fees.c", "# include <holdsup.h>\nCONTRACT(fee) {\n}\n"),
+        ("fee.zig", "const h = @import(\"holdsup\");\npub const fee = struct {\n    pub const inputs = .{ .n = h.int(i32, 0, 9) };\n};\n"),
     ] {
         std::fs::write(d.join(name), text).unwrap();
         let (code, out, err) = holdsup(&d, &["check"]);
@@ -407,6 +436,13 @@ fn a_proof_file_with_a_wrong_name_is_an_error() {
         ("fee.h", "#include <holdsup.h>\nCONTRACT(fee) {\n}\n"),
         ("Text.cs", "using Holdsup;\n// [Proof]\nclass Text { string s = \"[Proof]\"; }\n"),
         ("run.test.ts", "import { checkContracts } from \"holdsup/vitest\";\ncheckContracts(\"src\");\nconst contract = 1;\ncontract + 1;\n"),
+        // Contracts of another kind, next to something else from holdsup.
+        ("law.ts", "import { contract as prove } from \"./law\";\nimport { int } from \"holdsup\";\nprove(int(0, 9));\n"),
+        ("law.php", "<?php\nuse function Law\\contract as prove;\nuse function Holdsup\\int;\nprove(int(0, 9));\n\\Law\\contract(1);\n"),
+        ("Law.pm", "package Law;\n# Holdsup::contract(fee)\n#Holdsup::contract(fee)\nLaw::contract(1);\n1;\n"),
+        ("law.R", "law::contract(1)\n# holdsup::contract(fee)\n"),
+        ("law2.py", "import law as holdsup_law\nprove = law.contract\nprove(1)\n"),
+        ("ranges.zig", "const h = @import(\"holdsup\");\npub const money = h.int(i32, 0, 9);\n"),
         ("contracts_test.go", "package shop\nimport \"holdsup/holdsuptest\"\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t) }\n"),
     ] {
         std::fs::write(d.join(name), text).unwrap();
@@ -417,6 +453,137 @@ fn a_proof_file_with_a_wrong_name_is_an_error() {
     std::fs::write(d.join("proof_of_work.py"), "def contract(x):\n    return x\n").unwrap();
     std::fs::write(d.join("proofs.md"), text).unwrap();
     assert_eq!(holdsup(&d, &["check"]).0, 1);
+}
+
+/// Go never builds what is in `testdata`, so a contract in there is only an example.
+#[test]
+fn a_contract_in_the_test_data_of_go_is_no_proof_file() {
+    let d = project("testdata");
+    let text = "package shop\nimport \"holdsup\"\nvar _ = holdsup.Contract(fee, holdsup.Spec{})\n";
+    for (folder, below) in [("inner/testdata", 1), ("inner/_old/deep", 1), ("inner/data", 3)] {
+        std::fs::create_dir_all(d.join(folder)).unwrap();
+        let file = d.join(folder).join("contracts_test.go");
+        std::fs::write(&file, text).unwrap();
+        let (code, out, err) = holdsup(&d, &["check"]);
+        assert_eq!(code, below, "{folder}: {out}{err}");
+        // Named by the user, it is meant.
+        let (code, _, err) = holdsup(&d, &["check", folder]);
+        assert!(code == 3 && err.contains("contracts_test.go"), "{folder}: {code} {err}");
+        std::fs::remove_file(&file).unwrap();
+    }
+    // Other languages have no such rule.
+    std::fs::write(d.join("inner/testdata/fee.pm"), "use Holdsup;\ncontract \\&fee, inputs => [];\n").unwrap();
+    assert_eq!(holdsup(&d, &["check"]).0, 3);
+}
+
+/// A link that leads nowhere is a proof file that nobody checks.
+#[test]
+#[cfg(unix)]
+fn a_link_to_a_proof_file_that_is_gone_is_an_error() {
+    use std::os::unix::fs::symlink;
+    let d = project("dangling");
+    symlink("nowhere/fee.proof.ts", d.join("fee.proof.ts")).unwrap();
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 3 && err.contains("`fee.proof.ts`") && err.contains("link"), "{code} {out}{err}");
+    // Not of the language that is asked for, and what Emacs leaves next to a file that somebody is editing.
+    assert_eq!(holdsup(&d, &["check", "--language", "python"]).0, 1);
+    std::fs::remove_file(d.join("fee.proof.ts")).unwrap();
+    symlink("me@computer.1234:5678", d.join(".#price.proof.ts")).unwrap();
+    symlink("nowhere", d.join("notes")).unwrap();
+    assert_eq!(holdsup(&d, &["check"]).0, 1);
+}
+
+/// Two rules with one name: the verdict of one would stand for both, or one of them would not even be tried.
+#[test]
+fn two_rules_with_one_name_are_an_error() {
+    let expected = std::env::var("HOLDSUP_EXPECT").unwrap_or_default();
+    for (program, file, code, proof) in [
+        ("perl", "fee.proof.pl", ("Fee.pm", "package Fee;\nsub fee { return $_[0] - 5 }\n1;\n"), "use Holdsup;\nuse Fee;\n# 'in range' => 1\ncontract \\&Fee::fee, inputs => [n => integer(0, 9)],\n  ensures => ['in range' => sub { my ($r) = @_; $r >= 0 }, 'NAME' => sub { my ($r) = @_; $r <= 100 }];\n"),
+        ("ruby", "fee_proof.rb", ("fee.rb", "def fee(n) = n - 5\n"), "require \"holdsup\"\nrequire_relative \"fee\"\n# \"in range\" => 1\ncontract method(:fee), inputs: { n: int(0, 9) },\n  ensures: { \"in range\" => ->(r) { r >= 0 }, \"NAME\" => ->(r) { r <= 100 } }\n"),
+        ("php", "fee.proof.php", ("fee.php", "<?php\nfunction fee(int $n): int { return $n - 5; }\n"), "<?php\nuse function Holdsup\\{contract, int};\nrequire_once __DIR__ . '/fee.php';\n// 'in range' => 1\ncontract('fee', inputs: ['n' => int(0, 9)],\n  ensures: ['in range' => fn($r) => $r >= 0, 'NAME' => fn($r) => $r <= 100]);\n"),
+        ("lua", "fee_proof.lua", ("fee.lua", "return { fee = function(n) return n - 5 end }\n"), "local h = require \"holdsup\"\nlocal m = require \"fee\"\n-- [\"in range\"] = 1\nh.contract(m.fee, { inputs = { n = h.int(0, 9) },\n  ensures = { [\"in range\"] = function(r) return r >= 0 end, [\"NAME\"] = function(r) return r <= 100 end } })\n"),
+    ] {
+        if sys::find(program).is_none() {
+            assert!(!expected.contains(program), "{program} has to be here");
+            continue;
+        }
+        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("commands-twice-{program}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(code.0), code.1).unwrap();
+        std::fs::write(d.join(file), proof.replace("NAME", "in range")).unwrap();
+        let (code, out, err) = holdsup(&d, &["check"]);
+        assert!(code == 3 && err.contains("\"in range\""), "{program}: {code} {out}{err}");
+        // With names of their own, one of them is broken.
+        std::fs::write(d.join(file), proof.replace("NAME", "below")).unwrap();
+        assert_eq!(holdsup(&d, &["check"]).0, 1, "{program}");
+    }
+}
+
+/// A slow function is no broken one, and the limit can be raised.
+#[test]
+fn a_slow_function_gets_more_time_with_timeout() {
+    if sys::find("perl").is_none() {
+        assert!(!std::env::var("HOLDSUP_EXPECT").is_ok_and(|e| e.contains("perl")), "Perl has to be here");
+        return;
+    }
+    let d = project("slow");
+    // Once is enough.
+    std::fs::write(d.join("Slow.pm"), "package Slow;\nmy $slept;\nsub f { my ($n) = @_; select(undef, undef, undef, 6) if !$slept++; return $n; }\n1;\n").unwrap();
+    std::fs::write(d.join("slow.proof.pl"), "use Holdsup;\nuse Slow;\ncontract \\&Slow::f, inputs => [n => integer(0, 100)], ensures => ['same' => sub { my ($r, %in) = @_; $r == $in{n} }];\n").unwrap();
+    let (code, out, err) = holdsup(&d, &["check", "slow.proof.pl", "--inputs", "3"]);
+    assert!(code == 2 && out.contains("UNKNOWN") && out.contains("5 seconds") && out.contains("--timeout"), "{code} {out}{err}");
+    let (code, out, err) = holdsup(&d, &["check", "slow.proof.pl", "--inputs", "3", "--timeout", "20"]);
+    assert!(code == 2 && out.contains("TESTED") && !out.contains("UNKNOWN"), "{code} {out}{err}");
+    // A small limit for the solver is none for the code.
+    std::fs::write(d.join("Slow.pm"), "package Slow;\nmy $slept;\nsub f { my ($n) = @_; select(undef, undef, undef, 1.5) if !$slept++; return $n; }\n1;\n").unwrap();
+    let (code, out, err) = holdsup(&d, &["check", "slow.proof.pl", "--inputs", "3", "--timeout", "1"]);
+    assert!(code == 2 && out.contains("TESTED") && !out.contains("UNKNOWN"), "{code} {out}{err}");
+}
+
+/// holdsup's model and the real program disagree. That is a mistake in holdsup, and nobody can settle for it.
+#[test]
+fn a_disagreement_with_the_real_program_is_never_accepted() {
+    let d = project("disagree");
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"];
+        assert!(Command::new("git").current_dir(&d).args(id).args(args).output().unwrap().status.success(), "{args:?}");
+    };
+    for f in ["price.ts", "price.proof.ts"] {
+        std::fs::remove_file(d.join(f)).unwrap();
+    }
+    std::fs::write(d.join("price.py"), "def off(price: int, cut: int) -> int:\n    return max(0, price - cut)\n").unwrap();
+    std::fs::write(d.join(".gitignore"), "library/\n").unwrap();
+    assert_eq!(holdsup(&d, &["lock"]).0, 0);
+    // The approved verdicts are the worst that can be approved.
+    let lock = std::fs::read_to_string(d.join("holdsup.lock")).unwrap().replace("\"PROVEN\"", "\"UNKNOWN\"");
+    std::fs::write(d.join("holdsup.lock"), lock).unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "approved"]);
+    assert_eq!(holdsup(&d, &["gate", "--base", "main"]).0, 0);
+
+    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/python/holdsup");
+    let library = std::path::absolute(d.join("library")).unwrap();
+    std::fs::create_dir_all(library.join("holdsup")).unwrap();
+    for f in std::fs::read_dir(&real).unwrap().map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
+        std::fs::copy(&f, library.join("holdsup").join(f.file_name().unwrap())).unwrap();
+    }
+    std::fs::rename(library.join("holdsup/_frontend.py"), library.join("holdsup/_real.py")).unwrap();
+    std::fs::write(
+        library.join("holdsup/_frontend.py"),
+        "import json, os, subprocess, sys\nreal = os.path.join(os.path.dirname(os.path.abspath(__file__)), '_real.py')\nout = json.loads(subprocess.run([sys.executable, '-I', real, *sys.argv[1:]], stdout=subprocess.PIPE, check=True).stdout)\nfor f in out['module']['functions']:\n    if '#off@' in f['name']:\n        f['body'] = [{'return': {'int': '7'}}]\nprint(json.dumps(out))\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("HOLDSUP_LIBRARY", format!("python={}", library.display())).args(args).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (code, text) = run(&["check", "--json", "--accept", "UNKNOWN"]);
+    assert!(code == 2 && text.contains("\"tool_bug\"") && text.contains("\"ok\": false"), "{code} {text}");
+    let (code, text) = run(&["lock"]);
+    assert!(code == 3 && text.contains("UNKNOWN price_proof.py#off/never-negative"), "{code} {text}");
+    assert_eq!(run(&["gate", "--base", "main"]).0, 1);
 }
 
 /// A lock that is made on a Mac must hold in CI on Linux, although the report names the system that the code is built for.
@@ -471,14 +638,15 @@ fn a_lock_does_not_depend_on_the_system() {
     for f in ["price.proof.ts", "price_proof.py"] {
         std::fs::remove_file(d.join(f)).unwrap();
     }
-    let lock = |arch: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("GOARCH", arch).env("GOFLAGS", "-mod=mod").arg("lock").output().unwrap();
+    let lock = |flags: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("CGO_ENABLED", "0").env("GOFLAGS", flags).arg("lock").output().unwrap();
         assert!(out.status.success(), "{out:?}");
         std::fs::read_to_string(d.join("holdsup.lock")).unwrap()
     };
-    let one = lock("amd64");
-    assert!(one.contains("int has 64 bits") && !one.contains("amd64"), "{one}");
-    assert_eq!(one, lock("arm64"));
+    // Another processor would do, too, but only a few computers can run its programs.
+    let one = lock("-mod=mod");
+    assert!(one.contains("int has 64 bits") && !one.contains("without cgo"), "{one}");
+    assert_eq!(one, lock("-mod=mod -tags=other"));
     let (_, out, _) = holdsup(&d, &["check", "half_holdsup_test.go"]);
     assert!(out.contains("the code is built for "), "{out}");
 }

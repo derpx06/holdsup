@@ -72,15 +72,6 @@ def call(f):
     return f()
 
 
-def changes_while_it_is_mapped(xs):
-    f = abs
-    n = 0
-    for x in map(f, xs):
-        f = lambda v: v
-        n += x
-    return n
-
-
 def gives_a_function(x):
     return abs
 

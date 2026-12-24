@@ -5,9 +5,31 @@ It never uses the cache, and never reads the approved contracts from the propose
 
 | It finds | Exit code |
 |---|---|
-| Nothing that weakens an approved contract. New contracts are listed | 0 |
+| Nothing that weakens an approved contract. New contracts are listed, and so is what a person should read, with `REVIEW` | 0 |
 | A broken, contradictory or failing contract; a contract that is gone, changed, or points to another function; a result worse than the approved one | 1 |
-| It could not do its work | 3 |
+| It could not do its work. Also if `REF` can mean two different commits, or has its `holdsup.lock` in another folder than this one | 3 |
+
+It says which commit it compared with. If a branch and a tag are both called `main`, write `refs/heads/main`.
+
+A repository can have several locks. Run the gate in each folder that has one. A change that moves or deletes a lock needs a person's approval, and so does a first lock
+above or below one that is there. `--allow-contract-changes` then lets it pass.
+
+## What it can't see
+
+| Languages | What the lock has | What only gets a `REVIEW` line |
+|---|---|---|
+| TypeScript, JavaScript, Python | The logic of each rule. For a rule that is `UNKNOWN` because it can't be read: its text, the text of all code that it uses, and a fingerprint of the proof file | Nothing. A file or a setting that such a rule reads while it runs is not noticed |
+| Go | The same, but for a rule that can't be read only its own text and the fingerprint | Any change of the project, if there is such a rule |
+| C, C++, Java, Rust, and all languages that can only be tested: Ruby, PHP, Lua, Perl, C#, Kotlin, Dart, Elixir, Swift, Julia, R, Scala, OCaml, Haskell and Zig | A fingerprint of the proof file | A change of the project, if the proof file uses a name that isn't its own, such as `Fee::MAX` in `$r <= $Fee::MAX` |
+
+In the last row, the proof file can stay as it is while its limit gets weaker in `Fee.pm`. Then `gate` names the rule, the name and the files that
+changed. It doesn't block, because most changes of code have nothing to do with the limit. **So write limits into the proof file as numbers.** Then an
+edit of them needs approval, and other changes don't get a line.
+
+`gate` finds these names by the look of the words, without knowing the language. If it can't take a file apart, for example because of a regular
+expression or a heredoc, it says so and shows the line each time. It doesn't notice a function of yours that has the name of a common one, such as `abs`
+or `max`, a method that is called like one, a limit with the name of the function that the contract is about, or code that changes what an operator does. Changes of tests and of `.md`, `.rst` and `.adoc` files don't count,
+unless the proof file names the test.
 
 ## Set up GitHub
 

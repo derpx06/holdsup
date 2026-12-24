@@ -31,7 +31,7 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
     };
     let start = |program: &Path, args: Vec<String>| -> Result<Output, String> {
         // With any other language, Java can't read or print every name.
-        let o = sys::output(sys::clean(program, &["HOME", "JAVA_HOME"]).args(args).current_dir(s.root).env(UTF8.0, UTF8.1), 0, Some(COMPILE));
+        let o = sys::output(sys::clean(program, &["HOME", "JAVA_HOME", "HOLDSUP_CLASSPATH"]).args(args).current_dir(s.root).env(UTF8.0, UTF8.1), 0, Some(COMPILE));
         let o = o.map_err(|e| format!("can't start `{}`: {e}", program.display()))?.ok_or_else(|| format!("`{}` did not finish", program.display()))?;
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         Ok(Output { code: o.status.code(), out: text(&o.stdout), err: text(&o.stderr) })
@@ -97,7 +97,7 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
             line: x["line"].as_u64().unwrap_or(1) as u32,
             inputs: vec![],
             requires: rules("requires").iter().map(|(n, t)| rule(n, t)).collect(),
-            ensures: vec![],
+            ensures: rules("ensures").iter().map(|(n, t)| rule(n, t)).collect(),
             may_fail: None,
             unroll: x["unroll"].as_u64().unwrap_or(16) as usize,
             timeout_ms: 0,
@@ -107,15 +107,6 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
             let name = p[0].as_str().unwrap_or("").to_owned();
             let d = vir::parse_domain(&p[1]).map_err(|e| fail(format!("the range for `{name}` of `{label}`: {e}")))?;
             c.inputs.push((name, d));
-        }
-        // One rule can be checked in several places. `sites` says which rule each place is about.
-        let mut sites = Vec::new();
-        for (n, t) in rules("ensures") {
-            let at = c.ensures.iter().position(|r| r.name == n).unwrap_or(c.ensures.len());
-            if at == c.ensures.len() {
-                c.ensures.push(rule(&n, &t));
-            }
-            sites.push(at);
         }
 
         if let Some(visit) = s.visit {
@@ -154,6 +145,7 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
         for from in j["compiled"].as_array().into_iter().flatten().filter_map(Json::as_str) {
             assumptions.push(format!("the program uses the compiled classes that are in `{}` now", relative(Path::new(from), s.root)));
         }
+        assumptions.push(format!("the program runs on Java {}, as it does here", j["java"]));
         assumptions.push("there is enough memory and stack, `assert` is switched on, and no other thread changes the values".into());
         assumptions.push("JBMC is correct".into());
 
@@ -170,7 +162,7 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
         let bodies: Vec<&Name> = facts.methods.iter().filter(|n| code.has_body(n) && !code.added.contains_key(n)).collect();
         let marks: Vec<String> = bodies.iter().flat_map(|n| places.get(n)).flatten().flat_map(|p| [1, 2].map(|k| format!("java::holdsup.Marks.p{p}:()V.assertion.{k}"))).collect();
         let unmarked = bodies.iter().filter(|n| !places.contains_key(n)).count();
-        let kind = |id: &str, _: &str| classify(&sites, id);
+        let kind = |id: &str, _: &str| classify(c.ensures.len(), id);
         let name = |mut items: Vec<Item>| {
             items.iter_mut().for_each(|i| i.trace = named(&c.inputs, std::mem::take(&mut i.trace)));
             items
@@ -188,7 +180,8 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
         // Those for which it has an input, and the real function was run with that.
         let shown = RefCell::new(BTreeSet::new());
         let answer = || {
-            let mut items = prove(&jbmc, &args, s.root, limit, &kind)?;
+            // After the first line, JBMC shows its own view of the code.
+            let mut items = prove(&jbmc, &args, s.root, limit, &kind).map_err(|e| e.lines().next().unwrap_or("").to_owned())?;
             // If something can fail, no other rule is proven anyway.
             if !items.iter().any(|i| i.status == Status::Fails && i.kind == Kind::Fault) {
                 let ways: Vec<Item> = items.iter().filter(|i| i.status == Status::Fails).map(|i| place(Status::Fails, i.trace.clone())).collect();
@@ -348,8 +341,13 @@ fn text(p: &Path) -> String {
 }
 
 fn jdk(name: &str) -> Result<PathBuf, String> {
-    let home = std::env::var_os("JAVA_HOME").and_then(|h| sys::in_folder(&Path::new(&h).join("bin"), name));
-    home.or_else(|| on_path(name)).ok_or_else(|| format!("`{name}` is not installed. Checking Java needs a JDK, version 17 or newer. Put it on your PATH or set JAVA_HOME"))
+    // Not another one if it isn't in there: a program can do something else on each version.
+    if let Some(home) = std::env::var_os("JAVA_HOME").filter(|h| !h.is_empty()) {
+        return sys::in_folder(&Path::new(&home).join("bin"), name).ok_or_else(|| {
+            format!("JAVA_HOME says `{}`, but there is no `{name}` in it. Checking Java needs a JDK, version 17 or newer. If your tests run on a Java without a compiler, run them on a JDK", home.display())
+        });
+    }
+    on_path(name).ok_or_else(|| format!("`{name}` is not installed. Checking Java needs a JDK, version 17 or newer. Put it on your PATH or set JAVA_HOME"))
 }
 
 /// JBMC's models of `java.lang`. Their licence is the GPL with the Classpath exception, so holdsup only looks for them.
@@ -383,9 +381,9 @@ fn named(inputs: &[(String, Domain)], trace: Vec<(String, u64)>) -> Vec<(String,
     names.into_iter().zip(trace).filter_map(|(n, t)| Some((n?, t.1))).collect()
 }
 
-fn classify(sites: &[usize], id: &str) -> Kind {
+fn classify(rules: usize, id: &str) -> Kind {
     if let Some(m) = id.strip_prefix("java::holdsup.Rules.").and_then(|m| m.split(':').next()).filter(|_| id.contains(".assertion.")) {
-        let site = |p: &str| sites.get(m.strip_prefix(p)?.parse::<usize>().ok()?).copied();
+        let site = |p: &str| m.strip_prefix(p)?.parse::<usize>().ok().filter(|i| *i < rules);
         if m == "call" {
             return Kind::ReachesCall;
         }

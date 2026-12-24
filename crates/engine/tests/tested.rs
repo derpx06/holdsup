@@ -77,9 +77,39 @@ fn a_program_can_not_take_all_the_memory() {
     // An Intel Mac at GitHub had not even touched it all after 20 seconds.
     let mut r = Runner::new(RunnerCommand { limit_memory: true, apart: false, program: sys::python(), args, cwd: ".".into(), env: vec![], timeout: Duration::from_secs(120), setup: None });
     match r.call("c", &json!({})) {
-        Ok(r) => assert_eq!(r.threw.as_deref(), Some("MemoryError")),
-        Err(RunError::Died(_)) if cfg!(target_os = "macos") => {}
-        Err(e) => panic!("{e}"),
+        Err(RunError::Memory) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_function_without_memory_is_not_broken() {
+    // holdsup sets the limit, so reaching it says nothing about the function.
+    let mut p = Fake(|x| if x > 0 { Err(RunError::Memory) } else { Ok(Real { returned: Some(json!(0)), threw: None, rules: vec![("e".into(), true)], ..threw() }) }, 0);
+    let r = test_program(&[contract()], &mut p, 1000, 1);
+    assert_eq!((r[0].verdict, r[1].verdict), (Verdict::Unknown, Verdict::Unknown), "{r:?}");
+    assert!(r[0].input.is_none() && r[0].reason.as_ref().unwrap().contains("ran out of memory. holdsup allows 3 GB"), "{r:?}");
+}
+
+#[test]
+fn a_program_says_that_it_has_no_memory() {
+    let run = |limit_memory, code: &str| {
+        let args = vec!["-I".to_owned(), "-c".to_owned(), format!("import os, sys\ninput()\n{code}")];
+        Runner::new(RunnerCommand { limit_memory, apart: false, program: sys::python(), args, cwd: ".".into(), env: vec![], timeout: Duration::from_secs(60), setup: None }).call("c", &json!({}))
+    };
+    let caught = |m: &str| format!("print('{{\"allowed\": true, \"threw\": \"{m}\"}}', flush=True)");
+    assert_eq!(run(true, "sys.exit('fatal error: runtime: out of memory')"), Err(RunError::Memory));
+    assert_eq!(run(true, &caught("java.lang.OutOfMemoryError: Java heap space")), Err(RunError::Memory));
+    // Messages of the user's own, and a program that limits itself.
+    assert!(matches!(run(true, &caught("not enough memory on the device")), Ok(r) if r.threw.is_some()));
+    assert!(matches!(run(true, &caught("ValueError: not enough memory")), Ok(r) if r.threw.is_some()));
+    assert_eq!(run(true, &caught("not enough memory")), Err(RunError::Memory));
+    assert_eq!(run(true, &caught("Error: cannot allocate vector of size 74.5 Gb")), Err(RunError::Memory));
+    assert!(matches!(run(true, &caught("Error: the printer is out of memory")), Ok(r) if r.threw.is_some()));
+    assert_eq!(run(false, "sys.exit('out of memory')"), Err(RunError::Died("out of memory".into())));
+    assert_eq!(run(true, "sys.exit('stack overflow')"), Err(RunError::Died("stack overflow".into())));
+    if cfg!(unix) {
+        assert_eq!(run(true, "os.kill(os.getpid(), 9)"), Err(RunError::Memory));
     }
 }
 

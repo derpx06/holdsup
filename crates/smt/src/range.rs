@@ -241,7 +241,15 @@ pub fn of_op(op: Op, args: &[&Range], result: &Type) -> Range {
             let end = |x: f64| num_traits::FromPrimitive::from_f64(x);
             Range::Int(end(a.lo.ceil()), end(a.hi.floor()))
         }
-        ([Range::F64(_)], Type::Bv { .. }) => full(result),
+        // Cut off at the point. What doesn't fit wraps around, and NaN and the infinities give 0.
+        ([Range::F64(a)], Type::Bv { bits, signed }) => {
+            let (min, max) = bv_bounds(*bits, *signed);
+            let end = |x: f64| num_traits::FromPrimitive::from_f64(x.trunc());
+            match (end(a.lo), end(a.hi)) {
+                (Some(lo), Some(hi)) if !a.nan && min <= lo && hi <= max => Range::Int(Some(lo), Some(hi)),
+                _ => full(result),
+            }
+        }
         ([Range::Int(lo, hi), rest @ ..], Type::Int | Type::Bv { .. }) => {
             let a = (lo.clone(), hi.clone());
             let b = match rest {

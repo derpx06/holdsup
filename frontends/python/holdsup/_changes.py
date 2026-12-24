@@ -140,7 +140,9 @@ class Source:
             elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
                 up = self.above[n]
                 plain = isinstance(up, ast.Assign) and n in up.targets or isinstance(up, (ast.AnnAssign, ast.NamedExpr)) and up.target is n
-                add(n.id, up.value or OTHER if plain or isinstance(up, ast.AugAssign) else UNKNOWN)
+                # A lambda with a name is like a `def`.
+                named = plain and isinstance(up.value, ast.Lambda) and self.places[up] is self.tree
+                add(n.id, ("function", file, n.id) if named else up.value or OTHER if plain or isinstance(up, ast.AugAssign) else UNKNOWN)
             elif isinstance(n, (ast.MatchAs, ast.MatchStar, ast.MatchMapping, ast.ExceptHandler)):
                 if name := getattr(n, "name", None) or getattr(n, "rest", None):
                     add(name, UNKNOWN)
@@ -351,7 +353,10 @@ class Changes:
                     self.size += len(text)
                 if self.size > PARSED:
                     self.cut = "there is too much code"
-                self.parsed[file] = Source(file, text) if ours or self.size <= PARSED else None
+                    if not ours:
+                        # The next proof file can load it.
+                        return None
+                self.parsed[file] = Source(file, text)
             except (SyntaxError, ValueError, OSError, RecursionError, MemoryError):
                 self.parsed[file] = None
                 self.unread.add(file)

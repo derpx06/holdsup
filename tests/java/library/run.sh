@@ -60,6 +60,47 @@ expect "a plain test fails without looking at the result" fail "BROKEN: discount
 printf '#!/bin/sh\necho too deep >&2\nkill -ABRT $$\n' > "$dir/dies"
 chmod +x "$dir/dies"
 [ -n "$exe" ] || expect "an engine that crashes fails" fail "holdsup stopped without a result: too deep" PROOFS=good HOLDSUP_BIN="$dir/dies"
+# The proof has to be about the Java and the classes of the tests, not about what is on PATH.
+printf '#!/bin/sh\ncase "$HOLDSUP_CLASSPATH" in /*/test-classes:/*/classes:*) [ -x "$JAVA_HOME/bin/java" ] && echo "all there" >&2 ;; esac\n' > "$dir/looks"
+chmod +x "$dir/looks"
+[ -n "$exe" ] || expect "the engine gets the Java and the class path of the tests" fail "holdsup stopped without a result: all there" PROOFS=good HOLDSUP_BIN="$dir/looks"
+for script in holdsup.cmd "holdsup.BAT. ."; do
+  cp "$dir/looks" "$dir/$script"
+  expect "a script for Windows is not started ($script)" fail "HOLDSUP_BIN has to be holdsup.exe itself, not a script" PROOFS=good HOLDSUP_BIN="$dir/$script"
+done
+mkdir "$dir/shadow"
+sed 's/Math.max(0, price - off)/price - off/' "$here/project/src/main/java/shop/Shop.java" > "$dir/shadow/Shop.java"
+javac --release 17 -d "$dir/shadow" "$dir/shadow/Shop.java"
+tests() { maven --offline test -Dtest=PlainTest -Dmaven.test.additionalClasspath="$dir/shadow"; }
+expect "another class with the same name in the class path of the tests fails" fail "the two are not the same" PROOFS=src/test/java
+# A jar can have other classes for each version of Java. The tests can run on another one than the build.
+for jvm in /usr/lib/jvm/java-17* ${JAVA_HOME_17_X64:-}; do
+  [ -x "$jvm/bin/javac" ] || continue
+  [ "$(java -XshowSettings:properties -version 2>&1 | sed -n 's/ *java.specification.version = //p')" -gt 17 ] || break
+  mkdir -p "$dir/rates/old" "$dir/rates/new" "$dir/project/rated"
+  echo 'package rates; public class Rates { public static int fee(int price) { return price - 100; } }' > "$dir/rates/Rates.java"
+  javac --release 17 -d "$dir/rates/old" "$dir/rates/Rates.java"
+  sed 's/price - 100/Math.max(0, price - 100)/' "$dir/rates/Rates.java" > "$dir/rates/new/Rates.java"
+  javac --release 18 -d "$dir/rates/new" "$dir/rates/new/Rates.java"
+  rm "$dir/rates/new/Rates.java"
+  jar --create --file "$dir/project/rated/rates.jar" -C "$dir/rates/old" . --release 18 -C "$dir/rates/new" .
+  cat > "$dir/project/rated/FeeProof.java" <<'END'
+// holdsup: -cp rates.jar
+import static holdsup.Holdsup.*;
+
+import holdsup.*;
+
+class FeeProof {
+  @Contract static void fee(@Range(min = 0, max = 1000) int price) { int r = returned(rates.Rates.fee(price)); ensures("never negative", r >= 0); }
+}
+END
+  tests() { maven --offline test -Dtest=PlainTest; }
+  expect "on the newer Java it holds" pass "Tests run: 1, Failures: 0" PROOFS=rated
+  tests() { maven --offline test -Dtest=PlainTest -Djvm="$jvm/bin/java"; }
+  expect "on the older Java of the tests it doesn't" fail "BROKEN: " PROOFS=rated
+  break
+done
+tests() { maven --offline test -Dtest=PlainTest; }
 mkdir "$dir/project/other"
 sed 's/ShopProof/TaxContracts/' "$here/project/broken/ShopProof.java" > "$dir/project/other/TaxContracts.java"
 cp "$here/project/good/Shop.java" "$here/project/good/ShopProof.java" "$dir/project/other"

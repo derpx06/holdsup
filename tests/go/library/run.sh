@@ -49,7 +49,8 @@ expect "unless it is accepted" pass 'UNKNOWN: '
 project 'max(0, price-cut)' ', "BROKEN"'
 expect "only three verdicts can be accepted" fail '--accept needs BOUNDED, TESTED or UNKNOWN'
 project 'max(0, price-cut)' ''
-HOLDSUP_BIN=/nowhere/holdsup expect "a missing engine fails" fail "engine was not found"
+(export HOLDSUP_BIN=/nowhere/holdsup; expect "a missing engine fails" fail "engine was not found") || exit 1
+(export HOLDSUP_BIN=/nowhere/holdsup.Cmd; expect "a script fails, because cmd.exe can take a folder for a command" fail "has to be holdsup.exe itself") || exit 1
 sed 's/cut int) bool/cut string) bool/' shop_holdsup_test.go > t && mv ./t shop_holdsup_test.go
 expect "a contract that is written wrongly fails" fail 'shop_holdsup_test.go:'
 rm ./shop_holdsup_test.go
@@ -97,8 +98,8 @@ printf '//go:build !prod\n\npackage shop\n\nfunc rate() int { return 1 }\n' > su
 printf '//go:build prod\n\npackage shop\n\nfunc rate() int { return -1 }\n' > sub/prod.go
 again "without a tag" pass ""
 again "build tags are passed on" fail 'BROKEN: off(' -tags prod
-GOFLAGS="$GOFLAGS -tags=prod" again "tags in GOFLAGS" fail 'BROKEN: off('
-GOFLAGS="$GOFLAGS -tags=prod" again "tags that are taken back" pass "" -tags=
+(export GOFLAGS="$GOFLAGS -tags=prod"; again "tags in GOFLAGS" fail 'BROKEN: off(') || exit 1
+(export GOFLAGS="$GOFLAGS -tags=prod"; again "tags that are taken back" pass "" -tags=) || exit 1
 again "a word that looks like a flag" pass "" -skip mod
 again "or like another one" pass "" -run 'TestContracts|overlay'
 again "one rule can be chosen with -run" pass "PASS: TestContracts/" -v -run TestContracts/never-negative
@@ -106,7 +107,7 @@ if [ "$(go env CGO_ENABLED)" = 1 ]; then
   printf '//go:build race\n\npackage shop\n\nfunc rate() int { return -1 }\n' > sub/prod.go
   sed 's/!prod/!race/' sub/dev.go > t && mv ./t sub/dev.go
   again "-race is passed on" fail 'BROKEN: off(' -race
-  GOFLAGS="$GOFLAGS -race" again "-race that is taken back" pass "" -race=false
+  (export GOFLAGS="$GOFLAGS -race"; again "-race that is taken back" pass "" -race=false) || exit 1
 fi
 rm ./sub/prod.go
 
@@ -127,8 +128,11 @@ case $(uname -s) in Linux | Darwin)
 esac
 again "-gcflags can take checks away" fail "was given -gcflags" -gcflags=-B
 again "but not these" pass "" -gcflags='all=-N -l'
-again "only the last of these is known later" fail "more than one -gcflags" -gcflags=all=-B -gcflags=example.com/none=-N
-again "however it is written" fail "more than one -gcflags" --gcflags all=-B -gcflags -N
+# Windows doesn't say how `go test` was called. There, the ID of the test is what tells.
+other='was built from other code, or with other settings'
+case $(uname -s) in Linux | Darwin) several='more than one -gcflags' ;; *) several=$other ;; esac
+again "only the last of these is known later" fail "$several" -gcflags=all=-B -gcflags=example.com/none=-N
+again "however it is written" fail "$several" --gcflags all=-B -gcflags -N
 case $(uname -s) in Linux | Darwin)
   printf '#!/bin/sh\n"$@"\n' > "$dir.out/run" && chmod +x "$dir.out/run"
   again "-exec doesn't hide the others" fail "was given -overlay" -exec "'$dir.out/run'" -overlay "$dir.out/overlay.json"
@@ -157,7 +161,6 @@ export GOFLAGS="$flags"
 sed "s/import (/import (\n\t_ \"example.com\/rate\"/" gate/gate_test.go > t && mv ./t gate/gate_test.go
 go test -c -o ./gate/built -modfile=other.mod ./gate
 if out=$(cd gate && ./built 2>&1); then got=pass; else got=fail; fi
-other='was built from other code, or with other settings'
 case $got-$out in fail-*"$other"*) echo "ok: a test that was built from other modules" ;; *) echo "WRONG: a test from other modules passed: $out"; exit 1 ;; esac
 rm ./gate/built ./sub/dev.go
 # built NAME pass|fail TEXT [FLAG]...: builds the test in gate/, and runs it by itself.
@@ -184,10 +187,12 @@ mkdir "$dir.out/away" && mv ./gate/built "$dir.out/away/"
 if (cd "$dir.out/away" && ./built > /dev/null 2>&1); then echo "WRONG: a test without its code passed"; exit 1; fi
 echo "ok: a test without its code"
 again "-cover" pass "coverage:" -cover
-again "-coverpkg" pass "" -coverpkg=./...
-GOFLAGS="$GOFLAGS -coverpkg=./..." again "-coverpkg in GOFLAGS" pass "coverage:"
+case $(uname -s) in Linux | Darwin)
+  again "-coverpkg" pass "" -coverpkg=./...
+  again "-trimpath and -ldflags" pass "" -trimpath -ldflags=-w ;;
+esac
+(export GOFLAGS="$GOFLAGS -coverpkg=./..."; again "-coverpkg in GOFLAGS" pass "coverage:") || exit 1
 again "a profile" pass "" -cpuprofile "$dir.out/cpu" -o "$dir.out/built"
-again "-trimpath and -ldflags" pass "" -trimpath -ldflags=-w
 if out=$(go test ./gate/gate_test.go ./gate/one.go 2>&1); then echo "WRONG: a test of single files passed"; exit 1; fi
 case $out in *'was given the names of files'*) echo "ok: single files" ;; *) echo "WRONG: $out"; exit 1 ;; esac
 rm ./two.json ./gate/one.go
@@ -208,7 +213,7 @@ rm ./gate/main_test.go
 mkdir early && printf 'package early\n\nimport "os"\n\nfunc init() {\n\tos.Setenv("GOFLAGS", "-mod=mod")\n\tos.Setenv("PATH", "")\n\tos.Chdir("/")\n}\n' > early/early.go
 printf 'package gate\n\nimport (\n\t_ "example.com/shop/early"\n\t"holdsup/holdsuptest"\n\t"testing"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, `%s`) }\n' "$dir" > gate/gate_test.go
 again "an import that changes the settings" pass ""
-GOFLAGS="$GOFLAGS -modfile=other.mod" again "doesn't hide them" fail BROKEN
+(export GOFLAGS="$GOFLAGS -modfile=other.mod"; again "doesn't hide them" fail BROKEN) || exit 1
 rm -r ./early
 
 # What a proof says about how the code is built.
@@ -219,17 +224,17 @@ noted() { # NAME TEXT [CHECK_ARGUMENT]...
 }
 noted "the version of a module" "example.com/rate is $dir.out/rate1"
 mkdir vendored && cp -r "$dir.out/rate1/." vendored/ && sed "s#=> .*/rate1\"#=> ./vendored#" go.mod > near.mod
-GOFLAGS="$GOFLAGS -modfile=near.mod" noted "by its place in the project" "example.com/rate is ./vendored"
+(export GOFLAGS="$GOFLAGS -modfile=near.mod"; noted "by its place in the project" "example.com/rate is ./vendored") || exit 1
 rm -r ./vendored ./near.mod
 printf '//go:build cgo && !race && go1.24 && !goexperiment.none\n\npackage shop\n' > sub/built.go
 noted "no setting that doesn't matter" "$(go env GOOS)/$(go env GOARCH), with" sub
-CGO_ENABLED=0 noted "cgo and the like, if a file depends on them" "$(go env GOARCH), without cgo, without race, with" sub
-GOFLAGS="$GOFLAGS '-tags=a,b' '-ldflags=-s -w'" noted "flags with quotes" ", with the tags a,b, with" sub
+(export CGO_ENABLED=0; noted "cgo and the like, if a file depends on them" "$(go env GOARCH), without cgo, without race, with" sub) || exit 1
+(export GOFLAGS="$GOFLAGS '-tags=a,b' '-ldflags=-s -w'"; noted "flags with quotes" ", with the tags a,b, with" sub) || exit 1
 rm ./sub/built.go
 cp "$dir.out/rate1/go.mod" "$dir.out/rate.mod"
 printf 'module example.com/rate\n\ngo 1.16\n' > "$dir.out/rate1/go.mod"
 printf '// +build !cgo\n\npackage rate\n\nfunc init() {}\n' > "$dir.out/rate1/old.go"
-CGO_ENABLED=0 noted "an old line for this, too" "$(go env GOARCH), without cgo" sub
+(export CGO_ENABLED=0; noted "an old line for this, too" "$(go env GOARCH), without cgo" sub) || exit 1
 rm "$dir.out/rate1/old.go" && mv "$dir.out/rate.mod" "$dir.out/rate1/go.mod"
 cp "$dir.out/before.mod" go.mod
 
@@ -240,7 +245,7 @@ if command -v git > /dev/null; then
   git init -q . && git add . && git -c user.name=a -c user.email=a@example.com commit -qm a
   noted "nothing has changed" "Not checked: 1 proof files" --changed
   printf 'go 1.24\n\nuse "%s"\n' "$dir" > "$dir.out/alone.work"
-  GOFLAGS='' GOWORK="$dir.out/alone.work" noted "a go.work that git doesn't know" "PROVEN  never negative" --changed
+  (export GOFLAGS='' GOWORK="$dir.out/alone.work"; noted "a go.work that git doesn't know" "PROVEN  never negative" --changed) || exit 1
   rm -rf ./.git
 fi
 project 'price - cut' ''
@@ -282,8 +287,8 @@ printf '//go:build prod\n\npackage shop\n\nfunc rate() int { return 1 }\n' > pro
 printf 'package shop\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M) {\n\tos.Setenv("GOFLAGS", "-overlay=dev.json")\n\tos.Setenv("GOWORK", "off")\n\tos.Exit(m.Run())\n}\n' > main_test.go
 expect "settings that change later" fail 'BROKEN: off('
 noted "a tag that nobody set" "$(go env GOARCH), without the tag prod"
-GOFLAGS="$GOFLAGS -tags=prod" noted "and one that somebody did" "$(go env GOARCH), with the tags prod
-"
+(export GOFLAGS="$GOFLAGS -tags=prod"; noted "and one that somebody did" "$(go env GOARCH), with the tags prod
+") || exit 1
 rm ./dev.go ./prod.go ./main_test.go
 
 # The folder, too. In the other one, all is well.
@@ -498,6 +503,145 @@ case $("$HOLDSUP_BIN" check order --json 2>&1) in
   *) echo "WRONG: the order of calls was not checked"; "$HOLDSUP_BIN" check order; exit 1 ;;
 esac
 rm -r ./order
+
+# Everything that chooses files or flags is named.
+rm -rf ./tagged && mkdir tagged
+printf 'package tagged\n\nfunc one(n int) int { return 1 }\n' > tagged/a.go
+printf '//go:build holdsup\n\npackage tagged\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(one, holdsup.Spec{Inputs: holdsup.Inputs{"n": holdsup.Any()}, Ensures: holdsup.Rules{"one": func(r, n int) bool { return r == 1 }}})\n' > tagged/a_holdsup_test.go
+printf '//go:build !acme.prod && go1.20 && !goexperiment.none && !amd64.v4\n\npackage tagged\n' > tagged/dot.go
+noted "a tag with a dot" "without the tag acme.prod, " tagged
+rm ./tagged/dot.go
+for f in a.s a.h a.c a.swig; do
+  printf '//go:build prod\n\n' > tagged/$f
+  noted "a tag in a file such as $f" "without the tag prod" tagged
+  rm "./tagged/$f"
+done
+printf '//go:build only_tests\n\npackage tagged\n' > tagged/b_test.go
+noted "but not one in a test" "$(go env GOOS)/$(go env GOARCH)
+" tagged
+rm ./tagged/b_test.go
+if [ "$(go env CGO_ENABLED)" = 1 ]; then
+  printf 'package tagged\n\n/*\n#cgo CFLAGS: -DLIMIT=1\n#cgo !linux,prod CFLAGS: -ULIMIT -DLIMIT=2\n\t#cgo (dev && !linux) LDFLAGS: -lm\n#include <stdio.h>\n*/\nimport "C"\n\nconst limit = C.LIMIT\n' > tagged/c.go
+  noted "tags for the flags of C" "with cgo, without the tags dev, prod" tagged
+  rm ./tagged/c.go
+fi
+rm -r ./tagged
+
+# Go lets a function go this deep. The proof file is one from before the last ones.
+project 'price' ''
+printf 'package shop\n\nfunc down(n int) int {\n\tif n <= 0 {\n\t\treturn 0\n\t}\n\treturn down(n-1) + 1\n}\n\nfunc off(price, cut int) int { return down(5_000_000) }\n' > shop.go
+noted "a deep recursion" "2 tested" --try --inputs 2 .
+project 'max(0, price-cut)' ''
+
+# Windows can't replace a program that runs.
+(cd "$root/frontends/go" && GOFLAGS= go test -count=1 ./cmd/holdsup-go ./internal/script)
+echo "ok: replacing files that are in use"
+
+# A project can ask for a newer Go than the installed one. Then that one has to read it.
+sed 's/^go 1.24$/go 1.99/' go.mod > t && mv ./t go.mod
+(export GOTOOLCHAIN=local; noted "a Go that isn't there" "go.mod requires go >= 1.99 (running go 1.") || exit 1
+sed 's/^go 1.99$/go 1.24/' go.mod > t && mv ./t go.mod
+# Before 1.27, Go didn't notice a bad index in an array of a generic type if only its length counts.
+mkdir sized
+printf 'package sized\n\nfunc count[A ~[3]int](i int) int { return len(make([]A, 2)[i]) }\n' > sized/a.go
+printf '//go:build holdsup\n\npackage sized\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(count[[3]int], holdsup.Spec{Inputs: holdsup.Inputs{"i": holdsup.Int(0, 3)}, MayPanic: func(i int) bool { return i > 1 }, Ensures: holdsup.Rules{"in range": func(r, i int) bool { return i < 2 }}})\n' > sized/a_holdsup_test.go
+case $(go env GOVERSION) in
+  go1.2[0-6]*) noted "an array that is skipped" "can skip this array" sized ;;
+  *) noted "an array that isn't skipped" "2 proven" sized ;;
+esac
+rm -r ./sized
+
+# Go puts such a Go into its folder for modules, where it doesn't let anybody replace a file. Here, it is the installed one.
+mkdir -p "$dir.out/modules" "$dir.out/plain/sub" && cp -R "$root/frontends/go" "$dir.out/modules/holdsup"
+if ln -s "$(go env GOROOT)" "$dir.out/modules/go" 2>/dev/null && [ -L "$dir.out/modules/go" ]; then
+  (
+    GOROOT=$dir.out/modules/go GOMODCACHE=$dir.out/modules; export GOROOT GOMODCACHE
+    trap 'chmod u+w "$dir.out/modules"' EXIT
+    chmod a-w "$dir.out/modules"
+    expect "a project with a Go from the folder for modules" pass '--- PASS: TestContracts/shop_holdsup_test.go#off:never-negative'
+    project 'price-cut' ''
+    expect "and a broken rule" fail 'returned -1'
+    project 'max(0, price-cut)' ''
+    sed "s,$root/frontends/go,$dir.out/modules/holdsup," go.mod > t && cp go.mod "$dir.out/kept" && cat ./t > go.mod
+    expect "holdsup itself is there" pass '--- PASS: TestContracts/shop_holdsup_test.go#off:never-negative'
+    cat "$dir.out/kept" > go.mod && rm ./t
+    cd "$dir.out/plain"
+    export GOFLAGS=
+    sed 's/import "holdsup"/import (\n\tother "holdsup"\n\t"holdsup"\n)\n\nvar all = other.Any()/; s/holdsup.Int(0, 1_000_000)}/all}/' "$dir/shop_holdsup_test.go" > shop_holdsup_test.go
+    sed 's/package shop/package main/' shop_holdsup_test.go > sub/main_holdsup_test.go
+    printf 'package shop\n\nfunc off(price, cut int) int {\n\tif price < 0 || cut < 0 || price < cut {\n\t\treturn 0\n\t}\n\treturn price - cut\n}\n' > shop.go
+    sed 's/package shop/package main/' shop.go > sub/main.go && printf '\nfunc main() {}\n' >> sub/main.go
+    for v in 1.18 1.24; do
+      printf 'module example.com/plain\n\ngo %s\n' $v > go.mod
+      noted "a module that says go $v" "4 proven" --no-cache
+    done
+    out=$("$HOLDSUP_BIN" compare) || { echo "WRONG: compare: $out"; exit 1; }
+    case $out in "2 contracts"*" 0 differences") echo "ok: compare" ;; *) echo "WRONG: compare: $out"; exit 1 ;; esac
+    printf 'module example.com/dep\n\ngo 1.24\n' > "$dir.out/modules.mod" && mkdir ../dep && mv "$dir.out/modules.mod" ../dep/go.mod
+    printf 'package dep\n\nconst None = 0\n' > ../dep/d.go
+    sed 's/return 0/return dep.None/; s,^package shop,package shop\n\nimport "example.com/dep",' shop.go > t && mv ./t shop.go
+    printf 'go 1.24\n\nuse (\n\t.\n\t../dep\n)\n' > go.work
+    noted "a go.work" "4 proven" --no-cache
+    printf 'go 1.24\n\nuse ../dep\n' > go.work
+    noted "a go.work without the module" "go.work" --no-cache
+    rm ./go.work
+    printf '\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ../dep\n' >> go.mod
+    go mod vendor
+    noted "a vendor folder" "4 proven" --no-cache
+    mkdir zz_holdsup
+    noted "a folder with the name that we need" "zz_holdsup has a name that holdsup needs for itself" --no-cache
+  )
+  [ "$(ls "$dir.out/modules")" = "$(printf 'go\nholdsup')" ] || { echo "WRONG: something was written into the folder for modules"; exit 1; }
+else
+  echo "SKIPPED: a Go in the folder for modules, because there are no links here"
+fi
+if [ "$(go env GOOS)" = linux ]; then
+  mkdir -p "$dir.out/older/holdsup"
+  (cd "$root/frontends/go" && GOFLAGS= go build -ldflags "-X runtime.buildVersion=go1.21" -o "$dir.out/older/reader" ./cmd/holdsup-go)
+  read=$(XDG_CACHE_HOME=$dir.out/older "$dir.out/older/reader" "$root/frontends/go" frontend "$dir" "$dir/shop_holdsup_test.go")
+  case "$read-$(go version "$dir.out/older/holdsup/"holdsup-go-*)" in
+    *'never negative'*-*": $(go env GOVERSION)") echo "ok: a reader that an older Go built" ;;
+    *) echo "WRONG: a reader that an older Go built"; echo "$read"; ls "$dir.out/older/holdsup"; exit 1 ;;
+  esac
+fi
+
+# What is in vendor/ is what Go reads.
+mkdir "$dir.out/copied" "$dir.out/copied/dep" "$dir.out/copied/app"
+(
+  cd "$dir.out/copied"
+  printf 'module example.com/dep\n\ngo 1.24\n' > dep/go.mod
+  printf 'package dep\n\nconst One = 1\n' > dep/d.go
+  cd app
+  printf 'module example.com/app\n\ngo 1.24\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ../dep\n' > go.mod
+  printf 'package app\n\nimport "example.com/dep"\n\nfunc one(n int) int { return dep.One }\n' > a.go
+  printf '//go:build holdsup\n\npackage app\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(one, holdsup.Spec{Inputs: holdsup.Inputs{"n": holdsup.Any()}, Ensures: holdsup.Rules{"one": func(r, n int) bool { return r == 1 }}})\n' > a_holdsup_test.go
+  export GOFLAGS=
+  noted "a module that isn't copied" "example.com/dep is ../dep"
+  go mod vendor
+  noted "one that is" "example.com/dep is ./vendor/example.com/dep"
+  printf 'package dep\n\nconst One = 2\n' > vendor/example.com/dep/d.go
+  noted "and the copy is read" "BROKEN"
+  rm -r ./vendor
+  printf 'go 1.24\n\nuse (\n\t.\n\t../dep\n)\n' > go.work
+  noted "another module of a go.work" "example.com/dep is ../dep, with go.work"
+  printf 'go 1.24\n\nuse .\n' > go.work
+  go work vendor
+  noted "with a copy" "example.com/dep is ./vendor/example.com/dep, with go.work"
+)
+
+# Where Go may round once instead of twice, a product or quotient has no result that is known.
+if [ "$(go env GOARCH)" = amd64 ]; then
+  mkdir fused
+  printf 'package fused\n\nfunc middle(lo, hi float64) float64 { return lo/2 + hi/2 }\nfunc assigned(lo, hi float64) float64 { lo /= 2; return lo + 1 }\nfunc apart(lo, hi float64) float64 { return float64(lo/2) + float64(hi*2) }\nfunc cut(lo, hi float64) float64 { return float64(uint64(lo*hi)) }\n' > fused/a.go
+  for f in middle assigned apart cut; do
+    printf '//go:build holdsup\n\npackage fused\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(%s, holdsup.Spec{Inputs: holdsup.Inputs{"lo": holdsup.Float(0, 9), "hi": holdsup.Float(0, 9)}, Ensures: holdsup.Rules{"not negative": func(r, lo, hi float64) bool { return r >= 0 }}})\n' $f > fused/${f}_holdsup_test.go
+  done
+  fused() { GOAMD64=$1 "$HOLDSUP_BIN" check --json fused 2>&1 | grep -c "$2" || true; }
+  case "$(fused v1 'x/8 + z') $(fused v3 'join this product or quotient')" in 0* | *" 0") echo "WRONG: fused divisions"; GOAMD64=v3 "$HOLDSUP_BIN" check fused; exit 1 ;; esac
+  for f in middle assigned cut; do GOAMD64=v3 noted "a sum that is rounded once in $f" "UNKNOWN on amd64 with GOAMD64=v3, " fused/${f}_holdsup_test.go; done
+  GOAMD64=v3 noted "and one that isn't" "PROVEN  not negative" fused/apart_holdsup_test.go
+  rm -r ./fused
+fi
 
 # Two tests can check one folder at the same time.
 project 'max(0, price-cut)' ''

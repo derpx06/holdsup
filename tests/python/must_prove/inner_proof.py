@@ -1,6 +1,10 @@
-from holdsup import contract, ints, lists, tuples
+from holdsup import bools, contract, ints, lists, one_of, tuples
 
 from inner import (
+    given_twice,
+    one_of_two,
+    price_of,
+    rounded_by,
     by_second,
     closest,
     closure,
@@ -107,3 +111,11 @@ contract(positive, inputs={"xs": lists(ints(), max=5)}, ensures={"all are": lamb
 contract(true_ones, inputs={"xs": lists(ints(), max=5)}, ensures={"is the sum": lambda result, xs: result == sum(xs)})
 
 contract(stops_in_time, inputs={"xs": lists(ints(-9, 9), min=1, max=4)}, requires={"starts with 1": lambda xs: xs[0] == 1}, ensures={"found": lambda result: result})
+
+contract(one_of_two, inputs={"n": ints()}, ensures={"is the right one": lambda result, n: result == (1 if n > 2 else 2)})
+
+contract(given_twice, inputs={"n": ints()}, ensures={"is the last one": lambda result: result == 2})
+
+contract(rounded_by, inputs={"n": ints(0, 1000), "up": bools()}, ensures={"is the sum": lambda result, n, up: result == n // 10 + n // 5 + n // 2 + (up and (n % 10 > 0) + (n % 5 > 0) + (n % 2 > 0))})
+
+contract(price_of, inputs={"kind": one_of("small", "large", "other")}, ensures={"is the price": lambda result, kind: result == (5 if kind == "small" else 9 if kind == "large" else 0)})

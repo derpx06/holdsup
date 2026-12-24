@@ -175,7 +175,7 @@ func (t *T) size() int {
 func (b *body) typ(t types.Type, at ast.Node) *T { return b.conv(t, at, 0) }
 
 func (b *body) conv(t types.Type, at ast.Node, depth int) *T {
-	t = types.Unalias(types.Default(t))
+	t = types.Unalias(t)
 	if p, ok := t.(*types.TypeParam); ok {
 		if t = types.Unalias(b.info.real(p)); t == p {
 			b.refuse(at, "the type `%s` is not known here", p)
@@ -194,6 +194,8 @@ func (b *body) conv(t types.Type, at ast.Node, depth int) *T {
 			return tBool
 		case u.Kind() == types.Uintptr:
 			b.refuse(at, "`uintptr` is not supported")
+		case info&types.IsUntyped != 0 && info&types.IsNumeric != 0:
+			b.refuse(at, "the type of this number is not known")
 		case info&types.IsInteger != 0:
 			if u.Kind() == types.Int || u.Kind() == types.Uint {
 				b.en.notes[u.Name()+" has 64 bits"] = true

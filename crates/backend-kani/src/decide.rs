@@ -114,7 +114,7 @@ impl<'a> Case<'a> {
         for v in samples(&self.c.inputs, tries, 1).into_iter().chain(near(&self.c.inputs, numbers, 1)) {
             match self.try_out(&mut real, v.clone()) {
                 Err(RunError::Protocol(m)) => return self.stop(&m),
-                Err(RunError::Timeout) => {
+                Err(RunError::Timeout | RunError::Memory) => {
                     self.late = Some(v);
                     break;
                 }
@@ -145,7 +145,7 @@ impl<'a> Case<'a> {
         for v in all.iter().filter_map(|v| decode(self.c, v)).take(MOST_VALUES) {
             match self.try_out(&mut real, v.clone()) {
                 Err(RunError::Protocol(m)) => return self.stop(&m),
-                Err(RunError::Timeout) => {
+                Err(RunError::Timeout | RunError::Memory) => {
                     self.late = Some(v);
                     break;
                 }
@@ -264,7 +264,7 @@ impl<'a> Case<'a> {
             } else if own.is_some() || (i > 0 && !holds(&rule(i))) {
                 say(r, Verdict::Unknown, "Kani could not decide this");
             } else if let Some(v) = &self.late {
-                say(r, Verdict::Unknown, &format!("the real function did not finish in time for the input {}, so nothing is claimed about it", inputs_json(&c.inputs, v)));
+                say(r, Verdict::Unknown, &format!("the real function ran out of time or memory for the input {}, so nothing is claimed about it", inputs_json(&c.inputs, v)));
             } else if !self.any_allowed {
                 say(r, Verdict::Unknown, "no allowed input was found to run on the real code, so nothing shows that Kani understands it. Simpler `requires` rules can help");
             } else if i > 0 && !reached(&Kind::ReachesRule(c.ensures[i - 1].0.clone())) {
@@ -298,7 +298,7 @@ impl<'a> Case<'a> {
     fn tested(&mut self, why: &str) {
         for (i, r) in self.reports.iter_mut().enumerate().filter(|(_, r)| r.verdict == Verdict::Error) {
             match (&self.late, self.ran[usize::from(i > 0)]) {
-                (Some(v), _) => say(r, Verdict::Unknown, &format!("the real function did not finish in time for the input {}", inputs_json(&self.c.inputs, v))),
+                (Some(v), _) => say(r, Verdict::Unknown, &format!("the real function ran out of time or memory for the input {}", inputs_json(&self.c.inputs, v))),
                 (None, 0) => say(r, Verdict::Unknown, &format!("none of the inputs that were tried put this rule to the test. {why}")),
                 (None, n) => say(r, Verdict::Tested, &format!("{n} inputs tried, none failed. This is not a proof. {why}")),
             }

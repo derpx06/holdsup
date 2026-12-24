@@ -134,3 +134,29 @@ def true_ones(xs):
 def stops_in_time(xs):
     # The division is never reached for a 0 that comes after a 1.
     return any(map(lambda x: 6 // x == 6, xs))
+
+
+def one_of_two(n):
+    if n > 2:
+        f = lambda: 1
+    else:
+        f = lambda: 2
+    return f()
+
+
+def given_twice(n):
+    f = lambda: 1
+    f = lambda: 2
+    return f()
+
+
+def rounded_by(n, up):
+    if up:
+        cut = lambda x, by=10: -(-x // by)
+    else:
+        cut = lambda x, by=10: x // by
+    return cut(n) + cut(n, 5) + cut(n, by=2)
+
+
+def price_of(kind):
+    return {"small": 5, "large": 9}.get(kind, 0)

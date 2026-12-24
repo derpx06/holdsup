@@ -2,12 +2,14 @@ package main
 
 import (
 	"go/ast"
+	"go/build"
 	"go/build/constraint"
-	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -107,7 +109,7 @@ func (p *project) about(notes map[string]bool, used map[string]bool) {
 		if l == nil || l.Standard || path == "holdsup" {
 			continue
 		}
-		for t := range l.buildTags() {
+		for t := range p.buildTags(l) {
 			tags[t] = true
 		}
 		m := l.Module
@@ -122,6 +124,17 @@ func (p *project) about(notes map[string]bool, used map[string]bool) {
 			is, _ = filepath.Rel(p.dir, m.Dir)
 			is = filepath.ToSlash(is)
 		}
+		if at, err := filepath.Rel(p.dir, l.Dir); err == nil && strings.Contains("/"+filepath.ToSlash(at), "/vendor/") {
+			// This copy was read, not the one that go.mod names.
+			if at = filepath.ToSlash(at); !strings.HasPrefix(at, "../") {
+				at = "./" + at
+			}
+			if from != nil && from.Version == "" {
+				is = at
+			} else {
+				is += ", from " + at
+			}
+		}
 		text := m.Path + " is " + is
 		if workspace {
 			text += ", with go.work"
@@ -135,6 +148,9 @@ func (p *project) about(notes map[string]bool, used map[string]bool) {
 var fromGo = strings.Fields(`aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris unix wasip1 windows zos
 	386 amd64 amd64p32 arm arm64 arm64be armbe loong64 mips mips64 mips64le mips64p32 mips64p32le mipsle ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm
 	asan cgo gc gccgo ignore msan race`)
+
+// level is a tag for a version, an experiment or a kind of processor. Go sets these by itself, too.
+var level = regexp.MustCompile(`^(go1\.\d+|goexperiment\.\w+|boringcrypto|(386|amd64|arm|arm64|mips|mipsle|mips64|mips64le|ppc64|ppc64le|riscv64|wasm)\.(v?\d[\w.]*|sse2|softfloat|hardfloat|power\d+|rva\d+u64|satconv|signext))$`)
 
 // builtFor names what decides which files a package has, and what `runtime.GOOS` is.
 func (p *project) builtFor(tags map[string]bool) string {
@@ -167,7 +183,7 @@ func (p *project) builtFor(tags map[string]bool) string {
 	}
 	var off []string
 	for t := range tags {
-		if !slices.Contains(strings.FieldsFunc(given, func(r rune) bool { return r == ',' || r == ' ' }), t) && !slices.Contains(fromGo, t) && !strings.Contains(t, ".") {
+		if !slices.Contains(strings.FieldsFunc(given, func(r rune) bool { return r == ',' || r == ' ' }), t) && !slices.Contains(fromGo, t) && !level.MatchString(t) {
 			off = append(off, t)
 		}
 	}
@@ -189,63 +205,57 @@ func (p *project) builtFor(tags map[string]bool) string {
 	}
 	if arch := strings.TrimSuffix(p.env.GOARCH, "le"); has(p.env.GOARCH+".") || has(arch+".") {
 		name := "GO" + strings.ToUpper(arch)
-		level := map[string]string{"GOAMD64": p.env.GOAMD64, "GOARM64": p.env.GOARM64, "GOMIPS64": p.env.GOMIPS64, "GOPPC64": p.env.GOPPC64, "GORISCV64": p.env.GORISCV64}[name]
-		with(true, name+"="+level)
+		is := map[string]string{"GOAMD64": p.env.GOAMD64, "GOARM64": p.env.GOARM64, "GOMIPS64": p.env.GOMIPS64, "GOPPC64": p.env.GOPPC64, "GORISCV64": p.env.GORISCV64}[name]
+		with(true, name+"="+is)
 	}
-	if has("goexperiment.") {
+	if has("goexperiment.") || has("boringcrypto") {
 		with(p.env.GOEXPERIMENT != "", strings.TrimSuffix("GOEXPERIMENT="+p.env.GOEXPERIMENT, "="))
 	}
-	if has("go1.") || has("goexperiment.") {
+	if has("go1.") || has("goexperiment.") || has("boringcrypto") {
 		out += ", by " + p.env.GOVERSION
 	}
 	return out
 }
 
-// buildTags are those that decide which files the package has. A name such as `a_linux.go` only depends on the system.
-func (l *listed) buildTags() map[string]bool {
+// buildTags are those that decide which files the package has, and which flags its C code gets.
+func (p *project) buildTags(l *listed) map[string]bool {
 	if l.tags != nil {
 		return l.tags
 	}
 	l.tags = map[string]bool{}
-	var walk func(constraint.Expr)
-	walk = func(e constraint.Expr) {
-		switch e := e.(type) {
-		case *constraint.TagExpr:
-			l.tags[e.Tag] = true
-		case *constraint.NotExpr:
-			walk(e.X)
-		case *constraint.AndExpr:
-			walk(e.X)
-			walk(e.Y)
-		case *constraint.OrExpr:
-			walk(e.X)
-			walk(e.Y)
+	c := build.Default
+	c.GOOS, c.GOARCH = p.env.GOOS, p.env.GOARCH
+	c.ReadDir = func(dir string) ([]fs.FileInfo, error) {
+		files, err := os.ReadDir(dir)
+		var out []fs.FileInfo
+		for _, f := range files {
+			if info, err := f.Info(); err == nil && !strings.HasSuffix(f.Name(), "_test.go") {
+				out = append(out, info)
+			}
+		}
+		return out, err
+	}
+	// What is wrong with the package, `go list` has said.
+	if found, _ := c.ImportDir(l.Dir, 0); found != nil {
+		for _, t := range found.AllTags {
+			l.tags[t] = true
 		}
 	}
-	for _, name := range slices.Concat(l.GoFiles, l.CgoFiles, l.IgnoredGoFiles) {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		src, err := os.ReadFile(filepath.Join(l.Dir, name))
-		if err != nil {
-			continue // one of ours
-		}
-		f, _ := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly|parser.ParseComments|parser.SkipObjectResolution)
-		if f == nil {
-			continue
-		}
-		if slices.ContainsFunc(f.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"C"` }) {
-			l.tags["cgo"] = true
-		}
-		for _, g := range f.Comments {
-			for _, c := range g.List {
-				if g.Pos() < f.Package && (constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text)) {
-					if e, err := constraint.Parse(c.Text); err == nil {
-						walk(e)
-					}
-				}
+	for _, name := range l.CgoFiles {
+		src, _ := os.ReadFile(filepath.Join(l.Dir, name))
+		for _, m := range cgoLine.FindAllStringSubmatch(string(src), -1) {
+			// As go/build does it.
+			start := "// +build "
+			if strings.ContainsAny(m[1], "&|()") {
+				start = "//go:build "
+			}
+			if e, err := constraint.Parse(start + m[1]); err == nil {
+				e.Eval(func(t string) bool { l.tags[t] = true; return true })
 			}
 		}
 	}
 	return l.tags
 }
+
+// cgoLine finds the condition in a line such as `#cgo prod,!race CFLAGS: -DN=1`.
+var cgoLine = regexp.MustCompile(`(?m)^[ \t/*]*#cgo[ \t]+([^:\n]*[^:\s])[ \t]+[\w-]+[ \t]*:`)
