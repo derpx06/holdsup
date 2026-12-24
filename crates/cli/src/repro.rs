@@ -35,7 +35,7 @@ pub fn replay(root: &Path, id: &str, input: &Json) -> Result<Again, String> {
         let answer = Mutex::new(None);
         let visit = |c: &vir::Contract, name: &str, real: &mut dyn Program| {
             if c.id == contract {
-                let died = |m: String| Real { allowed: true, returned: None, threw: Some(m), may_fail: false, rules: vec![], unsure: vec![] };
+                let died = |m: String| Real { allowed: true, returned: None, threw: Some(m), may_fail: false, rules: vec![], unsure: vec![], shown: None };
                 let run = || match real.call(name, input) {
                     Err(RunError::Died(m)) => Ok(died(m.lines().find(|l| !l.trim().is_empty()).unwrap_or("the end of the whole program").trim().to_owned())),
                     r => r,
@@ -69,7 +69,7 @@ fn judge(r: &Real, rule: &str, own: bool) -> Option<Again> {
     if !r.allowed || r.unsure.iter().any(|n| n == rule) {
         return None;
     }
-    let what = json!({"returned": r.returned, "failure": r.threw});
+    let what = json!({"returned": r.shown.as_ref().or(r.returned.as_ref()), "failure": r.threw});
     // Rules about the result say nothing about a call that has none.
     let holds = if own || r.threw.is_some() { r.threw.is_none() || r.may_fail } else { r.rules.iter().find(|(n, _)| n == rule)?.1 };
     Some(if holds { Again::Holds(what) } else { Again::Fails(what) })

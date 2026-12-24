@@ -52,4 +52,5 @@ contracts would miss.
 
 - **Ranges:** `int`, `number`, `bigint`, `boolean`, `oneOf`, `array`, `tuple`, `object`, `union`, `optional`, `nullable`.
 - **`requires`** says what callers promise, and **`mayThrow`** for which inputs the function may throw.
+- A parameter that is taken apart, such as `{ a, b }: P`, takes any name in `inputs`.
 - Code that holdsup can't read is `UNKNOWN`. Move the logic that matters into a function of its own.

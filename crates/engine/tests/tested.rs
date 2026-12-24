@@ -35,7 +35,7 @@ impl<F: FnMut(i64) -> Result<Real, RunError>> Program for Fake<F> {
 }
 
 fn threw() -> Real {
-    Real { allowed: true, returned: None, threw: Some("no".into()), may_fail: true, rules: vec![], unsure: vec![] }
+    Real { allowed: true, returned: None, threw: Some("no".into()), may_fail: true, rules: vec![], unsure: vec![], shown: None }
 }
 
 #[test]
@@ -55,7 +55,9 @@ fn a_rule_that_never_ran_is_not_tested() {
 fn a_function_that_hangs_is_not_tried_for_hours() {
     let mut p = Fake(|x| if x > 0 { Err(RunError::Timeout) } else { Ok(Real { returned: Some(json!(0)), threw: None, rules: vec![("e".into(), true)], ..threw() }) }, 0);
     let r = test_program(&[contract()], &mut p, 1000, 1);
-    assert_eq!((r[0].verdict, r[1].verdict), (Verdict::Broken, Verdict::Unknown), "{r:?}");
+    // It could also just be slow, so nothing is broken.
+    assert_eq!((r[0].verdict, r[1].verdict), (Verdict::Unknown, Verdict::Unknown), "{r:?}");
+    assert!(r[0].input.is_none() && r[0].reason.as_ref().unwrap().contains("did not finish in time for {"), "{r:?}");
     assert!(p.1 < 30, "{} calls", p.1);
 }
 
@@ -72,10 +74,12 @@ fn a_program_can_not_take_all_the_memory() {
     };
     let code = format!("import sys\nfor l in sys.stdin:\n try:\n  {ask}\n  t = 'none'\n except OSError: t = 'MemoryError'\n print('{{\"allowed\": true, \"threw\": \"%s\"}}' % t, flush=True)");
     let args = vec!["-I".to_owned(), "-c".to_owned(), code];
-    let mut r = Runner::new(RunnerCommand { limit_memory: true, apart: false, program: sys::python(), args, cwd: ".".into(), env: vec![], timeout: Duration::from_secs(20), setup: None });
+    // An Intel Mac at GitHub had not even touched it all after 20 seconds.
+    let mut r = Runner::new(RunnerCommand { limit_memory: true, apart: false, program: sys::python(), args, cwd: ".".into(), env: vec![], timeout: Duration::from_secs(120), setup: None });
     match r.call("c", &json!({})) {
         Ok(r) => assert_eq!(r.threw.as_deref(), Some("MemoryError")),
-        Err(e) => assert!(cfg!(target_os = "macos") && matches!(e, RunError::Died(_)), "{e}"),
+        Err(RunError::Died(_)) if cfg!(target_os = "macos") => {}
+        Err(e) => panic!("{e}"),
     }
 }
 

@@ -13,7 +13,7 @@ import scala.jdk.CollectionConverters.*
 
 /** Arguments: the project and the proof files. */
 @main def runner(root: String, files: String*): Unit =
-  val run = Runner(Path.of(root), files.map(Path.of(_)))
+  val run = Answers(Path.of(root), files.map(Path.of(_)))
   val output = java.io.FileOutputStream(sys.env("HOLDSUP_REPLIES"))
   val broken = try { run.load(); None } catch case e: Throwable => Some(failure(e))
   for line <- Source.fromFile(sys.env("HOLDSUP_REQUESTS"), "UTF-8").getLines() do
@@ -28,7 +28,8 @@ private def failure(e: Throwable): String = e match
   case e: ExceptionInInitializerError if e.getCause != null => failure(e.getCause)
   case _ => s"$e"
 
-private final class Runner(root: Path, files: Seq[Path]):
+// Not `Runner`: `runner` above makes a class as well, and Windows and Macs take both names for the same file.
+private final class Answers(root: Path, files: Seq[Path]):
   private val contracts = mutable.LinkedHashMap[String, Contract]()
 
   /** The contracts in an object are declared when it is made. */
@@ -74,6 +75,8 @@ private final class Runner(root: Path, files: Seq[Path]):
   private def call(c: Contract, json: Map[String, Any]): String =
     // Fresh values each time, so that code which changes its inputs can't affect the rules.
     def holds(rule: () => Boolean) = try { c.fill(json); rule() } catch case _: Throwable => false
+    // First of all, and not where a failure counts as one of the code: an input that can't be made is an error.
+    c.fill(json)
     if !c.requirements.values.forall(holds) then """{"allowed":false}"""
     else
       c.fill(json)

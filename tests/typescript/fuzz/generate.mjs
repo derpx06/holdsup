@@ -29,9 +29,10 @@ const TYPES = {
   num: "number", bool: "boolean", big: "bigint", name: "Name", opt: "number | undefined", nul: "number | null",
   list: "number[]", pair: "[number, number]", item: "Item", items: "Item[]", maybeItem: "Item | undefined",
   grid: "number[][]", box: "Box", opts: "(number | undefined)[]", both: "number | null | undefined", maybeBox: "Box | undefined", pairs: "[number, number][]",
-  shape: "Shape", shapes: "Shape[]", res: "Res", nulShape: "Shape | null",
+  shape: "Shape", shapes: "Shape[]", res: "Res", nulShape: "Shape | null", text: "string",
 };
 const NAMES = ["", "a", "b"];
+const TEXTS = ["", "-", "7", "ab", " a-a", "-1", "Kg7"];
 const LITERALS = ["0", "1", "2", "3", "7", "0.5", "0.1", "1.5", "2.5", "10", "31", "33", "100", "255", "1e3", "0x7fffffff", "2147483648", "4294967295", "9007199254740991", "1e21", "1e308", "5e-324", "1_000"];
 const CONSTANTS = ["NaN", "Infinity", "Number.EPSILON", "Number.MAX_SAFE_INTEGER", "Number.MIN_VALUE", "Number.MAX_VALUE", "Number.NEGATIVE_INFINITY", "Math.PI", "LIMIT", "HALF", "NEG", "Rank.Low", "Rank.Both"];
 const ARITHMETIC = ["+", "-", "*", "/", "%"];
@@ -105,6 +106,15 @@ function onlyA(x: number): "a" {
 function name(x: number): Name {
   if (x > 3) return "a";
   return x < 0 ? "b" : "";
+}
+function whole(x: number): number {
+  return Number.isInteger(x) && Math.abs(x) < 1e6 ? x : 7;
+}
+function say(x: string): string {
+  return x;
+}
+function firstTwo([a = "", ...more]: string[]): string {
+  return a + more.length + more.join("");
 }
 function same(k: Name): Name {
   return k;
@@ -294,6 +304,8 @@ class Writer {
       [1, () => `Number(${this.expr(s, this.r.pick(["bool", "num", "opt"]), d - 1)})`],
       [1, () => `(~${n()})`],
       [3, () => this.power(s, d)],
+      [2, () => `${this.said(s, d)}.length`],
+      [2, () => `${this.said(s, d)}.indexOf(${this.known()})`],
       // Every item and its place count.
       [3, () => `${this.derived(s, d)}.reduce((sum, x) => sum * 2 + x, 1)`],
       [6, () => `Math.${this.r.pick(["floor", "ceil", "trunc", "round", "abs", "sqrt", "sign"])}(${n()})`],
@@ -403,6 +415,7 @@ class Writer {
   power(s, d) {
     const n = this.expr(s, "num", d);
     const special = this.r.pick(["0", "-0", "NaN", "Infinity", "-Infinity"]);
+    if (this.r.chance(0.3)) return this.r.pick([() => `(whole(${n}) ** 2)`, () => `Math.pow(whole(${n}), 2)`])();
     if (this.r.chance(0.3)) return `Math.pow(${this.r.pick(["-0", "-Infinity"])}, ${this.r.pick(["-3", "-2", "-1.5", "1", "2", "2.5", "3"])})`;
     // esbuild writes `Rank.Both ** 2` as `-12 ** 2`, which no engine takes.
     return this.r.pick([`((${n.replace(/^\(*Rank\.Both\)*$/, "$& + 0")}) ** ${special})`, `Math.pow(${n}, ${special})`, `((${special}) ** ${n.replace(/^-(.*)/, "(-$1)")})`, `Math.pow(${special}, ${n})`]);
@@ -412,7 +425,7 @@ class Writer {
     const [value, ...names] = this.r.pick([
       () => [`(${this.expr(s, "num", d)} + 1)`, "number"], () => [`!${this.expr(s, "bool", d)}`, "boolean"], () => [`(${this.expr(s, "big", d)} + 1n)`, "bigint"],
       () => [`maybe(${this.expr(s, "num", d)})`, "number", "undefined"], () => [`orNull(${this.expr(s, "num", d)})`, "number", "object"], () => [`orNull(${this.expr(s, "num", d)})`, "undefined", "object"],
-      () => [`deep(${this.expr(s, "num", d)})`, "number", "undefined", "object"], () => [`deep(${this.expr(s, "num", d)})`, "number", "undefined", "object"], () => [`deep(${this.expr(s, "num", d)})`, "number", "undefined", "object"], () => [`same(${this.expr(s, "name", d)})`, "string"], () => [`pickyList(${this.expr(s, "num", d)})`, "object"], () => [`make(${this.expr(s, "num", d)}, ${this.expr(s, "bool", d)}).opt`, "number", "undefined"], () => [`nothing(${this.expr(s, "num", d)})`, "undefined"],
+      () => [`deep(${this.expr(s, "num", d)})`, "number", "undefined", "object"], () => [`deep(${this.expr(s, "num", d)})`, "number", "undefined", "object"], () => [`deep(${this.expr(s, "num", d)})`, "number", "undefined", "object"], () => [`same(${this.expr(s, "name", d)})`, "string"], () => [this.said(s, d), "string"], () => [`pickyList(${this.expr(s, "num", d)})`, "object"], () => [`make(${this.expr(s, "num", d)}, ${this.expr(s, "bool", d)}).opt`, "number", "undefined"], () => [`nothing(${this.expr(s, "num", d)})`, "undefined"],
     ])();
     return `(typeof ${value} ${this.r.pick(["===", "!=="])} "${this.r.chance(0.8) ? this.r.pick(names) : this.r.pick(["number", "object", "string", "undefined"])}")`;
   }
@@ -480,6 +493,11 @@ class Writer {
       [2, () => `Object.is(${this.power(s, d)}, ${this.r.pick(["0", "-0", "-Infinity", "Infinity"])})`],
       [8, () => this.kind(s, d)],
       [1, () => `keep<boolean>(${b()})`],
+      // A variable would be narrowed to the text, and then TypeScript objects to the next comparison.
+      [3, () => `(say(${this.expr(s, "text", d - 1)}) ${this.r.pick(["===", "!==", "==", "!="])} ${this.r.pick([() => this.known(), () => this.said(s, d)])()})`],
+      [2, () => `${this.said(s, d)}.${this.r.pick(["startsWith", "endsWith"])}(${this.r.pick([() => this.known(), () => this.expr(s, "text", d)])()})`],
+      [1, () => `${this.said(s, d)}.includes(${this.known()})`],
+      [1, () => `["7", "ab"].includes(${this.said(s, d)})`],
       [1, () => `(keep<Name>(${this.expr(s, "name", d)}) ${eq} "a")`],
       [3, () => `${this.many(s, d)}.${this.r.pick(["every", "some"])}(${this.callback(s, "bool", ["num", "num", "list"], d)})`],
       [1, () => `${this.many(s, d)}.${this.r.pick(["every", "some"])}(${this.callback(s, "num", ["num", "num"], d)})`],
@@ -523,14 +541,54 @@ class Writer {
   }
   /** Something that is only used as a condition. */
   truthy(s, d) {
-    const type = this.r.pick(["num", "bool", "bool", "big", "opt", "nul", "both", "name", "list", "item"]);
-    return ["list", "item"].includes(type) ? { list: `pickyList(${this.expr(s, "num", d)})`, item: `make(${this.expr(s, "num", d)}, FLAG)` }[type] : `(${this.plain(this.expr(s, type, d))})`;
+    const type = this.r.pick(["num", "bool", "bool", "big", "opt", "nul", "both", "name", "list", "item", "text"]);
+    return ["list", "item", "text"].includes(type) ? { text: this.said(s, d), list: `pickyList(${this.expr(s, "num", d)})`, item: `make(${this.expr(s, "num", d)}, FLAG)` }[type] : `(${this.plain(this.expr(s, type, d))})`;
   }
   big(s, d) {
     const leaf = () => this.r.pick(["0n", "1n", "2n", "7n", "1_000n", "0xffn", "12345678901234567890n", "BIG"]);
     if (d < 0) return leaf();
     const b = () => this.expr(s, "big", d);
     return this.weigh([[2, leaf], [8, () => `(${b()} ${this.r.pick(ARITHMETIC)} ${b()})`], [2, () => `(-(${b()}))`], [1, () => `((${b()}) ** ${this.r.below(3)}n)`], [2, () => `(${this.expr(s, "bool", d)} ? ${b()} : ${b()})`]]);
+  }
+  known() {
+    return JSON.stringify(this.r.pick(TEXTS));
+  }
+  /** A text that TypeScript knows nothing about, so that it doesn't object to a comparison. */
+  said(s, d) {
+    const v = this.use(s, "text");
+    return v && this.r.chance(0.5) ? v : `say(${this.expr(s, "text", d - 1)})`;
+  }
+  text(s, d) {
+    const t = () => this.expr(s, "text", d);
+    // Mostly a number that is written out with all of its digits.
+    const w = () => (this.r.chance(0.95) ? `whole(${this.expr(s, "num", d)})` : `(${this.expr(s, "num", d)})`);
+    const part = () => `\${${this.r.pick([w, w, t, () => this.expr(s, "bool", d), () => `maybe(${w()})`, () => `orNull(${w()})`, () => this.expr(s, "name", d), () => `(${this.expr(s, "big", d)} % 1000n)`])()}}`;
+    if (d < 0) return this.r.pick([() => this.known(), () => `String(${w()})`, () => `\`\${${w()}}%\``])();
+    const place = () => this.r.pick(["0", "1", "2", "-1", "-2", "1.5", "-0.5", "9", "NaN", "Infinity"]);
+    return this.weigh([
+      [1, () => this.known()],
+      [8, () => `\`${this.r.pick(["", "", "#", "a "])}${part()}${this.r.pick(["", "%", " / "])}${this.r.chance(0.6) ? part() : ""}${this.r.pick(["", "", "é", "."])}\``],
+      [2, () => `("${this.r.pick(["", "x"])}" + ${w()})`],
+      [2, () => `(${w()} + ${t()})`],
+      [2, () => `(${t()} + ${t()})`],
+      [2, () => `String(${this.r.pick([w, t, () => this.expr(s, "bool", d), () => `maybe(${w()})`])()})`],
+      [2, () => `${w()}.toString()`],
+      [1, () => `(${this.expr(s, "big", d)} % 1000n).toString()`],
+      [1, () => `${w()}.toFixed(${this.r.pick(["", "0", "2"])})`],
+      [4, () => `${this.said(s, d)}.${this.r.pick(["padStart", "padEnd"])}(${this.r.pick([() => "2", () => "5", () => "7.9", () => "-1", () => `(${w()} % 9)`])()}${this.r.pick(["", ', "0"', ', "ab"', ', ""', ", String(LIMIT)"])})`],
+      [4, () => `${this.said(s, d)}.slice(${this.r.pick([() => "", place, () => `${place()}, ${place()}`, () => `${w()} % 5`])()})`],
+      [2, () => `${this.r.pick([() => '"ab"', () => '""', () => this.said(s, d)])()}.repeat(Math.abs(${w()}) % 4)`],
+      [2, () => `${this.said(s, d)}.charAt(${this.r.pick([place, () => `${w()} % 5`])()})`],
+      [2, () => `(${this.said(s, d)}[${this.r.pick(["0", "1", "-1", "0.5", "9"])}] ?? ${t()})`],
+      [1, () => `${this.said(s, d)}.concat(${t()}, String(${w()}))`],
+      [2, () => `(${this.expr(s, "bool", d)} ? ${t()} : ${t()})`],
+      [2, () => `(${this.said(s, d)} || ${this.known()})`],
+      [2, () => `[${this.r.pick([() => `${w()}, 1, ${w()}`, () => `${t()}, ${t()}`, () => `maybe(${w()}), 2`])()}].join(${this.r.pick(["", '""', '"-"', '", "'])})`],
+      [1, () => `pickyList(${w()}).map(${this.r.pick(["String", '(x) => String(x).padStart(2, "0")', "(x) => x + 1"])}).join(${this.r.pick(['"-"', '", "'])})`],
+      [1, () => `[1, ${w()}].reduce((all, x) => all + x, ${this.known()})`],
+      [1, () => `firstTwo([${this.r.pick(["", t(), `${t()}, ${t()}, ${t()}`])}])`],
+      [2, () => `${JSON.stringify(this.r.pick(TEXTS))}.${this.r.pick(["trim()", "toUpperCase()", "toLowerCase()", 'replace("a", "$&b")', 'replaceAll("a", "")', "substring(2, 0)", "repeat(2)", "charAt(1)", "trimStart()"])}`],
+    ]);
   }
   name(s, d) {
     if (d < 0) return JSON.stringify(this.r.pick(NAMES));
@@ -681,7 +739,7 @@ class Writer {
     ]);
   }
   declare(s, wanted) {
-    const type = wanted ?? this.r.pick(["shape", "shape", "res", "loose", "nulShape", "num", "num", "num", "bool", "big", "name", "opt", "nul", "list", "own", "own", "pair", "item", "ownItem", "split", "maybeItem", "grid", "box", "opts", "both", "pairs", "pairs"]);
+    const type = wanted ?? this.r.pick(["shape", "shape", "res", "loose", "nulShape", "num", "num", "num", "bool", "big", "name", "text", "text", "opt", "nul", "list", "own", "own", "pair", "item", "ownItem", "split", "maybeItem", "grid", "box", "opts", "both", "pairs", "pairs"]);
     const v = this.fresh("v");
     if (type === "own") {
       const out = [`let ${v}: number[] = ${this.r.chance(0.2) ? "[]" : this.r.chance(0.3) ? this.derived(s, 1) : this.listLiteral(s, 1, 1)};`];
@@ -723,7 +781,11 @@ class Writer {
       return [`const ${v} = ${e};`];
     }
     // A plain name on the right would make TypeScript narrow the type to what was put in.
-    this.add(s, type, v, ["num", "bool", "big", "name", "opt", "nul", "both"].includes(type));
+    this.add(s, type, v, ["num", "bool", "big", "name", "opt", "nul", "both", "text"].includes(type));
+    if (type === "text" && this.r.chance(0.3)) {
+      s.set.pop();
+      return [`const ${v}: string = ${e};`];
+    }
     return [`let ${v}: ${TYPES[type]} = ${e};`];
   }
   /** A function inside this one. */
@@ -741,8 +803,8 @@ class Writer {
   /** Declared first, given a value later. */
   late(s) {
     const v = this.fresh("v");
-    const type = this.r.pick(["num", "bool", "big", "opt"]);
-    const out = [`let ${v}: ${TYPES[type]};`, `if (${this.expr(s, "bool", 2)}) ${v} = ${this.expr(s, type, 2)};`, `else ${v} = ${this.expr(s, type, 2)};`];
+    const type = this.r.pick(["num", "bool", "big", "opt", "text"]);
+    const out = [`let ${v}${this.r.chance(0.75) ? `: ${TYPES[type]}` : ""};`, `if (${this.expr(s, "bool", 2)}) ${v} = ${this.expr(s, type, 2)};`, `else ${v} = ${this.expr(s, type, 2)};`];
     this.add(s, type, v, true);
     return out;
   }
@@ -751,8 +813,10 @@ class Writer {
     const [type, v] = this.r.pick(s.set);
     if (type === "num" && this.r.chance(0.6)) {
       if (this.r.chance(0.3)) return [this.step(v)];
+      if (this.r.chance(0.1)) return [`${v} = whole(${v});`, `${v} **= 2;`];
       return [`${this.place(v)} ${this.r.pick([...ARITHMETIC, ...BITS])}= ${this.expr(s, "num", 2)};`];
     }
+    if (type === "text" && this.r.chance(0.6)) return [`${v} += ${this.r.pick([() => this.expr(s, "text", 1), () => `whole(${this.expr(s, "num", 1)})`])()};`];
     if (type === "big") {
       // Squared in a loop, a bigint soon has millions of digits, which takes minutes in any engine.
       const small = `${v} %= 1${"0".repeat(40)}n;`;
@@ -930,6 +994,8 @@ class Writer {
       [2, () => [`${own}.push(...${this.r.pick([() => own, () => this.expr(s, "list", 1), () => this.expr(s, "pair", 1)])()}, ${n()});`]],
       [2, () => [`${own}.push(${n()}, ${own}.length, ${n()});`]],
       [3, () => [`${own}.sort(${this.order(s, 1)});`]],
+      [3, () => [`${own}.splice(${this.index(s, own, 1)}, ${this.r.pick([() => "1", () => "0", n])()}${this.r.pick([() => "", () => `, ${n()}`, () => `, ${n()}, ${own}.length`])()});`]],
+      [2, () => { const v = this.fresh("v"); const e = `const ${v} = ${own}.splice(${this.index(s, own, 1)}${this.r.pick(["", ", 1", ", 2, 5"])});`; this.add(s, "list", v); return [e]; }],
       [1, () => [`${own}.reverse();`]],
       [2, () => { const v = this.fresh("v"); const e = n(); const more = `${own}.push(${n()});`; this.add(s, "num", v); return [`const [${v} = ${e}] = ${own};`, more]; }],
       // A `return` that drops what it gives, and a function of its own, which holdsup refuses.
@@ -1066,6 +1132,7 @@ function domain(r, type) {
     case "bool": return ["boolean()", () => r.chance(0.5)];
     case "big": return r.chance(0.5) ? ["bigint(-20n, 20n)", () => BigInt(r.below(41) - 20)] : ["bigint()", () => BigInt(r.below(1e9)) * BigInt(r.below(1e9)) - 1000n];
     case "name": return ['oneOf("", "a", "b")', () => r.pick(NAMES)];
+    case "text": return [`oneOf(${TEXTS.map((t) => JSON.stringify(t)).join(", ")})`, () => r.pick(TEXTS)];
     case "opt": return wrap(num(), "optional", undefined);
     case "nul": return wrap(num(), "nullable", null);
     case "both": return domain(r, r.chance(0.5) ? "opt" : "nul");
@@ -1107,8 +1174,8 @@ function domain(r, type) {
 /** One random function: its text, its inputs and its result type. `size` is how many statements it has at most. */
 function makeFunction(w, name, size, small, js) {
   const r = w.r;
-  const types = small ? ["num", "num", "num", "bool", "name", "opt", "big", "nul", "list", "list", "pair", "item", "maybeItem", "shape", "res"] : Object.keys(TYPES);
-  const s = { set: [], returns: r.pick(small ? ["num", "num", "bool", "opt", "nul", "name", "big", "list", "list", "pair", "item", "shape", "res"] : ["num", "num", "num", "bool", "big", "name", "opt", "nul", "list", "list", "pair", "pairs", "item", "item", "grid", "box", "shape", "shape", "res", "nulShape", "shapes"]) };
+  const types = small ? ["num", "num", "num", "bool", "name", "text", "opt", "big", "nul", "list", "list", "pair", "item", "maybeItem", "shape", "res"] : Object.keys(TYPES);
+  const s = { set: [], returns: r.pick(small ? ["num", "num", "bool", "opt", "nul", "name", "big", "text", "text", "list", "list", "pair", "item", "shape", "res"] : ["num", "num", "num", "bool", "big", "name", "text", "text", "opt", "nul", "list", "list", "pair", "pairs", "item", "item", "grid", "box", "shape", "shape", "res", "nulShape", "shapes"]) };
   // Without a type for the result, TypeScript takes `kind` for any string.
   if (js && ["shape", "shapes", "nulShape", "res"].includes(s.returns)) s.returns = "num";
   const inputs = [];
@@ -1122,6 +1189,14 @@ function makeFunction(w, name, size, small, js) {
       params.push(`{ n: ${p}n, on: ${p}on }: Item`);
       w.add(s, "num", `${p}n`, true);
       w.add(s, "bool", `${p}on`);
+    } else if (type === "item" && r.chance(0.3)) {
+      params.push(`{ n: ${p}n, ...${p}r }: Item`);
+      w.add(s, "num", `${p}n`, true);
+      w.add(s, "bool", `${p}r.on`);
+      w.add(s, "opt", `${p}r.opt`);
+    } else if (type === "list" && r.chance(0.3)) {
+      params.push(`[...${p}]: number[]`);
+      w.add(s, "own", p);
     } else if (type === "pair" && r.chance(0.4)) {
       params.push(`[${p}a, ${p}b]: ${TYPES.pair}`);
       w.add(s, "num", `${p}a`);
@@ -1201,6 +1276,8 @@ class RuleWriter extends Writer {
       ...(s.opts?.length ? [[2, () => `${this.use(s, "opts")}.includes(undefined)`]] : []),
       ...(s.name?.length ? [[2, () => `(!${this.use(s, "name")})`]] : []),
       ...(s.big?.length ? [[2, () => `(${this.use(s, "big")} >= 0n)`]] : []),
+      // `String`, because a second comparison of the same variable is an error for TypeScript.
+      ...(s.text?.length ? [[6, () => ((v) => this.r.pick([() => `(${v}.length < ${n()})`, () => `(String(${v}) === ${this.known()})`, () => `${v}.${this.r.pick(["startsWith", "endsWith", "includes"])}(${this.known()})`, () => `(${v}.slice(1) === ${this.known()})`])())(this.use(s, "text"))]] : []),
       ...(s.nul?.length ? [[2, () => `(${this.use(s, "nul")} === null)`]] : []),
       ...(s.pair?.length ? [[2, () => `(${this.use(s, "pair")}[0] < ${n()})`]] : []),
       // Only once, because TypeScript objects to a second question that the first one has answered.

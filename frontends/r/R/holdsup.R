@@ -25,16 +25,53 @@ number <- function(min = NULL, max = NULL) {
   domain(sprintf('{"f64_range":["0x%s","0x%s"]}', bits(min), bits(max)), read_double, numeric())
 }
 
-# `as.numeric` can be off by the last digit, so this looks for the neighbour that prints as the text does.
+# The double that is nearest to the text. `as.numeric` can be off by hundreds of steps where R has no long doubles, as on Macs with Apple's
+# processors, and no other function of R says more digits than it knows on every system. So this calculates with whole numbers of any size, as
+# vectors with 24 bits in each item, the lowest first.
 read_double <- function(text) {
-  x <- as.numeric(text)
-  if (!is.finite(x) || x == 0) return(x)
-  digits <- function(s) sub("^0+", "", gsub("[-.]|e.*", "", s))
-  wanted <- sub("0+$", "", digits(text))
-  prints <- function(x) digits(sprintf("%.*e", nchar(wanted) - 1L, x)) == wanted
-  step <- 2^max(-1074, floor(log2(abs(x))) - 52)
-  for (n in c(0, 1, -1, 2, -2, 3, -3)) if (prints(x + n * step)) return(x + n * step)
-  stop("can't read the number ", text)
+  s <- strsplit(sub("^-", "", text), "e", fixed = TRUE)[[1]]
+  digits <- sub("^0+", "", sub(".", "", s[1], fixed = TRUE))
+  if (digits == "" || !grepl("^[0-9.]+$", s[1])) return(as.numeric(text))
+  carry <- function(v) {
+    while (any(v >= 2^24)) v <- c(v %% 2^24, 0) + c(0, v %/% 2^24)
+    v
+  }
+  twos <- function(v, n) c(numeric(n %/% 24), carry(v * 2^(n %% 24)))
+  fives <- function(v, n) {
+    for (i in seq_len(n %/% 10)) v <- carry(v * 5^10)
+    carry(v * 5^(n %% 10))
+  }
+  # The text is top / bottom * 2^power.
+  power <- (if (length(s) > 1) as.integer(s[2]) else 0) - nchar(sub("^[^.]*[.]?", "", s[1]))
+  top <- 0
+  for (d in strsplit(digits, "")[[1]]) top <- carry(top * 10 + c(as.numeric(d), numeric(length(top) - 1)))
+  top <- fives(top, max(power, 0))
+  bottom <- fives(1, max(-power, 0))
+  # Whether the text is more (1) or less (-1) than (n + half / 2) * 2^k, or the same (0).
+  against <- function(n, half = 0) {
+    a <- twos(top, max(power - k + 1, 0))
+    b <- c(bottom * (n %% 2^24 * 2 + half), 0, 0) + c(0, bottom * (n %/% 2^24 %% 2^24 * 2), 0) + c(0, 0, bottom * (n %/% 2^48 * 2))
+    b <- twos(carry(b), max(k - 1 - power, 0))
+    size <- max(length(a), length(b))
+    differ <- c(a, numeric(size - length(a))) - c(b, numeric(size - length(b)))
+    c(0, sign(differ[differ != 0]))[1 + sum(differ != 0)]
+  }
+  # Good enough to begin with: the highest items, as a double and a power of two.
+  highest <- function(v) {
+    n <- max(which(v > 0))
+    c(sum(v[n - 0:min(3, n - 1)] * 2^(-24 * 0:min(3, n - 1))), 24 * (n - 1) + 0)
+  }
+  a <- highest(top)
+  b <- highest(bottom)
+  about <- a[1] / b[1]
+  power2 <- a[2] - b[2] + power
+  k <- max(floor(log2(about)) + power2 - 52, -1074)
+  if (k > -1074 && against(2^52) < 0) k <- k - 1 else if (against(2^53) >= 0) k <- k + 1
+  n <- round(about * 2^(power2 - k))
+  # At the middle between two, the even one counts.
+  while ((far <- against(n, 1)) > 0 || far == 0 && n %% 2 == 1) n <- n + 1
+  while (n > 0 && ((far <- against(n - 1, 1)) < 0 || far == 0 && n %% 2 == 1)) n <- n - 1
+  (if (startsWith(text, "-")) -n else n) * 2^k
 }
 
 bool <- function() domain('{"bool_any":true}', identity, logical())

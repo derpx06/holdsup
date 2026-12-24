@@ -70,7 +70,7 @@ fn is_plain(name: &Path) -> bool {
 /// Keeps the proof files that a change since `base` can affect. Also returns how many were left out.
 pub fn only_changed(found: Found, root: &Path, base: &str) -> Result<(Found, usize), String> {
     let git = |args: &[&str]| -> Result<Vec<PathBuf>, String> {
-        let out = sys::command("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("can't run git: {e}"))?;
+        let out = sys::run(sys::command("git").arg("-C").arg(root).args(args)).map_err(|e| format!("can't run git: {e}"))?;
         if !out.status.success() {
             return Err(format!("git can't list the changes since `{base}`: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }

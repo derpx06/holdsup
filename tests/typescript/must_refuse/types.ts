@@ -35,9 +35,6 @@ export function expectedError(x: number): number { let y: number; if (x !== 1234
 export function text(x: string): number {
   return x.length;
 }
-export function buildsText(x: number): string {
-  return `${x}`;
-}
 export function regexp(x: number): boolean {
   return /1/.test(String(x));
 }

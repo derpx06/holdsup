@@ -31,6 +31,8 @@ mistake found so far.
 - Code that runs during a check could change holdsup's own files, or the solver. Install holdsup where the checked code can't write.
 - The frontends look for code that replaces built-in functions or hides contracts, and refuse it. They are not a defence against
   someone who works hard to deceive them.
+- On Windows, some compilers are scripts, and Windows' shell can run a part of what they are given. holdsup refuses to give them such
+  text, so a project may have to move to a folder without characters such as `&`.
 
 ## The gate
 

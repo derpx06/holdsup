@@ -30,6 +30,8 @@ cp -r "$root/frontends/java" "$dir/source"
 ) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
 
 tests() { maven --offline test; }
+# Java's own list of folders has a `;` between them on Windows, and there is no way to write one that belongs to a name.
+[ -z "$exe" ] || odd="odd \$(touch pwned) '& -x"
 cases "Tests run: 3, Failures: 0, Errors: 0, Skipped: 0" "BROKEN: discounted(price: 0, off: 1) returned -1" "bad/ShopProof.java:1: it does not compile"
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "Failures: 0" PROOFS=unknown ACCEPT=UNKNOWN

@@ -47,7 +47,7 @@ public static class Shop
         Console.WriteLine("to standard output");
         // Closed, or a thousand calls would use up all descriptors.
         using (var raw = Console.OpenStandardOutput()) raw.Write("{}\n"u8);
-        Process.Start("echo", "from a child process").WaitForExit();
+        Process.Start(OperatingSystem.IsWindows() ? "cmd" : "echo", (OperatingSystem.IsWindows() ? "/c echo " : "") + "from a child process").WaitForExit();
         return Console.ReadLine() == null ? n : -1;
     }
 

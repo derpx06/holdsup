@@ -37,7 +37,7 @@ expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "Passed 2" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
-expect "two rules with the same id" fail "Total 2, Failed 1, Errors 0, Passed 1" PROOFS=good HOLDSUP_BIN="$dir/twice"
+expect "two rules with the same id" fail "Total 2, Failed 1, Errors 0, Passed 1" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
 for p in a b; do
   mkdir -p "$dir/project/both/$p"
   for f in Shop.scala Shop.proof.scala; do { echo "package $p"; cat "$here/project/good/$f"; } > "$dir/project/both/$p/$f"; done

@@ -12,6 +12,33 @@ mkdir "$dir/rlib"
 export R_LIBS="$dir/rlib"
 (cd "$dir" && R CMD build "$root/frontends/r" && R CMD INSTALL holdsup_*.tar.gz) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
 
+# Every number is read exactly, also where `as.numeric` is far off, as on Macs with Apple's processors.
+cat > "$dir/numbers.R" <<'END'
+source(commandArgs(TRUE))
+as.numeric <- function(x) base::as.numeric(x) * (if (nchar(x[1]) > 15) 1 + 2^-43 else 1)
+bits <- c(
+  "5e-324" = "0000000000000001",
+  "2.225073858507201e-308" = "000fffffffffffff",
+  "2.2250738585072014e-308" = "0010000000000000",
+  "2.225073858507202e-308" = "0010000000000001",
+  "1.7976931348623157e308" = "7fefffffffffffff",
+  "9.245114467762992e-300" = "01d8c3fb0a3e2b19",
+  "6.237430262440398e-300" = "01d0b56a1f0c9e33",
+  "6.551386080920267e-268" = "0875a1b2c3d4e5f6",
+  "0.1" = "3fb999999999999a",
+  "1.0000000000000002" = "3ff0000000000001",
+  "1.8014398509481988e16" = "4350000000000001",
+  "-6.551386080920269e-268" = "8875a1b2c3d4e5f7",
+  "9007199254740993" = "4340000000000000",
+  "9007199254740995" = "4340000000000002"
+)
+for (text in names(bits)) {
+  got <- paste(format(writeBin(read_double(text), raw(), endian = "big")), collapse = "")
+  if (got != bits[[text]]) stop("WRONG: r: ", text, " was read as ", got)
+}
+END
+Rscript "$dir/numbers.R" "$root/frontends/r/R/holdsup.R"
+
 tests() { Rscript -e 'testthat::test_local(reporter = "summary")' && Rscript -e 'testthat::test_local(reporter = "check")'; }
 cases "PASS 3 ]" "BROKEN: discounted(price: 0, off: 1) returned -1" "nonsense"
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
@@ -26,7 +53,7 @@ cp "$here/project/R/shop.R" "$dir/project/R/shop.R"
 tests() { Rscript -e 'testthat::test_local(reporter = "location")'; }
 expect "each rule is a test" pass "Start test: good/shop_proof.R#discounted/never-negative" PROOFS=good
 tests() { Rscript -e 'testthat::test_local(reporter = "check")'; }
-expect "two rules with the same id" fail "FAIL 1 | WARN 0 | SKIP 0 | PASS 1 ]" PROOFS=good HOLDSUP_BIN="$dir/twice"
+expect "two rules with the same id" fail "FAIL 1 | WARN 0 | SKIP 0 | PASS 1 ]" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
 
 # Code that needs a package from the library that R has for each user.
 mkdir -p "$dir/home" "$dir/prices/R" "$dir/needs"

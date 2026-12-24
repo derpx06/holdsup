@@ -5,4 +5,3 @@ export function findKeeps(x: number): number { const own = [x, 1]; const kept: n
 export function findItem(x: number): number { const own = [{ n: x }]; const o = own.find((y) => y.n >= 0)!; own[0]!.n = 5; return o.n; }
 export function atItem(x: number): number { const own = [{ n: x }]; const o = own.at(-1)!; own[0]!.n = 5; return o.n; }
 export function apartInside(x: number): number { const own = { n: x }; const { a } = { a: own }; own.n = 5; return a.n; }
-export function square(x: number): number { return x ** 2; }

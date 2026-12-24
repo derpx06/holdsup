@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env::consts::EXE_SUFFIX;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use sys::slashed;
@@ -57,10 +57,17 @@ pub fn runner(here: &Path, root: &Path, files: &[PathBuf]) -> Result<Start, Stri
         "elixir" => {
             j.build(elixir)?;
             // An application in an umbrella project has it in the folder of the whole project.
-            let build = "IO.write([10, Mix.Project.build_path()])";
+            // No brackets, because on Windows `mix` is a script.
+            let build = "IO.puts [10, Mix.Project.build_path]";
             let ask = |j: &Job| j.ask("mix", &["run", "--no-compile", "--no-deps-check", "--no-start", "-e", build], j.root);
             let made = if j.root.join("mix.exs").exists() { ask(&j)?.lines().last().unwrap_or("").to_owned() } else { format!("{root}/_build/dev") };
-            start("elixir", &["-pa", &format!("{made}/lib/*/ebin"), &own("runner.exs"), &root], &files)
+            let ours = [&["-pa", &format!("{made}/lib/*/ebin"), &own("runner.exs"), &root].map(str::to_owned)[..], &files].concat();
+            // On Windows, `elixir` is a script that can't take every path. This is the program that it starts, and how.
+            let lib = sys::find("elixir").filter(|p| p.extension().is_some_and(|e| e == "bat")).and_then(|p| Some(p.parent()?.parent()?.join("lib")));
+            match lib.filter(|l| l.join("elixir/ebin").is_dir()).map(|l| slashed(&l)) {
+                Some(lib) => start("erl", &["-noshell", "-elixir_root", &lib, "-pa", &format!("{lib}/elixir/ebin"), "-s", "elixir", "start_cli", "-extra"], &ours),
+                None => start("elixir", &[], &ours),
+            }
         }
         "haskell" => {
             j.build(haskell)?;
@@ -104,7 +111,7 @@ pub fn go(here: &Path, what: &str) -> Result<Start, String> {
         let program = dir.join(format!("holdsup-go-{}{EXE_SUFFIX}", &version[..12]));
         let made = dir.join(format!("holdsup-go-{}-{}{EXE_SUFFIX}", &version[..12], std::process::id()));
         // Go leaves a program alone that is up to date.
-        let old = std::fs::copy(&program, &made).is_ok();
+        let _ = std::fs::copy(&program, &made);
         let done = (|| {
             let mut c = sys::command("go");
             // The settings are for the project.
@@ -114,13 +121,14 @@ pub fn go(here: &Path, what: &str) -> Result<Start, String> {
             if !o.status.success() {
                 return Err(format!("Go can't build holdsup's own program: {}", String::from_utf8_lossy(&o.stderr).trim()));
             }
-            // Windows can't replace a program that runs, so one that is the same stays.
-            if !old || std::fs::read(&program).ok() != std::fs::read(&made).ok() {
-                std::fs::rename(&made, &program).map_err(|e| format!("can't write {}: {e}", program.display()))?;
-            }
+            sys::replace(&made, &program).map_err(|e| format!("can't write {}: {e}", program.display()))?;
             Ok(program)
         })();
         let _ = std::fs::remove_file(&made);
+        // What `replace` had to put aside. On Windows, those that still run stay.
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "old")) {
+            let _ = std::fs::remove_file(f.path());
+        }
         done
     };
     let program = BUILT.get_or_init(build).clone()?;
@@ -169,6 +177,10 @@ struct Job<'a> {
 impl Job<'_> {
     fn made(&self, name: &str) -> String {
         slashed(&self.out.join(name))
+    }
+    /// The same for a compiler that runs in the project. On Windows, some are scripts that can't take every path.
+    fn near(&self, name: &str) -> String {
+        slashed(&self.out.strip_prefix(self.root).unwrap_or(&self.out).join(name))
     }
     fn app(&self) -> PathBuf {
         self.out.join(format!("app{EXE_SUFFIX}"))
@@ -230,9 +242,10 @@ impl Job<'_> {
         let file = || std::fs::File::options().create(true).append(true).open(&log).map_err(|e| format!("can't write {}: {e}", log.display()));
         write(&log, "")?;
         let mut c = sys::clean(program, &[]);
-        c.args(args).current_dir(cwd).envs(home(Some(self.root))).envs(env.iter().copied()).stdin(Stdio::null()).stdout(file()?).stderr(file()?);
+        c.args(args).current_dir(cwd).envs(home(Some(self.root))).envs(env.iter().copied()).stdin(sys::no_input()).stdout(file()?).stderr(file()?);
         let done = self.wait(&mut c, program)?;
         let said = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).replace('\r', "");
+        let said = if cfg!(windows) { slashes(&said, self.root) } else { said };
         if done { Ok(()) } else { Err(said.chars().take(2000).collect::<String>().trim_end().to_owned()) }
     }
 
@@ -247,6 +260,32 @@ impl Job<'_> {
         let o = o.ok_or_else(|| format!("`{program}` did not finish"))?;
         if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&o.stderr).into_owned()) }
     }
+}
+
+/// Names of files in what a compiler says get a `/`, as in all that holdsup prints. Only names in the project, because other text can have
+/// a `\` too.
+fn slashes(text: &str, root: &Path) -> String {
+    let dir = root.display().to_string();
+    // Up to a character that no name can have on Windows.
+    let end = |s: &str| s.find([':', '*', '?', '"', '<', '>', '|', '\n']).unwrap_or(s.len());
+    let mut out = String::new();
+    for mut rest in text.split_inclusive('\n') {
+        // Some start a line with a name that is relative to the project.
+        let (name, after) = rest.split_at(end(rest));
+        if root.join(name).is_file() {
+            out += &name.replace('\\', "/");
+            rest = after;
+        }
+        while let Some(at) = rest.find(&dir) {
+            let (before, name) = rest.split_at(at);
+            let (name, after) = name.split_at(dir.len() + end(&name[dir.len()..]));
+            out += before;
+            out += &name.replace('\\', "/");
+            rest = after;
+        }
+        out += rest;
+    }
+    out
 }
 
 fn missing(program: &str, e: &std::io::Error) -> String {
@@ -414,7 +453,7 @@ fn kotlin(j: &Job) -> Result<(), String> {
     write(&j.out.join("classpath"), &joined(&[vec![j.out.join("app.jar")], jars()].concat())?)?;
     let all = [j.sources(&["build", "test"], &[".kt"], &[".proof.kt"]), j.own(".kt")].concat();
     write(&j.out.join("arguments"), &lines(with_jars()?.iter().chain(&all).map(|f| quoted(f))))?;
-    j.run("kotlinc", &["-nowarn", "-include-runtime", "-d", &j.made("app.jar"), &format!("@{}", j.made("arguments"))], j.root, &[])
+    j.run("kotlinc", &["-nowarn", "-include-runtime", "-d", &j.near("app.jar"), &format!("@{}", j.near("arguments"))], j.root, &[])
 }
 
 /// The same for Scala.
@@ -437,7 +476,7 @@ fn scala(j: &Job) -> Result<(), String> {
     let all = [j.sources(&["target", "test"], &[".scala"], &[".proof.scala"]), j.own(".scala")].concat();
     // As in a shell: a double quote is written between single quotes.
     write(&j.out.join("arguments"), &lines(with_jars()?.iter().chain(&all).map(|f| format!("\"{}\"", f.replace('"', "\"'\"'\"")))))?;
-    j.run("scalac", &["-nowarn", "-color", "never", "-d", &j.made("app.jar"), &format!("@{}", j.made("arguments"))], j.root, &[])
+    j.run("scalac", &["-nowarn", "-color", "never", "-d", &j.near("app.jar"), &format!("@{}", j.near("arguments"))], j.root, &[])
 }
 
 /// The same for OCaml.
@@ -450,6 +489,10 @@ fn ocaml(j: &Job) -> Result<(), String> {
     if let Some(p) = packages.iter().find(|p| !fine(p)) {
         return Err(format!("HOLDSUP_PACKAGES has {p:?}, which can't be the name of a package"));
     }
+    // OCaml asks `cygpath` where the libraries of its C compiler are. Git for Windows has one, too, but only the one next to the compiler knows.
+    let near = sys::find("x86_64-w64-mingw32-gcc").filter(|_| cfg!(windows)).and_then(|c| Some(c.parent()?.to_owned()));
+    let path = near.map(|d| joined(&[vec![d], std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()].concat())).transpose()?;
+    let env: Vec<(&str, &str)> = path.iter().map(|p| ("PATH", p.as_str())).collect();
     let src = j.out.join("src");
     std::fs::create_dir_all(&src).map_err(|e| e.to_string())?;
     let own = ["holdsup.ml", "holdsup.mli"].map(|f| slashed(&j.here.join(f)));
@@ -474,11 +517,11 @@ fn ocaml(j: &Job) -> Result<(), String> {
     let (app, all) = (slashed(&j.app()), [&["unix", "str"], &packages[..]].concat().join(","));
     let rest = [&["-g", "-w", "-a"], &sorted[..], &["runner.ml", "-o", &app]].concat();
     if packages.is_empty() {
-        return j.run("ocamlopt", &[&["-I", "+unix", "-I", "+str", "unix.cmxa", "str.cmxa"], &rest[..]].concat(), &src, &[]);
+        return j.run("ocamlopt", &[&["-I", "+unix", "-I", "+str", "unix.cmxa", "str.cmxa"], &rest[..]].concat(), &src, &env);
     }
     // Where else packages are.
     let path = std::env::var("OCAMLPATH").ok();
-    let path: Vec<(&str, &str)> = path.iter().map(|p| ("OCAMLPATH", p.as_str())).collect();
+    let path = [path.iter().map(|p| ("OCAMLPATH", p.as_str())).collect(), env].concat();
     j.run("ocamlfind", &[&["ocamlopt", "-package", &all, "-linkpkg"], &rest[..]].concat(), &src, &path)
 }
 
@@ -508,7 +551,8 @@ fn swift(j: &Job) -> Result<(), String> {
     }
     write(&j.out.join("main.swift"), &format!("import Holdsup\nrun(root: CommandLine.arguments[1], [{}])\n", proofs.join(", ")))?;
     let all = j.sources(&["Tests", "build"], &[".swift"], &[".proof.swift", "main.swift", "Package.swift"]);
-    let escape = |f: &String| f.chars().flat_map(|c| "\\\"' ".contains(c).then_some('\\').into_iter().chain([c])).collect::<String>();
+    // Swift reads this file as Windows' programs read their arguments, or as a shell does.
+    let escape = |f: &String| if cfg!(windows) { format!("\"{f}\"") } else { f.chars().flat_map(|c| "\\\"' ".contains(c).then_some('\\').into_iter().chain([c])).collect::<String>() };
     write(&j.out.join("arguments"), &lines(all.iter().map(escape)))?;
     // On Windows, Swift only finds its own libraries through this.
     let sdk = std::env::var("SDKROOT").ok().filter(|_| cfg!(windows));
@@ -553,6 +597,19 @@ mod tests {
     #[test]
     fn paths_in_a_project_file() {
         assert_eq!(escaped("/a%b/$(x);*?@'&<é"), "/a%25b/%24%28x%29%3B%2A%3F%40%27&amp;&lt;é");
+    }
+
+    #[test]
+    fn names_of_files_in_messages() {
+        let root = std::env::temp_dir().join(format!("holdsup-slashes-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("bad")).unwrap();
+        // On Linux, this is one name.
+        std::fs::write(root.join("bad\\a.kt"), "").unwrap();
+        let r = root.display();
+        let said = slashes(&format!("bad\\a.kt:1:2: '\\n'\n{r}\\b\\c.cs(1,9): x\\y [{r}\\d.csproj]\ngone\\a.kt:1"), &root);
+        std::fs::remove_dir_all(&root).unwrap();
+        let r = r.to_string().replace('\\', "/");
+        assert_eq!(said, format!("bad/a.kt:1:2: '\\n'\n{r}/b/c.cs(1,9): x\\y [{r}/d.csproj]\ngone\\a.kt:1"));
     }
 
     #[test]
@@ -603,7 +660,7 @@ mod tests {
         let j = Job { here: &root, root: &root, out: root.join("x"), files: &[] };
         let compile = |j: &Job| std::fs::copy(sys::find("cmd").unwrap(), j.app()).map(|_| ()).map_err(|e| e.to_string());
         j.build(compile).unwrap();
-        let mut running = Command::new(j.app()).args(["/c", "pause"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mut running = Command::new(j.app()).args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
         assert!(std::fs::remove_file(j.app()).is_err(), "then this test shows nothing");
         let ends = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));

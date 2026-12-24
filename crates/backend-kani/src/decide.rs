@@ -327,7 +327,7 @@ impl<'a> Case<'a> {
                     if let Some((file, line)) = place.and_then(|(f, l)| Some((f, l.parse().ok()?))).filter(|(f, _)| !f.starts_with('/')) {
                         (r.file, r.line) = (file.to_owned(), line);
                     }
-                    (r.actual, r.failure) = (o.returned, o.threw);
+                    (r.actual, r.failure) = (o.shown.or(o.returned), o.threw);
                 }
                 Err(RunError::Died(m)) if m.contains("has overflowed its stack") => r.failure = Some("a stack overflow".into()),
                 Err(RunError::Died(m)) if m.trim().is_empty() => r.failure = Some("the end of the whole program".into()),

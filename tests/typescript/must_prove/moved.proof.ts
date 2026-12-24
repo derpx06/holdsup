@@ -1,5 +1,5 @@
 import { array, boolean, contract, int, object, optional, tuple } from "holdsup";
-import { anyResult, anything, assignsInside, branded, called, dictionary, direct, forEach, incrementsInside, kindOfFunction, logicalAssignment, looselyEqual, namedCallback, nullOrUndefined, optionalIndex, optionalPair, spreadsArray, spreadsObject, takesFunction, twoKindsOfValue, unknownValue, whichFunction, withOverloads } from "./moved";
+import { anyResult, anything, assignsInside, branded, called, dictionary, direct, forEach, incrementsInside, kindOfFunction, logicalAssignment, looselyEqual, namedCallback, nullOrUndefined, optionalIndex, optionalPair, spreadsArray, spreadsObject, takesFunction, twoKindsOfValue, unknownValue, whichFunction, withOverloads, buildsText, mathPow, power, restItems, restOfPattern, square } from "./moved";
 
 const x = int(0, 1_000_000);
 const xs = array(x, { max: 3 });
@@ -27,3 +27,10 @@ contract(nullOrUndefined, { inputs: { x }, ensures: { "not negative": (r) => r >
 contract(optionalPair, { inputs: { x: tuple(x, x) }, ensures: { "not negative": (r) => r >= 0 } });
 contract(branded, { inputs: { x }, ensures: { "is x": (r, { x }) => r === x } });
 contract(optionalIndex, { inputs: { xs: optional(array(x, { max: 2 })) }, ensures: { "not negative": (r) => r >= 0 } });
+contract(square, { inputs: { x }, ensures: { "is x times x": (r, { x }) => r === x * x } });
+contract(square, { inputs: { x: int(2, 9) }, ensures: { rule: (r, { x }) => r === x * x } });
+contract(power, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
+contract(mathPow, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
+contract(restOfPattern, { inputs: { o: object({ a: x, b: x }) }, ensures: { "not negative": (r) => r >= 0 } });
+contract(restItems, { inputs: { xs }, ensures: { "one less": (r, { xs }) => r === Math.max(0, xs.length - 1) } });
+contract(buildsText, { inputs: { x }, ensures: { "isn't empty": (r) => r.length > 0 } });

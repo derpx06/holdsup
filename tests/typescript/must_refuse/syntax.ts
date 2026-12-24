@@ -72,9 +72,6 @@ export function breaksInside(x: number): number {
   }
   return y;
 }
-export function restOfPattern({ a, ...rest }: { a: number; b: number }): number {
-  return a + rest.b;
-}
 export function voidOperator(x: number): undefined {
   return void x;
 }

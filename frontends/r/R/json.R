@@ -58,9 +58,5 @@ write_one <- function(v) {
   if (is.nan(v)) return('"NaN"')
   if (is.infinite(v)) return(if (v > 0) '"Infinity"' else '"-Infinity"')
   if (v == 0 && 1 / v < 0) return('"-0"')
-  for (digits in 15:17) {
-    text <- sprintf("%.*g", digits, v)
-    if (read_double(text) == v) break
-  }
-  text
+  sprintf("%.17g", v)
 }

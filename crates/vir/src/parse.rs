@@ -830,6 +830,10 @@ fn parse(v: &Value, strict: bool) -> R<Module> {
             list(get(c, key)?)?.iter().map(|r| rule(r, takes_result)).collect()
         };
         let (requires, ensures) = (rules("requires", false)?, rules("ensures", true)?);
+        // The real program answers by name, so one of two that share a name would never be looked at.
+        if let Some(r) = ensures.iter().enumerate().find_map(|(i, r)| ensures[..i].iter().any(|o| o.name == r.name).then_some(r)) {
+            return bad(format!("two rules of `{id}` are called `{}`. Give each its own name", r.name));
+        }
         let may_fail = match c.get("may_fail") {
             None | Some(Value::Null) => None,
             Some(r) => Some(rule(r, false)?),
@@ -951,6 +955,16 @@ mod tests {
             let mut j = module(json!([{"name": "f", "file": "a.ts", "line": 7, "params": [["p", "f64"], ["q", "f64"]], "result": "f64", "body": [{"return": {"var": "p"}}]}]), json!([]));
             j["contracts"][0]["inputs"] = json!([[a, {"f64_any": true}], [b, {"f64_any": true}]]);
             assert_eq!(parse_module(&j).is_ok(), fine, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn rules_have_names_of_their_own() {
+        let yes = json!({"name": "r", "file": "a.ts", "line": 7, "params": [["r", "f64"], ["x", "f64"]], "result": "bool", "body": [{"return": {"bool": true}}]});
+        for (other, fine) in [("in range", false), ("in range ", true)] {
+            let mut j = module(json!([func("f", json!([{"return": {"var": "x"}}])), yes]), json!([]));
+            j["contracts"][0]["ensures"] = json!([{"name": "in range", "function": "r", "text": ""}, {"name": other, "function": "r", "text": ""}]);
+            assert_eq!(parse_module(&j).is_ok(), fine, "{other}");
         }
     }
 

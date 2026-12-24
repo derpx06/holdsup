@@ -19,7 +19,7 @@ contract('divide',
     mayFail: fn($b) => $b === 1,
 );
 
-contract('clamp',
+contract('at_most_one',
     inputs: ['x' => number()],
     ensures: [
         'from 0 to 1' => fn($result) => $result >= 0 && $result <= 1,

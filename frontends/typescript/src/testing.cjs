@@ -8,8 +8,11 @@ const path = require("node:path");
 const { others } = require("./loaded.cjs");
 
 function engine() {
+  const set = process.env.HOLDSUP_BIN;
+  // Windows starts these with cmd.exe, which would run a part of the path as a command. Older versions of Node.js don't refuse that. Windows ignores dots and spaces at the end.
+  if (/\.(cmd|bat)[. ]*$/i.test(set)) throw new Error("HOLDSUP_BIN has to be holdsup.exe itself, not a script");
   // A path counts from here, wherever the engine is started.
-  if (process.env.HOLDSUP_BIN) return [/[\\/]/.test(process.env.HOLDSUP_BIN) ? path.resolve(process.env.HOLDSUP_BIN) : process.env.HOLDSUP_BIN, {}];
+  if (set) return [/[\\/]/.test(set) ? path.resolve(set) : set, {}];
   try {
     const own = path.dirname(require.resolve(`@holdsup/${process.platform}-${process.arch}/package.json`));
     const bin = path.join(own, process.platform === "win32" ? "holdsup.exe" : "holdsup");

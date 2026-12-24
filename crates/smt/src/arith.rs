@@ -687,7 +687,7 @@ impl Lower<'_> {
                     Node::Op(_, xs) => self.frange(xs[1]),
                     _ => unreachable!(),
                 };
-                let bz = if mul || rb.has_zero() { bz } else { no() };
+                // Also if the range has no 0: it only holds where the program can get to, and x/0 can be anything for the solver.
                 let nan = if mul {
                     or(&[&nan, &and(&[&ai, &bz]), &and(&[&az, &bi])])
                 } else {

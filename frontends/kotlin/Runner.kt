@@ -80,6 +80,8 @@ private fun Contract.run(json: Map<*, *>): String {
     } catch (e: Throwable) {
         false
     }
+    // First of all, and not where a failure counts as one of the code: an input that can't be made is an error.
+    set(json)
     if (!requires.values.all(::holds)) return """{"allowed":false}"""
     set(json)
     val result = try {

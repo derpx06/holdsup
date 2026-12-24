@@ -6,7 +6,6 @@ use engine::Verdict;
 use serde_json::{Value as Json, json};
 use std::io::Write as _;
 use std::path::Path;
-use std::process::Stdio;
 
 const AGENTS: &str = include_str!("../../../integrations/agents/AGENTS.md");
 /// The skill for AI agents, by the path under `.claude/skills/holdsup/`.
@@ -56,7 +55,7 @@ impl Check {
 
 /// The first line that a program prints about its version.
 fn version(program: &str, args: &[&str]) -> Result<String, String> {
-    let out = sys::command(program).args(args).stdin(Stdio::null()).output().map_err(|_| format!("`{program}` is not installed"))?;
+    let out = sys::run(sys::command(program).args(args)).map_err(|_| format!("`{program}` is not installed"))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     let line = text.lines().map(str::trim).find(|l| l.chars().any(|c| c.is_ascii_digit())).unwrap_or("").to_owned();
     if out.status.success() { Ok(line) } else { Err(format!("`{program}` does not run: {}", text.lines().next().unwrap_or(""))) }

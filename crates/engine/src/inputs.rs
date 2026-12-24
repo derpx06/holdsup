@@ -12,7 +12,7 @@ impl Rng {
         Rng(seed ^ 0x9e37_79b9_7f4a_7c15)
     }
     /// SplitMix64.
-    pub fn next(&mut self) -> u64 {
+    pub fn draw(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -20,7 +20,7 @@ impl Rng {
         z ^ z >> 31
     }
     pub fn below(&mut self, n: usize) -> usize {
-        (self.next() % n.max(1) as u64) as usize
+        (self.draw() % n.max(1) as u64) as usize
     }
 }
 
@@ -132,7 +132,7 @@ fn some_int(rng: &mut Rng, lo: Option<&BigInt>, hi: Option<&BigInt>) -> BigInt {
         2 | 3 => &hi - near(rng).abs(),
         4 => near(rng),
         5 => BigInt::from(rng.below(2001) as i64 - 1000),
-        _ => &lo + (BigInt::from(rng.next()) * BigInt::from(rng.next())) % (&hi - &lo + 1),
+        _ => &lo + (BigInt::from(rng.draw()) * BigInt::from(rng.draw())) % (&hi - &lo + 1),
     };
     clamp(i, Some(&lo), Some(&hi))
 }
@@ -149,7 +149,7 @@ pub fn sample(d: &Domain, rng: &mut Rng) -> Value {
         Domain::F64Range(lo, hi) => {
             // Written so that the widest range doesn't overflow.
             let between = |rng: &mut Rng| {
-                let k = rng.next() as f64 / u64::MAX as f64;
+                let k = rng.draw() as f64 / u64::MAX as f64;
                 lo * (1.0 - k) + hi * k
             };
             let x = match rng.below(6) {
@@ -166,7 +166,7 @@ pub fn sample(d: &Domain, rng: &mut Rng) -> Value {
             0 => FLOATS[rng.below(FLOATS.len())],
             1 => rng.below(201) as f64 - 100.0,
             2 => (rng.below(20001) as f64 - 10000.0) / 100.0,
-            _ => f64::from_bits(rng.next()),
+            _ => f64::from_bits(rng.draw()),
         }),
         Domain::IntRange(lo, hi) => Value::Int(some_int(rng, lo.as_ref(), hi.as_ref())),
         Domain::BvRange { lo, hi, bits, .. } => bv(&some_int(rng, Some(lo), Some(hi)), *bits),

@@ -90,3 +90,22 @@ function named(x: number): number {
   return x;
 }
 type Branded = number & { readonly brand: "id" };
+export function square(x: number): number {
+  return x ** 2;
+}
+export function power(x: number): number {
+  return x ** 2;
+}
+export function mathPow(x: number): number {
+  return Math.pow(x, 2);
+}
+export function restOfPattern({ a, ...rest }: { a: number; b: number }): number {
+  return a + rest.b;
+}
+export function restItems(xs: number[]): number {
+  const [, ...more] = xs;
+  return more.length;
+}
+export function buildsText(x: number): string {
+  return `${x}`;
+}

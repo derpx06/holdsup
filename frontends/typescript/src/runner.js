@@ -156,6 +156,8 @@ function has(v, t) {
       return v === null;
     case "enum":
       return t.values.includes(v);
+    case "text":
+      return typeof v === "string";
     case "only":
       return is(v, t.value);
     case "array":
@@ -169,13 +171,13 @@ function has(v, t) {
   }
 }
 
-/** A result for the engine. Its type says what can't be seen: which kind of object it is, as the engine calls it. */
-function encode(v, t) {
-  if (t?.k === "option") return v === null || v === undefined ? null : encode(v, t.of);
+/** A result for the engine. Its type says what can't be seen: which kind of object it is, as the engine calls it. With `shown`, it is for people, and a text stays one. */
+function encode(v, t, shown = false) {
+  if (t?.k === "option") return v === null || v === undefined ? null : encode(v, t.of, shown);
   if (t?.k === "only" && is(v, t.value)) return nameOf(v);
   if (t?.k === "union") {
     const kind = t.variants.find((r) => has(v, r[1]));
-    if (kind) return { variant: kind[0], value: encode(v, kind[1]) };
+    if (kind) return { variant: kind[0], value: encode(v, kind[1], shown) };
   }
   switch (typeof v) {
     case "number":
@@ -187,13 +189,13 @@ function encode(v, t) {
     case "boolean":
       return v;
     case "string":
-      return nameOf(v);
+      return t?.k !== "text" ? nameOf(v) : shown ? v.toWellFormed() : Array.from({ length: v.length }, (_, i) => v.charCodeAt(i));
     case "object":
       if (v === null) return null;
       // A hole reads as `undefined`, so visit every index.
-      if (Array.isArray(v)) return Array.from(v, (x, i) => encode(x, t?.tuple ? t.fields[i]?.[1] : t?.of));
+      if (Array.isArray(v)) return Array.from(v, (x, i) => encode(x, t?.tuple ? t.fields[i]?.[1] : t?.of, shown));
       if ([Object.prototype, null].includes(Object.getPrototypeOf(v))) {
-        return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, encode(x, t?.fields?.find((f) => f[0] === k)?.[1])]));
+        return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, encode(x, t?.fields?.find((f) => f[0] === k)?.[1], shown)]));
       }
   }
   throw new Error(`a result of type ${typeof v} can't be compared`);
@@ -331,7 +333,7 @@ function call({ contract, inputs }) {
   const returned = encode(result, results[contract]);
   const answers = Object.entries(c.spec.ensures).map(([n, r]) => [n, answer(r, structuredClone(result), fresh())]);
   const unsure = answers.filter(([, a]) => typeof a !== "boolean").map(([n]) => n);
-  return { allowed, returned, rules: Object.fromEntries(answers.map(([n, a]) => [n, a === true])), unsure };
+  return { allowed, returned, shown: encode(result, results[contract], true), rules: Object.fromEntries(answers.map(([n, a]) => [n, a === true])), unsure };
 }
 
 for await (const line of createInterface({ input: process.stdin })) {

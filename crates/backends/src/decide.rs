@@ -383,7 +383,7 @@ impl Job<'_> {
         r.replayed = true;
         r.input = Some(input);
         match o {
-            Ok(real) => (r.actual, r.failure) = (real.returned, real.threw),
+            Ok(real) => (r.actual, r.failure) = (real.shown.or(real.returned), real.threw),
             Err(RunError::Died(m)) => {
                 let (what, place) = (self.explain)(&m);
                 r.failure = Some(what);

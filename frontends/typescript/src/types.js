@@ -6,6 +6,7 @@
 // { k: "array", of }
 // { k: "record", fields: [[name, type]], tuple }
 // { k: "enum", values: [string] }      a union of string literals
+// { k: "text" }                       any other string, as the list of its UTF-16 code units, see texts.js
 // { k: "only", value }                 one boolean or number, as in `ok: true`. It is only the type of a part, and reading it gives a "bool" or "f64"
 // { k: "union", variants: [[name, record]] }   objects that can always be told apart, as `union` makes them
 // { k: "never" }                       TypeScript says that no value gets here
@@ -15,6 +16,7 @@
 
 import ts from "typescript";
 import { nameOf } from "./names.js";
+import { TEXT_VIR } from "./texts.js";
 
 export class Refuse extends Error {
   constructor(node, reason) {
@@ -29,6 +31,7 @@ export const BOOL = { k: "bool" };
 export const UNDEFINED = { k: "undefined" };
 export const NULL = { k: "null" };
 export const NEVER = { k: "never" };
+export const TEXT = { k: "text" };
 export const only = (value) => ({ k: "only", value });
 export const option = (of, absent, gone = false) => ({ k: "option", of, absent, ...(gone && { gone }) });
 /** The type that a field has for who reads it. */
@@ -88,7 +91,7 @@ function apart(a, b) {
     const [f, g] = [new Map(s.fields), new Map(t.fields)];
     return [...new Set([...f.keys(), ...g.keys()])].some((n) => (f.has(n) && g.has(n) ? apart(f.get(n), g.get(n)) : !parts(f.get(n) ?? g.get(n)).undefined));
   }
-  const kind = (t) => (t.k === "only" ? typeof t.value : { f64: "number", int: "number", bool: "boolean", enum: "string" }[t.k] ?? (t.k === "array" || t.tuple ? "array" : t.k));
+  const kind = (t) => (t.k === "only" ? typeof t.value : { f64: "number", int: "number", bool: "boolean", enum: "string", text: "string" }[t.k] ?? (t.k === "array" || t.tuple ? "array" : t.k));
   return kind(s) !== kind(t);
 }
 
@@ -120,6 +123,8 @@ export function toVir(t) {
       return "unit";
     case "option":
       return { option: toVir(t.of), absent: t.gone ? "missing" : t.absent };
+    case "text":
+      return TEXT_VIR;
     case "array":
       return { array: { elem: toVir(t.of), max: CAPACITY } };
     case "record":
@@ -156,6 +161,8 @@ export function show(t) {
       return "bigint";
     case "bool":
       return "boolean";
+    case "text":
+      return "string";
     case "option":
       return `${show(t.of)} | ${t.absent}`;
     case "array":
@@ -188,7 +195,10 @@ export function wellFormed(text, node) {
   return text;
 }
 
-/** The translator's type for a TypeScript type. Refuses anything it can't represent exactly. `given` has what type parameters stand for. */
+/**
+ * The translator's type for a TypeScript type. Refuses anything it can't represent exactly. `given` has what type parameters stand for. It can
+ * also have a type for "string". Without one, a string is refused, because the type of a value often says more: which few texts it can be.
+ */
 export function fromTs(checker, type, node, given = new Map(), depth = 0) {
   const F = ts.TypeFlags;
   const refuse = (what) => {
@@ -211,7 +221,7 @@ export function fromTs(checker, type, node, given = new Map(), depth = 0) {
   if (type.flags & (F.Undefined | F.Void)) return UNDEFINED;
   if (type.flags & F.Null) return NULL;
   if (type.isStringLiteral()) return { k: "enum", values: [wellFormed(type.value, node)] };
-  if (type.flags & F.StringLike) refuse("a general string");
+  if (type.flags & F.StringLike) return given.get("string") ?? refuse("a general string");
   if (type.isUnion()) {
     const absent = type.types.filter((t) => t.flags & (F.Undefined | F.Null));
     const rest = type.types.filter((t) => !absent.includes(t));
@@ -264,5 +274,6 @@ function fromParts(checker, parts, node, given, depth) {
   if (parts.length > 1 && parts.every((t) => t.flags & F.BooleanLike)) return BOOL;
   if (parts.length > 1 && parts.every((t) => t.flags & F.NumberLike)) return F64;
   if (parts.length > 1 && parts.every((t) => t.isStringLiteral())) return { k: "enum", values: parts.map((t) => wellFormed(t.value, node)).sort() };
+  if (parts.every((t) => t.flags & F.StringLike) && given.has("string")) return given.get("string");
   return union(parts.map((t) => fromTs(checker, t, node, given, depth)), node);
 }

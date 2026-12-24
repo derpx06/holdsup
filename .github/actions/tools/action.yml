@@ -1,5 +1,5 @@
-# The tools of every language, on every system that has them. What GitHub's machines bring along is used as it is: Node, Python, Go, Ruby,
-# Perl, .NET, Java and Kotlin everywhere, Swift on Linux and macOS, Julia and PHP on most.
+# The tools of every language, on every system that has them. What GitHub's machines bring along is used as it is: Node, Python, Ruby, Perl,
+# .NET, Java and Kotlin everywhere, Go too, but on Macs it isn't on PATH, Swift on Linux and macOS, Julia and PHP on most.
 name: tools
 description: Installs the tools of every language
 # One that fails doesn't stop the others. The tests that need it fail then, because HOLDSUP_EXPECT names it.
@@ -42,6 +42,15 @@ runs:
       with:
         swift-version: swift-6.2-release
         swift-build: 6.2-RELEASE
+    - name: Go that is already on GitHub's Macs
+      # Not setup-go: it sets GOTOOLCHAIN=local, and then Go can't download a newer version of itself, as it does on the other systems.
+      continue-on-error: true
+      if: runner.os == 'macOS'
+      shell: bash .github/run.sh {0}
+      run: |
+        at=$(ls -d "$RUNNER_TOOL_CACHE"/go/1.26.*/*/bin | tail -n 1)
+        "$at/go" version
+        echo "$at" >> "$GITHUB_PATH"
     - name: Go on with what setup-ocaml installed, outside of opam
       continue-on-error: true
       shell: bash .github/run.sh {0}
@@ -60,7 +69,7 @@ runs:
     - name: OCaml's test library
       continue-on-error: true
       shell: bash .github/run.sh {0}
-      run: opam install --yes dune.3.25.0 ocamlfind.1.9.9 alcotest.1.10.2
+      run: opam install --yes dune.3.25.0 ocamlfind.1.9.8 alcotest.1.10.2
     - name: PHP and R
       continue-on-error: true
       shell: bash .github/run.sh {0}
@@ -87,19 +96,24 @@ runs:
           mv luarocks-3.13.0-windows-64/*.exe bin
           (cd lua-5.4.8/src && mingw32-make mingw && cp lua.exe lua54.dll ../../bin && cp lua.h luaconf.h lualib.h lauxlib.h lua.hpp ../../include)
           at=$(cygpath -w "$PWD")
+          echo "$at\bin" >> "$GITHUB_PATH"
           export PATH="$PWD/bin:$PATH"
           luarocks config --scope user lua_dir "$at"
+          # LuaRocks can't copy this one's folder `lua` here, and needn't: its modules are also listed one by one.
+          bash "$get" https://luarocks.org/penlight-1.15.0-1.src.rock ba138b8bbc916f42adb5b876c48d254114f416e8867902f8c34fea2788140973
+          unzip -q penlight-1.15.0-1.src.rock
+          mv penlight/lua penlight/src
+          sed 's|"lua/pl/|"src/pl/|' penlight-1.15.0-1.rockspec > penlight/penlight-1.15.0-1.rockspec
+          (cd penlight && luarocks make --tree "$at" penlight-1.15.0-1.rockspec)
           luarocks install --tree "$at" busted 2.3.0-1
-          at="$at\bin"
         else
           bash "$get" https://luarocks.org/releases/luarocks-3.13.0.tar.gz 245bf6ec560c042cb8948e3d661189292587c5949104677f1eecddc54dbe7e37
           tar -xzf luarocks-3.13.0.tar.gz
           (cd lua-5.4.8 && make "$(uname | sed 's/Darwin/macosx/; s/Linux/linux/')" && make install INSTALL_TOP="$OLDPWD")
+          echo "$PWD/bin" >> "$GITHUB_PATH"
           (cd luarocks-3.13.0 && ./configure --prefix="$OLDPWD" --with-lua="$OLDPWD" && make && make install)
-          at=$PWD/bin
-          "$at/luarocks" install busted 2.3.0-1
+          bin/luarocks install busted 2.3.0-1
         fi
-        echo "$at" >> "$GITHUB_PATH"
     - name: Test tools of Python and Ruby
       continue-on-error: true
       shell: bash .github/run.sh {0}
@@ -109,7 +123,7 @@ runs:
         if [ "$RUNNER_OS" = Linux ]; then may=sudo; fi
         # Some systems want their own packages only. This machine is gone after the job.
         PIP_BREAK_SYSTEM_PACKAGES=1 "$python" -m pip install --user pytest==9.2.0
-        $may gem install --no-document rspec -v 3.13.2
+        $may gem install --no-document rspec:3.13.2 rake:13.4.2
     - name: Scala
       continue-on-error: true
       shell: bash .github/run.sh {0}

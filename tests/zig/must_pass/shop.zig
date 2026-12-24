@@ -54,10 +54,11 @@ pub fn drain(xs: []i32) i32 {
 
 /// Writes to standard output, and tries to read an answer.
 pub fn noisy(n: i32) i32 {
-    const line = "to standard output\n{}\n";
-    _ = std.os.linux.write(1, line, line.len);
+    const io = std.Io.Threaded.global_single_threaded.io();
+    std.Io.File.stdout().writeStreamingAll(io, "to standard output\n{}\n") catch return -1;
     var buffer: [1]u8 = undefined;
-    return if (std.os.linux.read(0, &buffer, 1) == 0) n else -1;
+    _ = std.Io.File.stdin().readStreaming(io, &.{&buffer}) catch |e| return if (e == error.EndOfStream) n else -1;
+    return -1;
 }
 
 pub fn divide(a: i32, b: i32) error{DivisionByZero}!i32 {

@@ -10,6 +10,7 @@ package Holdsup::Test;
 use strict;
 use warnings;
 use Exporter 'import';
+use File::Spec ();
 use File::Temp ();
 use IPC::Open3 'open3';
 use JSON::PP ();
@@ -51,6 +52,12 @@ sub _run {
     my ($accept, @paths) = @_;
     my @command = ($ENV{HOLDSUP_BIN} || 'holdsup', qw(check --json --language perl), map { ('--accept', $_) } @$accept);
     push @command, map { /^-/ ? "./$_" : $_ } @paths;
+    if ($^O eq 'MSWin32') {
+        # What Perl can't start there, it gives to the shell, and that would run what comes after an `&` in a path.
+        my @in = $command[0] =~ m{[/\\]} ? '' : map { "$_/" } grep { File::Spec->file_name_is_absolute($_) } File::Spec->path;
+        ($command[0]) = grep { /\.exe\z/i && -f } map { ("$_$command[0]", "$_$command[0].exe") } @in;
+        die "holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.\n" if !$command[0];
+    }
     my $err = File::Temp->new;
     my ($in, $out);
     local $ENV{HOLDSUP_PERL} = $^X;

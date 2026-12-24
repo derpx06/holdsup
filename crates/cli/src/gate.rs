@@ -87,7 +87,7 @@ impl Item {
 
 /// The approved lock at `base`. `None` if that commit has none.
 fn approved(root: &Path, base: &str) -> Result<Option<Json>, String> {
-    let git = |args: &[&str]| sys::command("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("can't run git: {e}"));
+    let git = |args: &[&str]| sys::run(sys::command("git").arg("-C").arg(root).args(args)).map_err(|e| format!("can't run git: {e}"));
     let commit = git(&["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{base}^{{commit}}")])?;
     if !commit.status.success() {
         return Err(format!("git knows no commit `{base}`. In CI, fetch the base branch first"));

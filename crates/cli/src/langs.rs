@@ -162,12 +162,7 @@ impl Language {
         self.present()?;
         let s = self.start(self.frontend, root, files, "frontend")?;
         let program = s.program;
-        let out = sys::command(&program)
-            .args(s.args)
-            .envs(s.env)
-            .arg(root)
-            .args(files)
-            .output()
+        let out = sys::run(sys::command(&program).args(s.args).envs(s.env).arg(root).args(files))
             .map_err(|e| format!("can't start `{}` to read {} files: {e}", program.display(), self.name))?;
         if !out.status.success() {
             return Err(format!("the {} reader stopped with an error, which is a bug in holdsup:\n{}", self.name, String::from_utf8_lossy(&out.stderr).trim()));
@@ -288,7 +283,7 @@ const MADE: &[(&str, &[&str], &[&str])] = &[
 
 /// Whether git has files of this folder. Then people wrote them, whatever it is called.
 fn tracked(p: &Path, folder: &str) -> bool {
-    let out = sys::command("git").arg("-C").arg(p).args(["ls-files", "-z", "--", folder]).output();
+    let out = sys::run(sys::command("git").arg("-C").arg(p).args(["ls-files", "-z", "--", folder]));
     out.is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
 }
 

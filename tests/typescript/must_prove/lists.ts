@@ -85,3 +85,46 @@ export function untilZero(n: number): number {
   } while (n > 0);
   return steps;
 }
+
+// As in the package `motion-utils`.
+export function moveItem<T>([...arr]: T[], fromIndex: number, toIndex: number) {
+  const startIndex = fromIndex < 0 ? arr.length + fromIndex : fromIndex;
+  if (startIndex >= 0 && startIndex < arr.length) {
+    const endIndex = toIndex < 0 ? arr.length + toIndex : toIndex;
+    const [item] = arr.splice(fromIndex, 1);
+    arr.splice(endIndex, 0, item);
+  }
+  return arr;
+}
+
+export function moveNumber(list: number[], from: number, to: number): number[] {
+  return moveItem(list, from, to);
+}
+
+export function cutOut(list: number[], from: number, count: number): [number[], number[]] {
+  const xs = [...list];
+  const out = xs.splice(from, count, 70, 71);
+  return [xs, out];
+}
+
+export function cutOff(list: number[], from: number): [number[], number[]] {
+  const xs = [...list];
+  const out = xs.splice(from / 2);
+  return [xs, out];
+}
+
+export function removed(list: number[], x: number): number[] {
+  const xs = list.slice();
+  const i = xs.indexOf(x);
+  if (i > -1) xs.splice(i, 1);
+  return xs;
+}
+
+/** Both are arrays of their own, so both can change. */
+export function halves(list: number[]): number[][] {
+  const first = [...list];
+  const second = first.splice(first.length / 2);
+  second.push(-1);
+  first.push(-2);
+  return [first, second];
+}

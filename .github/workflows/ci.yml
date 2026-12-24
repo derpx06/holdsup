@@ -119,8 +119,11 @@ jobs:
           - HOLDSUP_ROUNDS=20 cargo test --release -p smt --test operators -- --nocapture --test-threads=1
           - HOLDSUP_ROUNDS=5000 cargo test --release -p engine --test relate -- --nocapture
           - node tests/typescript/fuzz/run.mjs --seed "$GITHUB_RUN_ID"
-          - python3 tests/python/fuzz/run.py 200000 "$GITHUB_RUN_ID"
           - sh tests/go/fuzz/run.sh "$GITHUB_RUN_ID"
+        include:
+          # Python 3.12.0 to 3.12.3 mix up variables in comprehensions in ways that later versions don't.
+          - { python: 3.12.3, run: python3 tests/python/fuzz/run.py 200000 "$GITHUB_RUN_ID" }
+          - { python: 3.x, run: python3 tests/python/fuzz/run.py 200000 "$GITHUB_RUN_ID" }
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -135,4 +138,9 @@ jobs:
         shell: bash
         working-directory: frontends/typescript
       - run: cargo build --release --locked
+      # `python3` is then this one for holdsup, too.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.python
+        with:
+          python-version: ${{ matrix.python }}
       - run: ${{ matrix.run }}

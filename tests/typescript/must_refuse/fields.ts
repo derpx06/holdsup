@@ -19,10 +19,6 @@ export function rest(o: Some): number {
   const { b, ...more } = o;
   return "a" in more ? 1 : b;
 }
-export function restItems(xs: number[]): number {
-  const [, ...more] = xs;
-  return more.length;
-}
 export function computed(o: Some): number {
   const { ["b"]: b = 1 } = o;
   return b;

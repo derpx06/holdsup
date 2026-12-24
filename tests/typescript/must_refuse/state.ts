@@ -31,12 +31,6 @@ export function dice(x: number): number {
 export function sine(x: number): number {
   return Math.sin(x) + 1;
 }
-export function power(x: number): number {
-  return x ** 2;
-}
-export function mathPow(x: number): number {
-  return Math.pow(x, 2);
-}
 export function hypotenuse(x: number): number {
   return Math.hypot(x, x);
 }

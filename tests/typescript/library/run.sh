@@ -75,6 +75,7 @@ expect "what can't be decided fails" fail 'UNKNOWN: ' ''
 expect "unless it is accepted" pass '' '"UNKNOWN"'
 project 'return Math.max(0, price - cut);' ts
 HOLDSUP_BIN=/nowhere/holdsup expect "a missing engine fails" fail "engine was not found" ''
+HOLDSUP_BIN='./x&y/holdsup.cmd' expect "a script in place of the engine fails" fail "not a script" ''
 sed 's/cut: int/cat: int/' src/shop.proof.ts > t && mv ./t src/shop.proof.ts
 expect "a contract that is written wrongly fails" fail 'shop.proof.ts:' ''
 rm ./src/shop.proof.ts

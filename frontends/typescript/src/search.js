@@ -3,7 +3,7 @@
 import ts from "typescript";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { WRITES, isWritten } from "./modules.js";
 import { isType } from "./types.js";
 
@@ -166,47 +166,61 @@ function places(file) {
   return all;
 }
 
-/** Searches the package that a folder is in. Gives a place for each built-in that its code can replace, and whether it was too much to look at. */
-export function searcher() {
+/**
+ * Searches the package that a folder is in. Gives a place for each built-in that its code can replace, and whether it was too much to look at.
+ * `proofs` are all folders with proof files, and `files` is what those load. Both come first, however long that takes.
+ */
+export function searcher(proofs, files) {
   const end = Date.now() + TIME;
   const done = new Map();
-  return (folder) => {
+  const topOf = (folder) => {
     // A package.json above the repository, or in the home folder, belongs to something else.
     let top = folder;
     while (!["package.json", ".git"].some((f) => existsSync(join(top, f))) && top !== dirname(top)) top = dirname(top);
-    if (top === dirname(top) || top === homedir()) top = folder;
-    if (!done.has(top)) done.set(top, replacements(top, end));
+    return top === dirname(top) || top === homedir() ? folder : top;
+  };
+  return (folder) => {
+    const top = topOf(folder);
+    if (!done.has(top)) done.set(top, replacements(top, proofs.filter((f) => topOf(f) === top), files.map((f) => resolve(f)).filter((f) => f.startsWith(top + sep) && !f.includes(`${sep}node_modules${sep}`)), end));
     return done.get(top);
   };
 }
 
-function replacements(top, end) {
-  const folders = [top];
+function replacements(top, proofs, files, end) {
   const found = new Map();
+  const seen = new Set();
+  const look = (path) => {
+    if (seen.has(path) || !/\.[cm]?[jt]sx?$/.test(path) || /\.d\.[cm]?ts$/.test(path)) return;
+    seen.add(path);
+    let text = "";
+    try {
+      text = readFileSync(path, "utf8");
+    } catch {}
+    if (!HINT.test(text)) return;
+    const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+    const tests = TESTS.test(relative(top, path)) || RUNNERS.test(text);
+    for (const { name, full, node, sure } of places(file)) {
+      // `constructor` and an index are asked for by the others, whatever the code itself mentions.
+      const what = name === undefined || /^(\d+|constructor)$/.test(name) ? undefined : name;
+      const key = full ?? `?${what}`;
+      // A place that is sure to do it comes first.
+      if (!found.has(key) || (sure && !tests && !found.get(key).sure)) found.set(key, { what, full, sure: sure && !tests, file: path, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+    }
+  };
+  files.forEach(look);
+  const near = new Set(proofs);
+  // A set goes on with what is added to it on the way, and has each folder once.
+  const folders = new Set([...proofs, top]);
   for (const folder of folders) {
     let entries = [];
     try {
       entries = readdirSync(folder, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
     } catch {}
     for (const e of entries) {
-      if (Date.now() > end) return { found, cut: true };
+      if (!near.has(folder) && Date.now() > end) return { found, cut: true };
       const path = join(folder, e.name);
-      if (e.isDirectory() && !/^(\..*|node_modules|dist)$/.test(e.name) && path !== import.meta.dirname) folders.push(path);
-      if (!e.isFile() || !/\.[cm]?[jt]sx?$/.test(e.name) || /\.d\.[cm]?ts$/.test(e.name)) continue;
-      let text = "";
-      try {
-        text = readFileSync(path, "utf8");
-      } catch {}
-      if (!HINT.test(text)) continue;
-      const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-      const tests = TESTS.test(relative(top, path)) || RUNNERS.test(text);
-      for (const { name, full, node, sure } of places(file)) {
-        // `constructor` and an index are asked for by the others, whatever the code itself mentions.
-        const what = name === undefined || /^(\d+|constructor)$/.test(name) ? undefined : name;
-        const key = full ?? `?${what}`;
-        // A place that is sure to do it comes first.
-        if (!found.has(key) || (sure && !tests && !found.get(key).sure)) found.set(key, { what, full, sure: sure && !tests, file: path, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
-      }
+      if (e.isDirectory() && !/^(\..*|node_modules|dist)$/.test(e.name) && path !== import.meta.dirname) folders.add(path);
+      if (e.isFile()) look(path);
     }
   }
   return { found, cut: false };

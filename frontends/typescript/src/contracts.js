@@ -569,7 +569,8 @@ class Reader {
     const functions = new Map(this.lw.functions.map((f) => [f.name, f.body]));
     const files = new Map(this.lw.functions.map((f) => [f.name, f.file]));
     const texts = new Map(this.program.getSourceFiles().map((f) => [name(f.fileName), f.text]));
-    const search = searcher();
+    const folder = (c) => dirname(resolve(root, c.file));
+    const search = searcher([...new Set(this.contracts.map(folder))], this.program.getSourceFiles().map((f) => f.fileName));
     const calls = (e) => (typeof e !== "object" || e === null ? [] : [...(typeof e.call === "string" ? [e.call] : []), ...Object.values(e).flatMap(calls)]);
     for (const c of this.contracts) {
       const reached = new Set([c.id, c.function, ...[...c.requires, ...c.ensures, c.may_fail].filter(Boolean).map((r) => r.function)]);
@@ -580,16 +581,16 @@ class Reader {
       const looked = noted("looked");
       /** Whether the proof uses this built-in, or can find it in the prototype where something is missing. */
       const uses = (full) => {
-        const [, of, n] = /^(Array|Object)\.prototype\.(.*)$/.exec(full) ?? [];
+        const [, of, n] = /^(Array|Object|String)\.prototype\.(.*)$/.exec(full) ?? [];
         if (/^\d+$/.test(n)) return looked.has("#") || looked.has("*");
         if (of === "Object") return looked.has(n) || looked.has("*");
         // Methods that make an array ask it for this.
-        if (full === "Array.prototype.constructor") return builtins.some((b) => /^Array\.prototype\.(concat|filter|map|slice)$/.test(b));
+        if (full === "Array.prototype.constructor") return builtins.some((b) => /^Array\.prototype\.(concat|filter|map|slice|splice)$/.test(b));
         return builtins.some((b) => b === full || (b.startsWith(`${full}.`) && !b.startsWith(`${full}.prototype`)));
       };
       const read = [c.file, ...[...reached].map((f) => files.get(f))].map((f) => texts.get(f) ?? "");
       // From the file with the contract, because the command can run anywhere.
-      const { found, cut } = search(dirname(resolve(root, c.file)));
+      const { found, cut } = search(folder(c));
       const parts = new Set(builtins.flatMap((b) => b.split(/[.[\]]+/)));
       for (const { what, full, sure, file, line } of found.values()) {
         const at = `${name(file)}:${line}`;
@@ -597,7 +598,8 @@ class Reader {
           this.sources.add(file);
           if (this.lw.refusals.some((r) => r.function === c.function)) continue;
           c.function = `${c.id}$replaced`;
-          this.lw.refusals.push({ function: c.function, file: name(file), line, reason: `this replaces the built-in \`${full}\`, which the proof uses, so in the real program it may do something else. Remove the replacement if Node.js has it anyway, or only make it where it is missing, as in \`if (!${full}) ...\`` });
+          const code = full.replace(/\.(\d+)$/, "[$1]");
+          this.lw.refusals.push({ function: c.function, file: name(file), line, reason: `this replaces the built-in \`${code}\`, which the proof uses, so in the real program it may do something else. Remove the replacement if Node.js has it anyway, or only make it where it is missing, as in \`if (!${code}) ...\`` });
         } else if (what === undefined) all.add(`the built-ins are those of Node.js, although ${at} can replace some`);
         else if (parts.has(what) || read.some((t) => new RegExp(`(?<![\\w$])${what.replace(/[^\w]/g, "\\$&")}(?![\\w$])`).test(t))) all.add(`the built-in \`${what}\` is the one of Node.js, although ${at} can replace it`);
       }

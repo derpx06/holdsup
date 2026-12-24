@@ -20,7 +20,7 @@ expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "2 examples, 0 failures" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
-expect "two rules with the same id" fail "2 examples, 1 failure" PROOFS=good HOLDSUP_BIN="$dir/twice"
+expect "two rules with the same id" fail "2 examples, 1 failure" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
 expect "the usual layout passes" pass "3 examples, 0 failures" PROOFS=test
 cp "$dir/project/broken/Shop.hs" "$dir/project/good/Shop.hs"
 sed 's/max 0 (price - off)/price - off/' "$here/project/src/Prices.hs" > "$dir/project/src/Prices.hs"

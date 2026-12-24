@@ -22,7 +22,8 @@ defmodule Shop do
   def noisy(n) do
     IO.puts("to standard output")
     IO.puts(:stdio, "{}")
-    System.cmd("sh", ["-c", "echo from a child process"], into: IO.stream())
+    {shell, run} = if match?({:win32, _}, :os.type()), do: {"cmd", "/c"}, else: {"sh", "-c"}
+    System.cmd(shell, [run, "echo from a child process"], into: IO.stream())
     if IO.gets("") == :eof, do: n, else: -1
   end
 

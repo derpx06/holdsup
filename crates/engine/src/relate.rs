@@ -258,7 +258,8 @@ pub fn differ(m: &Module, c: &Contract, g: usize, solver: &Solver, timeout: Dura
     let go = |f: usize, x: &[Value]| run(m, f, x.to_vec(), 100_000);
     let result = &m.functions[f].result;
     // `Err` if a run did not end.
-    let shows = |x: &[Value]| -> Result<Option<(Option<Json>, Option<Json>)>, ()> {
+    type Results = (Option<Json>, Option<Json>);
+    let shows = |x: &[Value]| -> Result<Option<Results>, ()> {
         if !c.inputs.iter().zip(x).all(|((_, d), v)| in_domain(d, v)) {
             return Ok(None);
         }

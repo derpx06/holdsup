@@ -39,9 +39,12 @@ impl PartialEq for Value {
 pub enum Outcome {
     Return(Value),
     Fail { kind: FailKind, msg: String, file: String, line: u32 },
-    /// A limit of the model: loop iterations, array capacity or a gap.
+    /// A limit of the model: loop iterations, array capacity, the size of a number, or a gap.
     Limit,
 }
+
+/// Longer integers than this many bits are no longer worked out. `x = x * x` gets there in 20 rounds, and to the end of all memory soon after.
+pub const MAX_BITS: u64 = 1 << 20;
 
 enum Stop {
     Fail(FailKind, String),
@@ -59,6 +62,7 @@ pub fn same(a: f64, b: f64) -> bool {
     a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
 }
 
+/// `max_loop` is for all loops together, so that a loop in a loop can't take a million times a million rounds.
 pub fn run(m: &Module, f: usize, args: Vec<Value>, max_loop: usize) -> Outcome {
     run_noting(m, f, args, max_loop, &mut Turns::default())
 }
@@ -100,7 +104,7 @@ pub fn place<T>(x: &T) -> usize {
 
 /// The same, and notes which way it went everywhere.
 pub fn run_noting(m: &Module, f: usize, args: Vec<Value>, max_loop: usize, turns: &mut Turns) -> Outcome {
-    let mut it = Interp { m, max_loop, func: f, line: m.functions[f].line, turns, failed: false };
+    let mut it = Interp { m, left: max_loop, func: f, line: m.functions[f].line, turns, failed: false };
     match it.call(f, args) {
         Ok(v) => Outcome::Return(v),
         Err(Stop::Fail(kind, msg)) => Outcome::Fail { kind, msg, file: m.functions[it.func].file.clone(), line: it.line },
@@ -110,7 +114,8 @@ pub fn run_noting(m: &Module, f: usize, args: Vec<Value>, max_loop: usize, turns
 
 struct Interp<'a> {
     m: &'a Module,
-    max_loop: usize,
+    /// How many more rounds of loops may run.
+    left: usize,
     /// Where execution is, for the place of a failure.
     func: usize,
     line: u32,
@@ -193,16 +198,12 @@ impl Interp<'_> {
                 return self.block(f, if c { a } else { b }, env);
             }
             StmtKind::While { cond, body, step } => {
-                let mut n = 0;
                 loop {
                     self.line = s.line;
                     if !self.turn(cond, env)? {
                         break;
                     }
-                    if n == self.max_loop {
-                        return Err(Stop::Limit);
-                    }
-                    n += 1;
+                    self.left = self.left.checked_sub(1).ok_or(Stop::Limit)?;
                     match self.block(f, body, env)? {
                         Flow::Break => break,
                         Flow::Return(v) => return Ok(Flow::Return(v)),
@@ -247,6 +248,9 @@ impl Interp<'_> {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
                     vals.push(self.eval(a, env)?);
+                }
+                if too_long(*op, &vals) {
+                    return Err(Stop::Limit);
                 }
                 let choice = hidden_choice(*op).map(|c| match (c, &vals[..]) {
                     (HiddenChoice::Less, [Value::F64(a), Value::F64(b)]) => a < b,
@@ -395,6 +399,11 @@ pub fn apply_op(op: Op, operand: &Type, result: &Type, vals: Vec<Value>) -> Resu
         Stop::Fail(k, _) => k,
         _ => unreachable!("operators only fail"),
     })
+}
+
+/// Whether the product would have more than `MAX_BITS`.
+pub fn too_long(op: Op, vals: &[Value]) -> bool {
+    matches!((op, vals), (Op::IntMul, [Value::Int(a), Value::Int(b)]) if a.bits() + b.bits() > MAX_BITS)
 }
 
 fn apply(op: Op, operand: &Type, result: &Type, vals: Vec<Value>) -> R<Value> {

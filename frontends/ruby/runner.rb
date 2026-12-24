@@ -55,10 +55,11 @@ module Holdsup
       rescue Exception # rubocop:disable Lint/RescueException
         false
       end
-      return { allowed: false } unless c.requires.values.all?(&holds)
-
+      # First of all, and not where a failure counts as one of the code: an input that can't be made is an error.
       keywords = c.fn.parameters.filter_map { |k, n| n if k.start_with?("key") }
       named, plain = fresh[].partition { |n, _| keywords.include?(n) }
+      return { allowed: false } unless c.requires.values.all?(&holds)
+
       begin
         result = c.fn.call(*plain.map(&:last), **named.to_h)
       rescue Exception => e # rubocop:disable Lint/RescueException

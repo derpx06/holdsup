@@ -235,6 +235,8 @@ let describe relative contracts =
 let run_contract (Contract c) json =
   (* Fresh values each time, so that code which changes its inputs can't affect the rules. *)
   let holds rule = try fill c.inputs json; rule () with _ -> false in
+  (* First of all, and not where a failure counts as one of the code: an input that can't be made is an error. *)
+  fill c.inputs json;
   if not (List.for_all (fun (_, rule) -> holds rule) c.inputs.requirements) then Show.record [ ("allowed", "false") ]
   else (
     fill c.inputs json;

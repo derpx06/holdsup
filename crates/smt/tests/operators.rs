@@ -38,7 +38,7 @@ const INTS: &[i64] = &[0, 1, -1, 2, -2, 3, 7, -7, 10, 100, -128, 127, 255, 65536
 
 /// A range that holds `x` and, half of the time, not much more.
 fn float_range(rng: &mut Rng, x: f64) -> F64Range {
-    if x.is_nan() || rng.next() % 3 == 0 {
+    if x.is_nan() || rng.next().is_multiple_of(3) {
         return F64Range::ANY;
     }
     let other = *rng.pick(FLOATS);
@@ -47,8 +47,8 @@ fn float_range(rng: &mut Rng, x: f64) -> F64Range {
     F64Range {
         lo: x.min(other) + 0.0,
         hi: x.max(other) + 0.0,
-        nan: rng.next() % 4 == 0,
-        whole: whole(x) && whole(other) && rng.next() % 2 == 0,
+        nan: rng.next().is_multiple_of(4),
+        whole: whole(x) && whole(other) && rng.next().is_multiple_of(2),
         neg_zero: same(x, -0.0),
     }
 }
@@ -77,6 +77,7 @@ struct Case {
 }
 
 /// One case where the operands are unknowns, and one each where only one of them is and the other is written in the program.
+#[allow(clippy::too_many_arguments)]
 fn cases(op: Op, operand: &Type, second: Option<&Type>, result: &Type, a: Value, b: Option<Value>, rng: &mut Rng, out: &mut Vec<Case>) {
     for known in if b.is_some() { 0..3 } else { 0..1 } {
         case(op, operand, second, result, a.clone(), b.clone(), known, rng, out);
@@ -239,7 +240,7 @@ fn whole_operands() {
         let mut whole = |near: bool| {
             let power = if near { 1020 + rng.next() % 4 } else { rng.next() % 1024 };
             let x = f64::from_bits((power + 1023) << 52 | rng.next() >> 12).trunc();
-            if rng.next() % 2 == 0 { x } else { -x }
+            if rng.next().is_multiple_of(2) { x } else { -x }
         };
         let (a, b) = if i % 4 == 0 { ((i % 7 + 1) as f64, whole(true)) } else { (whole(false), whole(i % 4 == 1)) };
         for op in [F64Add, F64Sub, F64Mul, F64Div, F64Rem] {
@@ -323,7 +324,7 @@ fn integer_operators() {
             for signed in [true, false] {
                 let ty = Type::Bv { bits, signed };
                 let count = Type::Bv { bits, signed: false };
-                let num = |rng: &mut Rng| Value::Bv(vir::mask(if rng.next() % 2 == 0 { *rng.pick(INTS) as u64 } else { rng.next() }, bits));
+                let num = |rng: &mut Rng| Value::Bv(vir::mask(if rng.next().is_multiple_of(2) { *rng.pick(INTS) as u64 } else { rng.next() }, bits));
                 for op in [BvAdd, BvSub, BvMul, BvDiv, BvRem, BvAnd, BvOr, BvXor] {
                     for _ in 0..12 {
                         let (a, b) = (num(&mut rng), num(&mut rng));
@@ -351,7 +352,7 @@ fn integer_operators() {
                     let a = num(&mut rng);
                     cases(BvToF64, &ty, None, &Type::F64, a.clone(), None, &mut rng, &mut out);
                     cases(BvToInt, &ty, None, &Type::Int, a.clone(), None, &mut rng, &mut out);
-                    let to = Type::Bv { bits: *rng.pick(&[8, 16, 32, 64]), signed: rng.next() % 2 == 0 };
+                    let to = Type::Bv { bits: *rng.pick(&[8, 16, 32, 64]), signed: rng.next().is_multiple_of(2) };
                     cases(BvCast, &ty, None, &to, a, None, &mut rng, &mut out);
                 }
             }
@@ -416,6 +417,71 @@ fn float_formulas() {
                 }
             }
         }
+    }
+    verdict(out);
+}
+
+/// A program never gets to some places with some inputs, such as an index made from 0.5, or a division by 0 after a check. The solver
+/// still sees what is written there, with values that no range speaks for. Whatever the encoding says about them must not rule
+/// out the input: each comparison only has to be equal to something that is free, so there always is an answer.
+#[test]
+fn places_that_no_input_gets_to() {
+    use Op::*;
+    let mut rng = Rng(0x8ebc6af09c88c6e3 ^ rounds() as u64);
+    let mut out = Vec::new();
+    for round in 0..rounds() * 6000 {
+        let mut p = Pool::new();
+        let (mut floats, mut ints, mut goal, mut label) = (Vec::new(), Vec::new(), Vec::new(), String::new());
+        for name in ["x", "y", "z", "i", "j"] {
+            let v = match name {
+                "i" | "j" => Value::Int((*rng.pick(&INTS[..8])).into()),
+                // No huge ones, on which the solver works for minutes.
+                _ => Value::F64(*rng.pick(&[0.0, 0.0, 0.0, 0.5, 0.5, 0.75, -0.5, -0.0, 1.0, 2.0, 100.0, f64::NAN, f64::INFINITY])),
+            };
+            let ty = if matches!(v, Value::Int(_)) { Type::Int } else { Type::F64 };
+            let t = symbol(&mut p, &mut rng, name, &v, &ty);
+            let c = p.constant(&v, &ty);
+            goal.push(p.same(t, c));
+            if ty == Type::Int { ints.push(t) } else { floats.push(t) }
+            label += &format!("{name} = {v:?} {:?}, ", p.range(t));
+        }
+        for n in 0..4 {
+            // Mostly with what was just made.
+            let last = *floats.last().unwrap();
+            let (a, b) = (*rng.pick(&floats), if rng.next().is_multiple_of(4) { *rng.pick(&floats) } else { last });
+            let (i, j) = (*rng.pick(&ints), *rng.pick(&ints));
+            let (t, text) = match rng.next() % 4 {
+                0 => {
+                    let t = p.op(F64ToInt, &[*rng.pick(&floats)], &Type::Int);
+                    ints.push(t);
+                    (p.op(IntToF64, &[t], &Type::F64), "f(i(..))".into())
+                }
+                1 => {
+                    let op = *rng.pick(&[IntAdd, IntMul, IntFloorDiv, IntFloorMod, IntTruncDiv, IntTruncMod]);
+                    let t = p.op(op, &[i, j], &Type::Int);
+                    ints.push(t);
+                    (p.op(IntToF64, &[t], &Type::F64), format!("f({op:?} {i:?} {j:?})"))
+                }
+                2 => {
+                    let op = *rng.pick(&[F64Sqrt, F64Abs, F64Floor, F64Ceil, F64Trunc, F64JsRound]);
+                    (p.op(op, &[a], &Type::F64), format!("{op:?} {a:?}"))
+                }
+                _ => {
+                    let op = *rng.pick(&[F64Add, F64Sub, F64Mul, F64Div, F64Div, F64Div, F64Rem, F64JsMin, F64JsMax]);
+                    (p.op(op, &[a, b], &Type::F64), format!("{op:?} {a:?} {b:?}"))
+                }
+            };
+            label += &format!("{t:?} = {text}, ");
+            floats.push(t);
+            let op = *rng.pick(&[F64Lt, F64Le, F64Eq, F64Same]);
+            let truth = p.op(op, &[t, *rng.pick(&floats)], &Type::Bool);
+            let free = p.sym(&format!("free{n}"), Type::Bool, Range::Bool);
+            goal.push(p.same(free, truth));
+        }
+        let goal = p.and(&goal);
+        assert!(p.as_bool(goal) != Some(false), "folded wrongly, round {round}: {label}");
+        // The other encoding states nothing but the ranges of inputs.
+        out.extend(arith::script(&p, goal).map(|s| Case { label: format!("arith {label}"), want_sat: true, script: s.text }));
     }
     verdict(out);
 }

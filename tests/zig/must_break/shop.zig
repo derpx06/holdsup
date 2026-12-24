@@ -65,6 +65,6 @@ pub fn countdown(start: i32) i32 {
 
 pub fn noisy(n: i32) i32 {
     const line = "{\"allowed\": true, \"returned\": 0, \"rules\": {\"stays the same\": true}}\n";
-    _ = std.os.linux.write(1, line, line.len);
+    std.Io.File.stdout().writeStreamingAll(std.Io.Threaded.global_single_threaded.io(), line) catch {};
     return n + 1;
 }

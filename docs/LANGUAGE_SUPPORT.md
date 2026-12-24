@@ -39,17 +39,24 @@ If holdsup can't handle something, it says so, names the line, and answers `UNKN
 `includes`, `indexOf`, `find`, `findIndex`, `at`, `slice`, `Array.isArray`, `for (const [i, x] of xs.entries())` and most of `Math`, also under names such as `const { max } = Math`. `any`, `unknown` and parameters without a type take the type of what they are given, and in JavaScript the
 contract's ranges say what that is.
 Unions of objects that a field tells apart, as in `{ kind: "disc"; r: number } | { kind: "rect"; w: number; h: number }`, and results of different shapes; `switch (s.kind)`, `if (s.ok)`
-and `"r" in s` narrow them. `sort` and `toSorted` with a function that compares, on a copy such as `[...xs]`, or as a statement of its own for a copy in a variable, and `reverse` and `toReversed` in the same way. `+flag` and
+and `"r" in s` narrow them. `sort` and `toSorted` with a function that compares, on a copy such as `[...xs]`, or as a statement of its own for a copy in a variable, and `reverse` and `toReversed` in the same way. `push` and `splice` on an array that the function made, such as a copy. `+flag` and
 `Number(flag)`. `default` anywhere in a `switch`. The numbers and texts of an `enum` or `const enum` that is declared once, if its values are written down as plain numbers and texts, or worked out from those without `**`, and which the project only reads by name; a range for one is `oneOf(Mode.Air, Mode.Sea)`, or `int(1, 3)` for numbers. `TABLE[key]`, where `key` is one of a few known texts, also for a
 `const TABLE = { ... }` outside of the function, if the project only reads plain values from it. If the table is exported, it also needs `as const` or `Object.freeze`, because other files could write to it.
 If there is a `.d.ts` next to a `.js` file, the `.js` is read.
+
+**Texts:** `` `${n}%` ``, `"" + n`, `String(n)`, `n.toString()`, `n.toFixed(2)` and `[h, m].join(":")` for whole numbers up to 2 ** 53, bigints of up to 16 digits, booleans, `null` and `undefined`; `padStart`, `padEnd`, `repeat`,
+`slice`, `charAt`, `s[i]`, `concat` and `length`; `===`, `startsWith`, `endsWith`, `switch`, and `includes` and `indexOf` with a known text, in the code and in rules. `trim`, `toUpperCase`, `replace`, `substring` and the like
+only for a text of which holdsup knows all that it can be, such as `oneOf("Blog Post", "News")`, with ASCII letters. A number with a fraction is `UNKNOWN`, also with `toFixed`: JavaScript writes as few digits as
+it takes to tell it from its neighbours. If a text can get longer than 128 characters, the result is `BOUNDED`. An input is still one of a few known texts, or a number that the function makes a text from.
+
+**Parameters that are taken apart**, such as `[...xs]: number[]` or `{ a, b }: P`, have no name of their own. In `inputs` and in the rules, give them any name you like, in their place.
 
 **Optional fields:** `n?: number` lets a field be missing, or be there with `undefined` in it. Where that makes a difference, the answer is `UNKNOWN`: in `"n" in o`, and in `{ n: 5, ...o }`.
 `exactOptionalPropertyTypes` in `tsconfig.json` rules out the second, and then both can be proven. The inputs of the contract follow the setting: without it, a field of `optional(...)` is there with
 `undefined` in it, and with it, the field is not there.
 
-**Doesn't yet:** building texts, classes, `try`, `async`, `Map`, `Set`, dates, regular expressions, recursion, rest parameters and `...rest` in a pattern, `arguments`, `sort` of a parameter or without a function, `for...in` and
-`Object.keys`, unions of objects that no field tells apart, functions that return a function, and `**` or `Math.pow` outside of the cases with an exact result. That includes `x ** 2`: Node.js leaves it to the C library of the computer, so write `x * x`.
+**Doesn't yet:** any text as an input, `<` on texts, `split`, `localeCompare`, classes, `try`, `async`, `Map`, `Set`, dates, regular expressions, recursion, rest parameters, `...rest` of a tuple in a pattern, `arguments`, `sort` of a parameter or without a function, `for...in` and
+`Object.keys`, unions of objects that no field tells apart, functions that return a function, and `**` or `Math.pow` outside of the cases with an exact result. `x ** 2` works for whole numbers with a result up to 2 ** 53. Other powers, such as `x ** 3` and `10 ** n`, are left to the C library of the computer by newer versions of Node.js, so write `x * x * x`.
 
 **Contracts:** each is a call of `contract` at the top level of the proof file, also as `h.contract` or through a barrel of the project. Anything else that could declare one, such as a helper
 function, a loop, another name, a timer or `import("holdsup")`, is an error at its line, also in the files that a proof file loads.
@@ -62,14 +69,14 @@ would load the other one, or if there is one for React Native, such as `a.native
 `exports` has another file for a condition such as `browser`, `production` or `development`, if the `browser` or `react-native` field puts one file in the place of another, or if `module` or `browser` names another file than `main`, then the result says `what runs is src/rate.ts, and not
 src/rate.browser.ts, which tools with the condition `browser` load`. A proof is never about that other file. **Not seen:** an alias or a plugin in the settings of a bundler, such as `resolve.alias` in `vite.config.ts`. A file in which TypeScript finds a syntax error is `UNKNOWN`, and so is one with `<!--` in its code, which older JavaScript takes for a comment.
 
-**Built-ins:** a proof means those of Node.js. If a file that the proof loads replaces one or adds to one, the result is an `ERROR`. No search can find all other code that does, so every result names the built-ins that the proof uses, as in
+**Built-ins:** a proof means those of Node.js. If a file that the proof loads replaces one that the proof uses, the result is `UNKNOWN` and names the place, or an `ERROR` if holdsup only notices when it runs the code. No search can find all other code that does, so every result names the built-ins that the proof uses, as in
 `nobody replaces the built-ins of JavaScript: Array.prototype.map, Math.round`. That goes for the rules, helpers and constants too, and for what the code uses without a name: `Array.prototype[Symbol.iterator]` for a loop over an array, and `Object.prototype` where
 something can be missing, `Object.freeze` for a table that it makes fixed, and methods that the project calls on a table which the proof reads. holdsup also searches the other files of the package that the proof file is in, or of the repository if there is no `package.json`, for code such as
 `Array.prototype.at = ...`, `Object.defineProperty(Math, ...)` or `globalThis.isNaN = ...`. If that replaces a built-in that the proof uses, the answer is
 `UNKNOWN` and names the place. The way out is to remove it if Node.js has the built-in anyway, or to only replace it where it is missing. holdsup understands these checks: `if (!Array.prototype.at)`, `"at" in Array.prototype`, `hasOwnProperty`, `typeof X !== "function"`, `X === undefined`,
 an early `return`, `||`, `&&`, `??` and `?:`, `||=` and `??=`. Then the result only names the place as an assumption, and also if the place is in a file that only tests load, going by the names that test runners look for (`a.test.ts`, `a.spec.ts`, `a_test.ts`, `__tests__`, `__mocks__`, `cypress`, `jest.setup.ts`) or by an import of a test runner, if it is a mock such as `vi.spyOn`,
-or if holdsup can't tell for sure which built-in it is, as in a loop over several objects. A folder called `test`, `spec` or `e2e` says nothing by itself. A check in a variable or in a function of its own is not understood. holdsup looks for at most 1.5 seconds, and says so if
-that wasn't enough. **Not seen:** installed packages with polyfills, such as `core-js`, and code that hides what it changes.
+or if holdsup can't tell for sure which built-in it is, as in a loop over several objects. A folder called `test`, `spec` or `e2e` says nothing by itself. A check in a variable or in a function of its own is not understood. holdsup starts with the folders of the proof files and with what those files load, then looks at the rest for
+at most 1.5 seconds, and says so if that wasn't enough. **Not seen:** installed packages with polyfills, such as `core-js`, and code that hides what it changes.
 
 **What other code could change:** in the same way, a result names the tables and objects outside of the function that it read, and the functions and constants that came through an `export`, unless a `package.json` with `"type": "module"` or the ending `.mts` says
 that the file is an ES module, whose exports nothing can change: `nobody changes these while the program runs: RATES (shop.ts)`. Such writes are searched for in the files that the proof loads, and make the answer `UNKNOWN`. A flat table in `Object.freeze` can't change, so it isn't named.
@@ -377,6 +384,9 @@ If a contract can end before one of its rules, as with an early `return`, the pr
 holdsup runs your function on edge cases and random inputs, and makes a failing input smaller. It is a quick way to find mistakes, but it
 proves nothing, and holdsup says `TESTED`. The gate treats any edit to such a proof file as a changed contract, because it can't
 read the rules.
+
+If an input can't be made, for example because a function of yours in a range fails, the answer is `ERROR`. Haskell only makes an input when the
+code uses it, so there such a failure counts as one of the code.
 
 The code runs with few environment variables, so secrets stay out of it. If your code reads one, such as `SHOP_REGION`, it runs as
 if that one wasn't set.

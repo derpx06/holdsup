@@ -1,7 +1,4 @@
 // JavaScript leaves the last digits of these to the machine.
-export function square(x: number): number {
-  return x ** 2;
-}
 export function scale(digits: number): number {
   return Math.pow(10, digits);
 }

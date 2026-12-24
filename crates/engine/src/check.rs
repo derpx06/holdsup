@@ -234,10 +234,10 @@ pub fn check_contract(m: &Module, c: &Contract, o: &Options, runner: &mut dyn Pr
     if o.try_unread == 0 && known.len() < c.ensures.len() && reports[0].tool_bug.is_none() && reports[0].verdict != Verdict::Vacuous {
         let unread = Contract { ensures: c.ensures.iter().filter(|r| r.function.is_err()).cloned().collect(), ..c.clone() };
         let tried = test_contract(&unread, runner, 300, 1);
-        for t in tried.into_iter().skip(1).filter(|t| t.verdict == Verdict::Broken) {
-            if let Some(r) = reports.iter_mut().find(|r| r.id == t.id) {
-                *r = t;
-            }
+        // By place, because two rules can still have the same id here.
+        let places = (0..c.ensures.len()).filter(|&i| c.ensures[i].function.is_err());
+        for (i, t) in places.zip(tried.into_iter().skip(1)).filter(|(_, t)| t.verdict == Verdict::Broken) {
+            reports[i + 1] = t;
         }
     }
     reports
@@ -302,6 +302,8 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
     let numbers = literals(job.m, &roots);
     // Every way that the function can take has to be taken for real at least once.
     let mut seen = Turns::default();
+    let timeout = o.timeout.unwrap_or(Duration::from_millis(c.timeout_ms));
+    let enough = Instant::now() + timeout;
     for (k, v) in samples(&c.inputs, o.samples, 1).into_iter().chain(near(&c.inputs, &numbers, 1)).enumerate() {
         let mut turns = Turns::default();
         let j = job.judge_noting(&v, &mut turns);
@@ -320,10 +322,13 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
                 return disagree(reports, d);
             }
         }
+        // The solver finds the rest.
+        if Instant::now() >= enough {
+            break;
+        }
     }
 
     // With few inputs, trying them all is a proof, and often quicker than reasoning about them.
-    let timeout = o.timeout.unwrap_or(Duration::from_millis(c.timeout_ms));
     if let Some(total) = c.inputs.iter().try_fold(1u64, |n, d| n.checked_mul(count(&d.1)?)).filter(|n| *n <= o.exhaustive) {
         let deadline = Instant::now() + timeout;
         let mut extra = Vec::new();
@@ -405,6 +410,11 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
                 }
             }
             Answer::Unsat(_) => {
+                // An input rule can loop, too, and says nothing about inputs for which that is more than the model follows.
+                let lost: Vec<T> = std::iter::once(q.limits[0]).chain(q.gaps[0].iter().map(|g| g.when)).collect();
+                if !lost.into_iter().all(|t| matches!(ask(t, &mut |_| true), Answer::Unsat(_))) {
+                    return all(reports, Verdict::Unknown, &format!("no allowed input was found, but for some, the input rules do more than holdsup can follow, such as loops of more than {} rounds. `unroll` can raise that", c.unroll));
+                }
                 return all(reports, Verdict::Vacuous, NOTHING_ALLOWED);
             }
             Answer::Unknown(why) => {
@@ -540,7 +550,8 @@ fn disagree(reports: &mut [Report], d: Differs) {
 
 /// Makes a failing input small, then confirms it on the real function. Only then is it `BROKEN`.
 fn broken(job: &Job, runner: &mut dyn Program, r: &mut Report, rule: usize, found: Vec<Value>) {
-    let v = shrink(&job.c.inputs, found, 3000, |v| job.judge(v).breaks(rule));
+    let until = Instant::now() + Duration::from_secs(5);
+    let v = shrink(&job.c.inputs, found, 3000, |v| Instant::now() < until && job.judge(v).breaks(rule));
     let j = job.judge(&v);
     let real = match job.compare(runner, &v, &j) {
         Ok(real) => real,
@@ -550,7 +561,7 @@ fn broken(job: &Job, runner: &mut dyn Program, r: &mut Report, rule: usize, foun
     r.reason = None;
     r.replayed = true;
     r.input = Some(inputs_json(&job.c.inputs, &v));
-    r.actual = real.returned;
+    r.actual = real.shown.or(real.returned);
     if let Judged::Fails { file, line, msg, .. } = j {
         (r.file, r.line) = (file, line);
         r.failure = Some(real.threw.filter(|t| !t.is_empty()).unwrap_or(msg));
@@ -668,13 +679,13 @@ pub fn describe(d: &Domain) -> String {
 }
 
 /// One call on the model, reported as if it were the real program.
-pub(crate) fn simulate(m: &Module, id: &str, inputs: &Json) -> Option<Real> {
+pub fn simulate(m: &Module, id: &str, inputs: &Json) -> Option<Real> {
     let c = m.contracts.iter().find(|c| c.id == id)?;
     // A refused rule is not part of what is checked, so it has no answer here either.
     let known = Contract { ensures: c.ensures.iter().filter(|r| r.function.is_ok()).cloned().collect(), ..c.clone() };
     let job = job(m, &known)?;
     let v = c.inputs.iter().map(|(n, d)| from_json(&inputs[n], &d.ty())).collect::<Option<Vec<Value>>>()?;
-    let real = |allowed| Real { allowed, returned: None, threw: None, may_fail: false, rules: vec![], unsure: vec![] };
+    let real = |allowed| Real { allowed, returned: None, threw: None, may_fail: false, rules: vec![], unsure: vec![], shown: None };
     Some(match job.judge(&v) {
         Judged::Limit => return None,
         Judged::NotAllowed => real(false),
@@ -768,9 +779,11 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
         Ok(r) if !r.allowed => false,
         Ok(r) if r.threw.is_some() => i == 0 && !r.may_fail,
         Ok(r) => i > 0 && !r.unsure.contains(&c.ensures[i - 1].name) && !r.rules.iter().any(|(n, ok)| *n == c.ensures[i - 1].name && *ok),
+        // How long it takes is not a part of the contract, and it could just be slow.
+        Err(RunError::Timeout) => false,
         Err(_) => i == 0,
     };
-    let (mut allowed, mut returned, mut hung) = (0, 0, 0);
+    let (mut allowed, mut returned, mut hung, mut slow) = (0, 0, 0, None);
     let mut unsure: Vec<String> = Vec::new();
     let mut found: Vec<Option<Vec<Value>>> = vec![None; reports.len()];
     let mut first = None;
@@ -785,7 +798,10 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
         }
         allowed += usize::from(!matches!(&real, Ok(r) if !r.allowed));
         returned += usize::from(matches!(&real, Ok(r) if r.returned.is_some()));
-        hung += usize::from(matches!(&real, Err(RunError::Timeout)));
+        if matches!(&real, Err(RunError::Timeout)) {
+            hung += 1;
+            slow.get_or_insert_with(|| inputs_json(&c.inputs, &v));
+        }
         if let Ok(r) = &real {
             unsure.extend(r.unsure.iter().cloned());
             unsure.sort();
@@ -809,7 +825,9 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
     }
     for (i, r) in reports.iter_mut().enumerate() {
         if let Some(v) = found[i].take() {
-            let v = if hung > 0 && i == 0 { v } else { shrink(&c.inputs, v, 400, |v| breaks(&runner.call(&c.id, &inputs_json(&c.inputs, v)), i)) };
+            // Each hang takes as long as thousands of other calls.
+            let until = Instant::now() + Duration::from_secs(20);
+            let v = if hung > 0 { v } else { shrink(&c.inputs, v, 400, |v| Instant::now() < until && breaks(&runner.call(&c.id, &inputs_json(&c.inputs, v)), i)) };
             let input = inputs_json(&c.inputs, &v);
             // Earlier calls must not have a part in it.
             runner.restart();
@@ -824,7 +842,7 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
             r.replayed = true;
             r.input = Some(input);
             match real {
-                Ok(real) => (r.actual, r.failure) = (real.returned, real.threw),
+                Ok(real) => (r.actual, r.failure) = (real.shown.or(real.returned), real.threw),
                 Err(e) => r.failure = Some(e.to_string()),
             }
         } else if i > 0 && unsure.contains(&c.ensures[i - 1].name) {
@@ -838,7 +856,7 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
             r.reason = Some(format!("the function never returned a result for the {allowed} inputs tried, so this rule was never put to the test"));
         } else if hung > 0 {
             r.verdict = Verdict::Unknown;
-            r.reason = Some("the function did not finish for some inputs, so holdsup stopped trying more".into());
+            r.reason = Some(format!("the function did not finish in time for {}. It may run forever, or only take long", slow.as_ref().unwrap_or(&Json::Null)));
         } else {
             r.verdict = Verdict::Tested;
             r.reason = Some(format!("{} inputs tried, none failed. This is not a proof", if i == 0 { allowed } else { returned }));

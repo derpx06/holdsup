@@ -61,8 +61,9 @@ function call(c, json)
         catch
             false
         end
-    all(r -> holds(r[2]), c.requires) || return "{\"allowed\":false}"
+    # First of all, and not where a failure counts as one of the code: an input that can't be made is an error.
     given = fresh()
+    all(r -> holds(r[2]), c.requires) || return "{\"allowed\":false}"
     result = try
         c.f(given...)
     catch e

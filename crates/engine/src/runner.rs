@@ -62,6 +62,8 @@ pub struct Real {
     pub rules: Vec<(String, bool)>,
     /// Rules that gave neither yes nor no, such as one that failed itself. They count as not held, but blame nobody.
     pub unsure: Vec<String>,
+    /// The result as a person would write it, if `returned` has another form, such as a text that is sent as a list of letters. Only for messages.
+    pub shown: Option<Json>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,7 +105,7 @@ impl Runner {
             let link = if self.cmd.apart { Some(sys::Link::new(&mut c).map_err(failed)?) } else { None };
             let (mut err, theirs) = std::io::pipe().map_err(failed)?;
             if self.cmd.apart {
-                c.stdin(Stdio::null()).stdout(theirs.try_clone().map_err(failed)?);
+                c.stdin(sys::no_input()).stdout(theirs.try_clone().map_err(failed)?);
             } else {
                 c.stdin(Stdio::piped()).stdout(Stdio::piped());
             }
@@ -205,7 +207,7 @@ impl Program for Runner {
             rules.extend(o.iter().map(|(k, v)| (k.clone(), *v == json!(true))));
         }
         let unsure = r.get("unsure").and_then(Json::as_array).into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
-        Ok(Real { allowed, returned, threw, may_fail: r.get("may_fail") == Some(&json!(true)), rules, unsure })
+        Ok(Real { allowed, returned, threw, may_fail: r.get("may_fail") == Some(&json!(true)), rules, unsure, shown: r.get("shown").cloned() })
     }
 }
 

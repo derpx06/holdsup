@@ -78,8 +78,39 @@ pub struct Process {
     group: os::Group,
 }
 
+/// Windows' shell runs scripts, and many of them give it an argument once more without quotes: Kotlin's `kotlinc.bat` has `set _arg=%~1`, and
+/// then what comes after an `&` is a command. Rust's own quotes don't help there. So an argument with such a character is an error.
+fn no_shell(c: &Command) -> std::io::Result<()> {
+    let (program, args) = (c.get_program().to_string_lossy(), c.get_args().map(|a| a.to_string_lossy()).collect::<Vec<_>>());
+    let Some(bad) = for_shell(&program, &args) else { return Ok(()) };
+    let said = format!("it is a script, and Windows' shell could run a part of {bad:?}. Use names of folders without & | < > ^ % ! \" ( )");
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, said))
+}
+
+/// What a script must not get.
+fn for_shell<'a>(program: &'a str, args: &'a [impl AsRef<str>]) -> Option<&'a str> {
+    // Windows leaves out dots and spaces at the end of a name.
+    let name = program.trim_end_matches(['.', ' ']).to_lowercase();
+    if ![".bat", ".cmd"].iter().any(|e| name.ends_with(e)) {
+        return None;
+    }
+    // Rust puts the name of the script itself between quotes, where only these two still mean something.
+    if program.contains(['%', '"']) {
+        return Some(program);
+    }
+    // A `)` can end a block, and `else` can follow it.
+    args.iter().map(AsRef::as_ref).find(|a| a.contains(['&', '|', '<', '>', '^', '%', '!', '"', '(', ')', '\r', '\n']))
+}
+
+/// Runs a program to its end, without any limit.
+pub fn run(c: &mut Command) -> std::io::Result<Output> {
+    no_shell(c)?;
+    c.stdin(no_input()).output()
+}
+
 /// Starts a program. Each process in it may write to at most `memory_mb` of memory, 0 for no limit.
 pub fn start(c: &mut Command, memory_mb: u64) -> std::io::Result<Process> {
+    no_shell(c)?;
     os::start(c, memory_mb).map(|(child, group)| Process { child, group })
 }
 
@@ -131,7 +162,7 @@ impl Drop for Process {
 
 /// Runs a program to its end, without any input. `Ok(None)` if it is late.
 pub fn output(c: &mut Command, memory_mb: u64, limit: Option<Duration>) -> std::io::Result<Option<Output>> {
-    Ok(start(c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()), memory_mb)?.output(limit))
+    Ok(start(c.stdin(no_input()).stdout(Stdio::piped()).stderr(Stdio::piped()), memory_mb)?.output(limit))
 }
 
 /// The variables that tell a program which files to open for the two directions of a `Link`.
@@ -178,6 +209,38 @@ fn plain(p: &str) -> Option<String> {
     (is_path && short.len() < 260 && !short.split('\\').any(odd)).then_some(short)
 }
 
+/// For a program that should find nothing on standard input. On Windows, some take `Stdio::null()` for a console: reading fails in Dart, and
+/// Erlang then prints nothing any more, either.
+pub fn no_input() -> Stdio {
+    match std::io::pipe() {
+        Ok((end, _)) if cfg!(windows) => end.into(),
+        _ => Stdio::null(),
+    }
+}
+
+/// Puts the file `new` in the place of `old`, which another check could be running or reading.
+pub fn replace(new: &Path, old: &Path) -> std::io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(if cfg!(windows) { 5 } else { 0 });
+    // Windows can't delete a program that runs, only give it another name.
+    let mut away = old.as_os_str().to_owned();
+    away.push(format!(".{}.old", std::process::id()));
+    loop {
+        // Another check could have been faster.
+        if std::fs::read(new).is_ok_and(|n| std::fs::read(old).is_ok_and(|o| n == o)) {
+            let _ = std::fs::remove_file(new);
+            return Ok(());
+        }
+        let Err(e) = std::fs::rename(new, old) else { return Ok(()) };
+        if Instant::now() >= until {
+            return Err(e);
+        }
+        // Only wait if that didn't work either, so that others don't find nothing there for long.
+        if std::fs::rename(old, &away).is_err() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// Makes `link` lead to the folder `to`, whatever it was before.
 pub fn link_folder(to: &Path, link: &Path) -> std::io::Result<()> {
     let _ = std::fs::remove_file(link).or_else(|_| std::fs::remove_dir(link));
@@ -202,6 +265,51 @@ pub fn unix_lines(text: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_script_gets_what_a_shell_could_run() {
+        for bad in ["C:/a&calc&/b", "a|b", "a<b", "a>b", "a^b", "%x%", "!x!", "a\"b", "a) else calc (b", "a\nb", "a\rb"] {
+            for script in ["C:/a/kotlinc.bat", "npm.CMD", "x.Bat. "] {
+                assert_eq!(for_shell(script, &["-d", bad]), Some(bad), "{script}");
+            }
+            assert_eq!(for_shell("C:/a/java.exe", &[bad]), None);
+        }
+        assert_eq!(for_shell("C:/a/kotlinc.bat", &["-d", "C:/Tom's files/é;$x"]), None);
+        assert_eq!(for_shell("C:/Program Files (x86)/a & b/x.cmd", &["-d"]), None);
+        assert_eq!(for_shell("C:/%x%/x.cmd", &["-d"]), Some("C:/%x%/x.cmd"));
+    }
+
+    #[test]
+    fn a_program_that_runs_can_be_replaced() {
+        let d = std::env::temp_dir().join(format!("holdsup-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let [new, old] = ["new.exe", "old.exe"].map(|n| d.join(n));
+        let me = std::env::current_exe().unwrap();
+        std::fs::copy(&me, &old).unwrap();
+        // The copy waits in the test below.
+        let mut p = loop {
+            match Command::new(&old).args(["--exact", "tests::waits", "--ignored"]).stdout(Stdio::null()).stdin(Stdio::piped()).spawn() {
+                // Another test started a program while the copy was still open, and that one has it, too, for a moment.
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(Duration::from_millis(10)),
+                p => break p.unwrap(),
+            }
+        };
+        for text in ["other", "other", "third"] {
+            std::fs::write(&new, text).unwrap();
+            replace(&new, &old).unwrap();
+            assert!(std::fs::read_to_string(&old).unwrap() == text && !new.exists());
+        }
+        assert!(p.try_wait().unwrap().is_none());
+        drop(p.stdin.take());
+        p.wait().unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    #[ignore = "another test starts it"]
+    fn waits() {
+        let _ = std::io::stdin().read(&mut [0]);
+    }
 
     #[test]
     fn real_paths_of_windows() {

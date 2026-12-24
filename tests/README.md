@@ -5,7 +5,7 @@ Each language has a folder here with the same parts.
 | Folder | What must happen |
 |---|---|
 | `must_prove/` | every rule of every contract is `PROVEN` |
-| `must_break/` | every rule in `ensures` is `BROKEN`, and the failing input was confirmed on the real code. If a contract has only rules that start with `ok:`, the built-in rule about failing must be `BROKEN` |
+| `must_break/` | every rule in `ensures` is `BROKEN`, and the failing input was confirmed on the real code. If a contract has only rules that start with `ok:`, the built-in rule about failing must be `BROKEN`. Only `countdown`, which never ends for some inputs, must be `UNKNOWN`: it could also just be slow |
 | `must_refuse/` | every rule in `ensures` is `UNKNOWN` |
 | `library/run.sh` | uses the language's package as a project would, with its usual test tool: what must pass passes, and a broken rule, a missing engine and an empty folder fail. It ends with 77 if a tool is missing. `library.sh` has the parts that several languages share |
 | `needs` | the programs without which the language is skipped |

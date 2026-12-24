@@ -27,7 +27,7 @@ end
 function noisy(n)
     println("to standard output")
     write(stdout, "{}\n")
-    run(`echo from a child process`)
+    run(Sys.iswindows() ? `cmd /c echo from a child process` : `echo from a child process`)
     return eof(stdin) ? n : -1
 end
 

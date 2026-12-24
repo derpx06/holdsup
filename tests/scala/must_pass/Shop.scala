@@ -37,7 +37,8 @@ def drain(xs: mutable.Buffer[Int]): Int =
 def noisy(n: Int): Int =
   println("to standard output")
   System.out.println("{}")
-  Seq("echo", "from a child process").!
+  val shell = if scala.util.Properties.isWin then Seq("cmd", "/c") else Seq("sh", "-c")
+  (shell :+ "echo from a child process").!
   if System.in.read() == -1 then n else -1
 
 def divide(a: Int, b: Int): Int = a / b

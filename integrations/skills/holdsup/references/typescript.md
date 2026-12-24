@@ -27,6 +27,8 @@ contract(total, {
 - Call `contract` directly at the top level of the proof file. In a loop, a helper function or a condition, it is an error
 - `int(min, max)`: whole numbers. `number(min, max)`: with fractions. `number()`: also NaN and infinities
 - One of several shapes: `union(object({ kind: oneOf("disc"), r: int(0, 9) }), object({ kind: oneOf("rect"), w: int(0, 9), h: int(0, 9) }))`. A field has to tell them apart. For `ok: true`, write `oneOf(true)`. Results call that value `the boolean true`, to tell it from the text `"true"`
+- Texts that are made from whole numbers and known texts work, in the code and in rules: `` r === `${n}%` ``, `r.length`, `r.startsWith("-")`, `r.endsWith("%")`, `r.includes(":")`. A number with a fraction can't be written out yet, so round it first, as in `` `${Math.round(x)}%` ``. For `active && "on"` in a list of texts, write `active ? "on" : ""`. An input text is `oneOf("a", "b")`; there is no range for any text
+- A parameter that is taken apart, such as `{ a, b }: P` or `[...xs]: number[]`, takes any name in `inputs`: `inputs: { p: object({ a: ..., b: ... }) }`
 - Give functions that return different shapes a declared return type
 - Numbers round as in real JavaScript, so `0.1 + 0.2 === 0.3` is false here too. Keep money in whole cents
 

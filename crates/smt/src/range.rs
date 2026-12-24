@@ -100,6 +100,10 @@ type Ends = (Option<BigInt>, Option<BigInt>);
 
 fn int_corners(a: &Ends, b: &Ends, f: impl Fn(&BigInt, &BigInt) -> BigInt) -> Ends {
     let (Some(al), Some(ah), Some(bl), Some(bh)) = (&a.0, &a.1, &b.0, &b.1) else { return (None, None) };
+    // Numbers this long cost more than the range is worth.
+    if [al, ah, bl, bh].iter().any(|x| x.bits() > 4096) {
+        return (None, None);
+    }
     let c = [f(al, bl), f(al, bh), f(ah, bl), f(ah, bh)];
     (c.iter().min().cloned(), c.iter().max().cloned())
 }

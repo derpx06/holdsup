@@ -65,9 +65,11 @@ local(envir = runner, {
       if (length(result)) wanted <- wanted[-1]
       isTRUE(tryCatch(do.call(rule, c(result, fresh()[wanted]), quote = TRUE), error = function(e) FALSE))
     }
+    # First of all, and not where a failure counts as one of the code: an input that can't be made is an error.
+    inputs <- fresh()
     if (!all(vapply(c$requires, holds, NA))) return('{"allowed":false}')
     threw <- NULL
-    result <- tryCatch(do.call(c$f, fresh(), quote = TRUE), error = function(e) {
+    result <- tryCatch(do.call(c$f, inputs, quote = TRUE), error = function(e) {
       threw <<- paste0(class(e)[1], ": ", conditionMessage(e))
       NULL
     })
@@ -93,8 +95,9 @@ local(envir = runner, {
     for (file in files) load(file)
     NULL
   }, error = function(e) paste0(at, conditionMessage(e)))
-  input <- file(Sys.getenv("HOLDSUP_REQUESTS"), "r")
-  output <- file(Sys.getenv("HOLDSUP_REPLIES"), "w")
+  # `raw`: otherwise R opens it twice on Windows, first to see if it's compressed, and a pipe is over after that.
+  input <- file(Sys.getenv("HOLDSUP_REQUESTS"), "r", raw = TRUE)
+  output <- file(Sys.getenv("HOLDSUP_REPLIES"), "w", raw = TRUE)
   while (length(line <- readLines(input, 1, encoding = "UTF-8"))) {
     reply <- tryCatch(if (is.null(broken)) answer(line) else stop(broken), error = function(e) {
       sprintf('{"error":%s}', quoted(conditionMessage(e)))

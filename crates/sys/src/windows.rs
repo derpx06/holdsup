@@ -41,7 +41,9 @@ pub fn colors() -> bool {
 
 /// A junction, because making real links needs an administrator.
 pub fn link_folder(to: &Path, link: &Path) -> std::io::Result<()> {
-    let o = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(link).arg(to).output()?;
+    // The shell puts these in only once, and no name has a double quote, so nothing in a name can end the quotes.
+    let names = [("HOLDSUP_LINK", link), ("HOLDSUP_TO", to)];
+    let o = Command::new("cmd").raw_arg(r#"/d /v:off /c mklink /J "%HOLDSUP_LINK%" "%HOLDSUP_TO%""#).envs(names).output()?;
     if o.status.success() { Ok(()) } else { Err(Error::other(String::from_utf8_lossy(&o.stderr).trim().to_owned())) }
 }
 
@@ -157,6 +159,18 @@ mod tests {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
+    /// Reading would never end if another program had got the end for writing. Those here start at the same time, and some of them stay.
+    #[test]
+    fn no_input_is_at_its_end() {
+        let one = || {
+            let mut stays = crate::start(Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdin(crate::no_input()).stdout(std::process::Stdio::null()), 0).unwrap();
+            let reads = output(Command::new("findstr").arg("x"), 0, Some(Duration::from_secs(10))).unwrap();
+            assert!(stays.ended().is_none());
+            reads.expect("it still waits for input");
+        };
+        std::thread::scope(|s| (0..8).for_each(|_| { s.spawn(one); }));
+    }
+
     #[test]
     fn a_program_that_is_late_ends_with_everything_it_started() {
         let begin = Instant::now();
@@ -169,6 +183,28 @@ mod tests {
         let o = output(&mut cmd("start /b ping -n 20 127.0.0.1 & echo done"), 0, None).unwrap().unwrap();
         assert!(String::from_utf8_lossy(&o.stdout).contains("done"));
         assert!(begin.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Each name would run `echo` in a shell that sees it.
+    #[test]
+    fn names_of_folders_are_never_run() {
+        let d = std::env::temp_dir().join(format!("holdsup-names-{}", std::process::id()));
+        for name in ["a&echo INJECTED>pwned&b", "a&echo.>pwned&b", "%OS%^é (1)"] {
+            // `>` can't be in a name, but in an argument.
+            let to = d.join(name.replace('>', "+"));
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::write(to.join("in"), "it").unwrap();
+            let script = d.join("compiler.bat");
+            std::fs::write(&script, "@echo off\r\nset _arg=%~1\r\necho got %_arg%\r\n").unwrap();
+            let run = |arg: &str| output(Command::new(&script).arg(arg).current_dir(&to), 0, None);
+            assert!(run(name).is_err(), "{name}");
+            assert_eq!(String::from_utf8_lossy(&run("a b").unwrap().unwrap().stdout).trim(), "got a b");
+            assert!(!to.join("pwned").exists());
+            let link = d.join(format!("link {}", name.replace('>', "+")));
+            crate::link_folder(&to, &link).unwrap();
+            assert_eq!(std::fs::read_to_string(link.join("in")).unwrap(), "it");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

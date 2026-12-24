@@ -4,6 +4,8 @@ set -eu
 lang=${1:-c}
 here=$(cd "$(dirname "$0")/../../$lang/library" && pwd)
 . "$here/../../library.sh"
+# CBMC can be there on other systems as well. What holdsup says about C then is in crates/backends/tests/verdicts.rs.
+[ "$(uname -s)" = Linux ] || { echo "SKIPPED: holdsup checks C and C++ only on Linux" >&2; exit 77; }
 need cmake ctest gcc clang
 [ -x "$root/.tools/cbmc/usr/bin/cbmc" ] || need cbmc
 

@@ -220,7 +220,7 @@ impl Pool {
         }
         let operand = self.ty(args[0]).clone();
         let consts: Option<Vec<Value>> = args.iter().map(|&a| self.as_const(a)).collect();
-        if let Some(vals) = consts
+        if let Some(vals) = consts.filter(|vals| !vir_interp::too_long(op, vals))
             && let Ok(v) = vir_interp::apply_op(op, &operand, result, vals)
         {
             return self.constant(&v, result);

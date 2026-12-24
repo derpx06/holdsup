@@ -33,7 +33,8 @@ fun drain(xs: MutableList<Int>): Int = xs.size.also { xs.clear() }
 fun noisy(n: Int): Int {
     println("to standard output")
     System.out.write("{}\n".toByteArray())
-    ProcessBuilder("echo", "from a child process").inheritIO().start().waitFor()
+    val shell = if (System.getProperty("os.name").startsWith("Windows")) listOf("cmd", "/c") else listOf("sh", "-c")
+    ProcessBuilder(shell + "echo from a child process").inheritIO().start().waitFor()
     return if (readlnOrNull() == null) n else -1
 }
 

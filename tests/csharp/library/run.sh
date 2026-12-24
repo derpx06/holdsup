@@ -5,6 +5,8 @@ lang=csharp
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/../../library.sh"
 need dotnet
+# macOS's folder for temporary files is behind a link, and .NET can't install packages into a folder that has two names.
+[ -n "$exe" ] || dir=$(cd "$dir" && pwd -P)
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 
 cp -r "$here/project/." "$dir/project"
@@ -24,7 +26,7 @@ expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "Passed: 2" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
-expect "two rules with the same id" fail "Total tests: 2" PROOFS=good HOLDSUP_BIN="$dir/twice"
+expect "two rules with the same id" fail "Total tests: 2" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
 expect "proof files that belong to the test project pass" pass "Passed: 3" PROOFS=usual
 
 for f in good usual/shop; do cp "$dir/project/broken/Shop.cs" "$dir/project/$f/"; done
@@ -36,7 +38,8 @@ expect "changed code of another project, too" fail "BROKEN: " PROOFS=usual
 cp -r "$here/project/good" "$dir/homeless"
 tests() { cd "$dir/homeless" && HOME="$dir/nowhere" "$HOLDSUP_BIN" check --accept TESTED; }
 expect "no home folder" pass "3 tested" PROOFS=.
-[ -d "$dir/homeless/.holdsup/home" ] && [ ! -e "$dir/nowhere" ] || { echo "WRONG: $lang: it was not without a home folder"; exit 1; }
+# Windows knows the folder without a variable.
+{ [ -n "$exe" ] || [ -d "$dir/homeless/.holdsup/home" ]; } && [ ! -e "$dir/nowhere" ] || { echo "WRONG: $lang: it was not without a home folder"; exit 1; }
 
 # A solution: a library, one that needs it, and a test project with proofs for each.
 make() { mkdir -p "$dir/solution/$1"; sed "$3" "$here/project/$2" > "$dir/solution/$1/$1.csproj"; }

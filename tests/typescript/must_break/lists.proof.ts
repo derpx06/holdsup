@@ -1,5 +1,5 @@
 import { array, contract, int } from "holdsup";
-import { average, countdown, distinct, largest, pastTheEnd, replaceFirst, search, skips, sum } from "./lists";
+import { average, countdown, cut, distinct, inserted, largest, pastTheEnd, replaceFirst, search, skips, sum } from "./lists";
 
 const xs = array(int(-100, 100), { max: 5 });
 
@@ -12,3 +12,5 @@ contract(distinct, { inputs: { xs: array(int(0, 100), { max: 4 }) }, ensures: { 
 contract(replaceFirst, { inputs: { xs }, ensures: { "is twice the length": (r, { xs }) => r === xs.length * 2, "ok: is the length": (r, { xs }) => r === xs.length } });
 contract(countdown, { inputs: { n: int(-5, 10) }, ensures: { "takes n steps": (r, { n }) => r === n, "ok: unless n is small": (r, { n }) => (n > 0 ? r === n : r === 1) } });
 contract(skips, { inputs: { xs }, ensures: { "counts what isn't zero": (r, { xs }) => { let n = 0; for (const x of xs) if (x !== 0) n++; return r === n; } } });
+contract(inserted, { inputs: { list: xs, at: int(0, 6) }, ensures: { "at its place": (r, { at }) => r[at] === 7, "ok: one more": (r, { list }) => r.length === list.length + 1 } });
+contract(cut, { inputs: { list: xs, from: int(-6, 6), count: int(0, 6) }, ensures: { "as many as it should": (r, { count }) => r.length === count, "never the last two": (r, { list }) => list.length < 5 || r.length !== 2 || r[1] !== list[4], "ok: at most": (r, { count }) => r.length <= count } });

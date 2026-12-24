@@ -12,7 +12,7 @@ struct Liar(usize);
 impl Program for Liar {
     fn call(&mut self, _: &str, _: &Json) -> Result<Real, RunError> {
         self.0 += 1;
-        Ok(Real { allowed: true, returned: Some(json!(-7)), threw: None, may_fail: false, rules: vec![("e".into(), false)], unsure: vec![] })
+        Ok(Real { allowed: true, returned: Some(json!(-7)), threw: None, may_fail: false, rules: vec![("e".into(), false)], unsure: vec![], shown: None })
     }
 }
 
@@ -46,6 +46,123 @@ fn nothing_is_proven_without_running_the_real_program() {
     }
 }
 
+/// Returns `f(x) = x` as the model does, apart from `off`, and always calls it "a text".
+struct Shows {
+    off: i64,
+}
+impl Program for Shows {
+    fn call(&mut self, _: &str, i: &Json) -> Result<Real, RunError> {
+        let x = i["x"].as_i64().unwrap();
+        Ok(Real { allowed: x == 12345, returned: Some(json!(x + self.off)), threw: None, may_fail: false, rules: vec![("e".into(), false)], unsure: vec![], shown: Some(json!("a text")) })
+    }
+}
+
+/// The readable form of a result is for messages. Only the exact one is compared with the model.
+#[test]
+fn a_readable_result_decides_nothing() {
+    let mut m = rare();
+    m["functions"][2]["body"] = json!([{"return": {"op": "int.lt", "args": [{"var": "r"}, {"int": "0"}]}}]);
+    let m = vir::parse_module(&m).unwrap();
+    for exhaustive in [0, 10_000_000] {
+        let rule = |off| check_contract(&m, &m.contracts[0], &options(exhaustive), &mut Shows { off }).pop().unwrap();
+        let same = rule(0);
+        assert_eq!((same.verdict, same.actual), (Verdict::Broken, Some(json!("a text"))));
+        let other = rule(1);
+        assert!(other.verdict == Verdict::Unknown && other.tool_bug.is_some(), "{other:?}");
+    }
+}
+
+/// The model as the real program, for tests that are not about differences between the two.
+struct Model(vir::Module);
+impl Program for Model {
+    fn call(&mut self, id: &str, i: &Json) -> Result<Real, RunError> {
+        engine::check::simulate(&self.0, id, i).ok_or(RunError::Timeout)
+    }
+}
+
+/// `f(x) = body`, with the locals `k` and `n`, one input rule and one rule about the result.
+fn looping(body: Json, max: &str, requires: Json, rule: Json) -> Vec<Report> {
+    let f = |name: &str, params: Json, result: &str, body: Json| json!({"name": name, "file": "a", "line": 1, "params": params, "result": result, "body": with_locals(body)});
+    let m = json!({"vir": 1, "language": "t", "frontend": "t", "refusals": [], "functions": [
+        f("f", json!([["x", "int"]]), "int", body), f("q", json!([["x", "int"]]), "bool", requires), f("e", json!([["r", "int"], ["x", "int"]]), "bool", rule),
+    ], "contracts": [{"id": "c", "function": "f", "file": "a", "line": 1, "timeout_ms": 3000, "inputs": [["x", {"int_range": ["0", max]}]],
+        "requires": [{"name": "q", "function": "q", "text": ""}], "ensures": [{"name": "e", "function": "e", "text": ""}]}]});
+    let m = vir::parse_module(&m).unwrap();
+    check_contract(&m, &m.contracts[0], &options(0), &mut Model(m.clone()))
+}
+fn with_locals(body: Json) -> Json {
+    let mut all = vec![json!({"let": "k", "type": "int", "value": int(0)}), json!({"let": "n", "type": "int", "value": int(0)})];
+    all.extend(body.as_array().unwrap().iter().cloned());
+    json!(all)
+}
+fn int(i: i64) -> Json {
+    json!({"int": i.to_string()})
+}
+fn op(name: &str, a: Json, b: Json) -> Json {
+    json!({"op": name, "args": [a, b]})
+}
+fn var(x: &str) -> Json {
+    json!({"var": x})
+}
+/// Counts `k` down to 0 and does `body` each time.
+fn repeat(times: Json, body: Json) -> Vec<Json> {
+    vec![json!({"set": "k", "value": times}), json!({"while": op("int.lt", int(0), var("k")), "step": [], "body": [body, {"set": "k", "value": op("int.sub", var("k"), int(1))}]})]
+}
+
+/// Only inputs for which the input rule loops 37 times are allowed. That is more than the solver sees, but not more than nothing.
+#[test]
+fn a_long_loop_in_an_input_rule_is_not_a_contradiction() {
+    let mut rule = vec![json!({"set": "n", "value": int(0)})];
+    rule.extend(repeat(json!({"op": "int.floordiv", "args": [var("x"), int(1_000_000)]}), json!({"set": "n", "value": op("int.add", var("n"), int(1))})));
+    rule.push(json!({"return": op("int.eq", var("n"), int(37))}));
+    let r = looping(json!([{"return": var("x")}]), "1000000000000", json!(rule), json!([{"return": op("int.le", int(0), var("r"))}]));
+    assert!(r.iter().all(|r| r.verdict == Verdict::Unknown && r.reason.as_ref().unwrap().contains("unroll")), "{r:?}");
+}
+
+/// Loops in loops, and numbers that double their length in each round, must end after a while.
+#[test]
+fn a_huge_calculation_ends() {
+    let start = std::time::Instant::now();
+    let yes = json!([{"return": {"bool": true}}]);
+    let small = json!([{"return": op("int.lt", var("r"), int(5))}]);
+    let mut square = vec![json!({"set": "n", "value": int(3)})];
+    square.extend(repeat(var("x"), json!({"set": "n", "value": op("int.mul", var("n"), var("n"))})));
+    square.push(json!({"return": op("int.floormod", var("n"), int(5))}));
+    let r = looping(json!(square), "60", yes.clone(), small.clone());
+    assert!(r[1].verdict == Verdict::Bounded || r[1].verdict == Verdict::Unknown, "{r:?}");
+    let mut deep = json!({"set": "n", "value": op("int.floormod", op("int.add", var("n"), int(1)), int(5))});
+    for _ in 0..2 {
+        // The inner loop has its own counter, `x`, which starts again from a million each time.
+        deep = json!({"while": op("int.lt", int(0), var("x")), "step": [], "body": [deep, {"set": "x", "value": op("int.sub", var("x"), int(1))}]});
+    }
+    let mut twice = vec![json!({"set": "n", "value": int(0)})];
+    twice.extend(repeat(var("x"), json!({"if": {"bool": true}, "then": [{"set": "x", "value": int(1_000_000)}, deep], "else": []})));
+    twice.push(json!({"return": var("n")}));
+    let r = looping(json!(twice), "1000000", yes, small);
+    assert!(r[1].verdict != Verdict::Proven && r[1].verdict != Verdict::Broken, "{r:?}");
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+}
+
+/// Both names become `c/n-200`. The one that can't be read is broken, and must not take the place of the other.
+#[test]
+fn rules_with_nearly_the_same_name_stay_apart() {
+    struct Both;
+    impl Program for Both {
+        fn call(&mut self, _: &str, i: &Json) -> Result<Real, RunError> {
+            let rules = vec![("n < 200".into(), true), ("n > 200".into(), false)];
+            Ok(Real { allowed: true, returned: Some(i["x"].clone()), threw: None, may_fail: false, rules, unsure: vec![], shown: None })
+        }
+    }
+    let mut m = rare();
+    m["contracts"][0]["requires"] = json!([]);
+    m["contracts"][0]["ensures"] = json!([{"name": "n < 200", "function": "e", "text": "a"}, {"name": "n > 200", "function": "odd", "text": "b"}]);
+    m["refusals"] = json!([{"function": "odd", "file": "a", "line": 1, "reason": "no"}]);
+    let m = vir::parse_module(&m).unwrap();
+    let r = check_contract(&m, &m.contracts[0], &options(0), &mut Both);
+    let got: Vec<_> = r[1..].iter().map(|r| (r.rule.as_str(), r.verdict)).collect();
+    assert_eq!(got, [("n < 200", Verdict::Proven), ("n > 200", Verdict::Broken)]);
+}
+
 /// Two inputs of different widths. A wide value must never end up in the narrow one.
 #[test]
 fn samples_fit_their_width() {
@@ -70,7 +187,7 @@ struct Honest(usize);
 impl Program for Honest {
     fn call(&mut self, _: &str, i: &Json) -> Result<Real, RunError> {
         self.0 += 1;
-        Ok(Real { allowed: true, returned: Some(i["x"].clone()), threw: None, may_fail: false, rules: vec![("e".into(), true)], unsure: vec![] })
+        Ok(Real { allowed: true, returned: Some(i["x"].clone()), threw: None, may_fail: false, rules: vec![("e".into(), true)], unsure: vec![], shown: None })
     }
 }
 
@@ -111,7 +228,7 @@ struct Zero;
 impl Program for Zero {
     fn call(&mut self, _: &str, i: &Json) -> Result<Real, RunError> {
         let minus = i["x"] == json!("-0");
-        Ok(Real { allowed: true, returned: Some(i["x"].clone()), threw: None, may_fail: false, rules: vec![("e".into(), !minus)], unsure: vec![] })
+        Ok(Real { allowed: true, returned: Some(i["x"].clone()), threw: None, may_fail: false, rules: vec![("e".into(), !minus)], unsure: vec![], shown: None })
     }
 }
 
@@ -125,7 +242,7 @@ impl Program for AlmostHonest {
         let x = inputs["x"].as_i64().unwrap();
         self.ran.push(x);
         let r = if x == self.odd { 0 } else { 1 };
-        Ok(Real { allowed: true, returned: Some(json!(r)), threw: None, may_fail: false, rules: vec![("one".into(), r == 1)], unsure: vec![] })
+        Ok(Real { allowed: true, returned: Some(json!(r)), threw: None, may_fail: false, rules: vec![("one".into(), r == 1)], unsure: vec![], shown: None })
     }
 }
 
@@ -165,7 +282,7 @@ fn every_branch_runs_for_real() {
 struct Thrower;
 impl Program for Thrower {
     fn call(&mut self, _: &str, _: &Json) -> Result<Real, RunError> {
-        Ok(Real { allowed: true, returned: None, threw: Some("no".into()), may_fail: false, rules: vec![], unsure: vec![] })
+        Ok(Real { allowed: true, returned: None, threw: Some("no".into()), may_fail: false, rules: vec![], unsure: vec![], shown: None })
     }
 }
 
@@ -206,7 +323,7 @@ fn choices_inside_of_expressions_run_for_real() {
         j["functions"].as_array_mut().unwrap().push(json!({"name": "any", "file": "a", "line": 1, "params": [["x", "int"]], "result": "bool", "body": [{"return": {"bool": true}}]}));
         j["contracts"][0]["may_fail"] = json!({"name": "any", "function": "any", "text": ""});
         let m = vir::parse_module(&j).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        let ok = |r: i64| Real { allowed: true, returned: Some(json!(r)), threw: None, may_fail: true, rules: vec![("one".into(), r == 1)], unsure: vec![] };
+        let ok = |r: i64| Real { allowed: true, returned: Some(json!(r)), threw: None, may_fail: true, rules: vec![("one".into(), r == 1)], unsure: vec![], shown: None };
         let fails = || Real { returned: None, threw: Some("no".into()), rules: vec![], ..ok(1) };
         let mut there = 0;
         let mut honest = Fake(|x| {

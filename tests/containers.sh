@@ -47,7 +47,8 @@ language() {
 for lang; do language "$lang"; done
 
 mkdir -p "$root/.tools"
-work=$(mktemp -d "$root/.tools/containers.XXXXXX")
+# The real path: the test program has that one in it.
+work=$(cd "$(mktemp -d "$root/.tools/containers.XXXXXX")" && pwd -P)
 name=holdsup-test-$$
 pulled=
 clean() {

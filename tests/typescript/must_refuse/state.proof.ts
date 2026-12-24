@@ -1,6 +1,6 @@
 import { contract, int } from "holdsup";
 import {
-  clock, dice, environment, hypotenuse, logs, mathPow, power, readsLet, readsSharedObject, remembers, secondCallDiffers, sharedLength, sine, throughAlias,
+  clock, dice, environment, hypotenuse, logs, readsLet, readsSharedObject, remembers, secondCallDiffers, sharedLength, sine, throughAlias,
   throughGlobal, usesMap,
 } from "./state";
 
@@ -14,8 +14,6 @@ contract(sharedLength, { inputs: { x }, ensures: { "not negative": (r) => r >= 0
 contract(clock, { inputs: { x }, ensures: { "is positive": (r) => r > 0 } });
 contract(dice, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
 contract(sine, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
-contract(power, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
-contract(mathPow, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
 contract(hypotenuse, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
 contract(environment, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
 contract(usesMap, { inputs: { x }, ensures: { "is one": (r) => r === 1 } });

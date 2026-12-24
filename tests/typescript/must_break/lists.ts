@@ -60,3 +60,14 @@ export function skips(xs: number[]): number {
   }
   return n;
 }
+
+export function inserted(list: number[], at: number): number[] {
+  const xs = [...list];
+  xs.splice(at, 0, 7);
+  return xs;
+}
+
+export function cut(list: number[], from: number, count: number): number[] {
+  const xs = [...list];
+  return xs.splice(from, count);
+}

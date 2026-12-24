@@ -118,6 +118,8 @@ Map<String, Object?> _call(Contract c, dynamic json) {
     }
   }
 
+  // First of all, and not where a failure counts as one of the code: an input that can't be made is an error.
+  c.fill(json);
   if (!c.requirements.values.every(holds)) return {'allowed': false};
   c.fill(json);
   final Object? result;

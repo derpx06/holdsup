@@ -55,4 +55,5 @@ echo "ok: $lang: two checks at the same time"
 cp -r "$here/project/good" "$dir/homeless"
 tests() { cd "$dir/homeless" && env -u ZIG_GLOBAL_CACHE_DIR HOME="$dir/nowhere" "$HOLDSUP_BIN" check --accept TESTED; }
 expect "no home folder" pass "3 tested" PROOFS=.
-[ -d "$dir/homeless/.holdsup/home" ] && [ ! -e "$dir/nowhere" ] || { echo "WRONG: $lang: it was not without a home folder"; exit 1; }
+# Windows knows the folder without a variable.
+{ [ -n "$exe" ] || [ -d "$dir/homeless/.holdsup/home" ]; } && [ ! -e "$dir/nowhere" ] || { echo "WRONG: $lang: it was not without a home folder"; exit 1; }

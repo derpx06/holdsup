@@ -1,6 +1,6 @@
 import { boolean, contract, int, object, optional, tuple } from "holdsup";
 import {
-  accessor, assertion, buildsText, digitNames, doubleAssertion, expectedError, hiddenAny, ignoredError, inherited,
+  accessor, assertion, digitNames, doubleAssertion, expectedError, hiddenAny, ignoredError, inherited,
   method, neverSet, numberOfList, oldAssertion, regexp, symbol, trustsOtherPredicate, trustsPredicate, usesChangedEnum, usesMeasuredEnum, usesPowerEnum, usesZeroEnum, wrongType,
 } from "./types";
 
@@ -19,7 +19,6 @@ contract(trustsPredicate, { inputs: { x }, ensures: { "is one": (r) => r === 1 }
 contract(trustsOtherPredicate, { inputs: { x: optional(x) }, ensures: { "is a number": (r) => r >= 0 } });
 contract(ignoredError, { inputs: { x }, ensures: { "is one": (r) => r === 1 } });
 contract(expectedError, { inputs: { x }, ensures: { "is one": (r) => r === 1 } });
-contract(buildsText, { inputs: { x }, ensures: { "isn't empty": (r) => r.length > 0 } });
 contract(regexp, { inputs: { x }, ensures: { "is true or false": (r) => r || !r } });
 contract(accessor, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
 contract(method, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });

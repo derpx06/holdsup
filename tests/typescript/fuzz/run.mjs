@@ -32,7 +32,7 @@ const failures = [];
 
 // One slip in the generator could lose a kind of code, and then "0 differences" says less than it seems to. So these are written down here.
 /** How many different choices the generator has. A run of the usual length takes nearly all of them. */
-const CHOICES = 623;
+const CHOICES = 724;
 /** What the functions have to contain. */
 const KINDS = {
   compare: [
@@ -48,6 +48,13 @@ const KINDS = {
     // Lists.
     /\.length\b/, /\.length - 1\]/, /\[-1\]/, /\[0\.5\]/, /\]!/, /\.map\(/, /\.filter\(/, /\.filter\(Boolean\)\.length/, /\.slice\(\)/, /\.slice\([^)]/, /\.reduce\(/, /\.reduce\(\(sum, x\)/, /\.reduce\(\(sum, \{ n, opt \}\)/, /\.reduce\(\(sum, \[a, b\]\)/, /\.every\(/, /\.some\(/, /\.includes\(/, /, NaN, -0\]\.includes\(/, /undefined\]\.includes\(/, /\["", "b"\]\.includes\(/,
     /\.indexOf\(/, /, NaN, -0\]\.indexOf\(/, /undefined\]\.indexOf\(/, /\.concat\(/, /\.concat\(\)/, /\[\.\.\./, /, \.\.\./, /Array\.from\(\[/, /Array\.from\(\{ length: /, /new Array\(.*\)\.fill\(/, /\.map\(\(x\) => x \?\? /, /undefined, undefined\]|undefined\]/, /, null, .*\]\[\d\]/, /: \[number, number\]\[\]/, /\.filter\(\(\[a, b\]\) => /, /\?\.\[[01]\]/, /: number\[\]\[\]/, /\[\d\]!\[\d\] \?\?/,
+    /\.splice\(/, /\.splice\([^;]*, \w+\.length\);/, /const v\d+ = [vx]\d+\.splice\(/,
+    // Texts.
+    /\$\{whole\(/, /%`/, /é/, /String\(whole\(/, /String\(maybe\(/, /\)\.toString\(\)/, /% 1000n\)\.toString\(\)/, /\.toFixed\(\)/, /\.toFixed\(2\)/, /\.padStart\(/, /\.padEnd\(/, /\.pad(Start|End)\([-\d.]+\)/, /\.pad(Start|End)\(.*, ""\)/, /\.pad(Start|End)\(.*, "ab"\)/, /\.pad(Start|End)\(.*, String\(LIMIT\)\)/, /\.charAt\(/, /\)\.repeat\(Math/, /""\.repeat\(Math/, /"ab"\.repeat\(Math/, /say\(.*\)\[(-1|0\.5|\d)\] \?\? /, /\.concat\(.*, String\(whole\(/,
+    /\]\.join\(\)/, /\]\.join\("-"\)/, /\.map\(String\)\.join\(/, /\.padStart\(2, "0"\)\)\.join\(/, /all \+ x, "/, /\bfirstTwo\(\[/, /\bfirstTwo\(\[\]\)/, /"\.trim\(\)/, /"\.trimStart\(\)/, /"\.toUpperCase\(\)/, /"\.toLowerCase\(\)/, /"\.replace\("a", "\$&b"\)/, /"\.replaceAll\(/, /"\.repeat\(2\)/, /"\.substring\(2, 0\)/,
+    /\.startsWith\(/, /\.endsWith\(/, /\.includes\("/, /\.indexOf\("/, /\["7", "ab"\]\.includes\(/, /typeof (say\(|[vx]\d+ ).*"string"/, /say\(.*\) (===|==|!==|!=) "/, /let v\d+: string = /, /const v\d+: string = /, /let v\d+: string;/, /let v\d+;/, /^\s*v\d+ \+= (say|String|`|"|\()/m, /\): string \{$/m, /\bx\d: string/,
+    // A power that every engine works out in the same way.
+    / \*\*= 2;/, /\(whole\(.*\) \*\* 2\)/, /Math\.pow\(whole\(.*\), 2\)/,
     // Objects and bigints.
     /\{ \.\.\.(?!\{ a: )/, /\.n\b/, /\.on\b/, /\.opt\b/, /\?\.(n|opt)\b/, /\.back\?\./, /\.xs\[/, /\.xs\.length/, /\.pair\[/, /\.pair\.length/, /\.item\.n/, /\?\.xs\.(map|reduce)\(/, /\?\.xs\[/, /\?\.(item|pair)\b/, /{ n: .*, on: .*, tag: /, /, back: make\(/, /: Box\b/, /\d+n\b/, /\bBIG\b/, / \*\* \dn\)/, /\(-\(.*n\b/, /\d_000n/, /0xffn/,
     // Unions of objects.
@@ -63,7 +70,7 @@ const KINDS = {
     /^\s*v\d+\.sort\(\(/m, /return v\d+\.sort\(\(/,
     /\[Math\.abs\(Math\.trunc\(.*\)\) % 3\] \?\? /, /\bTABLE\[/, /\bRULES\[.*\]\.by/, /\bRULES\[.*\]\.more/, /\bSOME\[/, /\b(STEPS|FROZEN)\[/, /\b(STEPS|FROZEN)\./, /\[\.\.\.(STEPS|FROZEN),/, /\]\.sort\(\(a, b\) => a - b\)/, /\.sort\(\(a, b\) => \(a < b \? -1 : 1\)\)/, /\)\.sort\(/, /\.toSorted\(/, /\.sort\(\(a, b\) => .*a\.on/,
     // Functions.
-    /const g\d+ = \(.*=> \{$/m, /const g\d+ = \(.*=> [^{\n]/, /number = .*\): number =>/, /\(\w+, \w+\) => /, /\(\w+(, \w+)*\) => \{ /, /^export function \w+\(other\d/m, /^export function .*x\d\?: number/m, /^export function .*x\d(: number)? = /m, /^export function \w+\(.*\{ n: x\dn, on: x\don \}: Item/m, /^export function \w+\(.*\[x\da, x\db\]: /m,
+    /const g\d+ = \(.*=> \{$/m, /const g\d+ = \(.*=> [^{\n]/, /number = .*\): number =>/, /\(\w+, \w+\) => /, /\(\w+(, \w+)*\) => \{ /, /^export function \w+\(other\d/m, /^export function .*x\d\?: number/m, /^export function .*x\d(: number)? = /m, /^export function \w+\(.*\{ n: x\dn, on: x\don \}: Item/m, /^export function \w+\(.*\[x\da, x\db\]: /m, /^export function \w+\(.*\{ n: x\dn, \.\.\.x\dr \}: Item/m, /^export function \w+\(.*\[\.\.\.x\d\]: number\[\]/m,
     // Statements.
     /^\s*let v\d+: number = /m, /^\s*const v\d+ = /m, /^\s*let v\d+: number;/m, /^\s*else v\d+ = /m, /: boolean = /, /: bigint = /, /: number \| undefined = /, /: number \| null = /, /: number \| null \| undefined = /, /: \(number \| undefined\)\[\] = /, /: Item = /, /: Item \| undefined = /, /: Name = /, /const \[v\d+, v\d+\] = /, /const \{ n: v\d+, opt: /,
     /^\s*if \(.*\{$/m, /\} else \{/, /if \(.*\) throw new Error\(\)/, /throw new RangeError/, /throw new Error\("no", \{ cause/, /throw new TypeError\(`/, /throw new Refused/, /if \(.*\) return /, /if \(v\d+ !== undefined\) \{/, /if \(v\d+ !== null\) \{/, /if \(v\d+ != null\) \{/, /^\s*\{$/m, /if \(.*\) break;/, /if \(.*\) continue;/,

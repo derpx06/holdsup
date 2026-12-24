@@ -28,7 +28,7 @@ fn judge(m: &Module, c: &Contract, v: &[Value]) -> (Real, bool) {
         run(m, *f.as_ref().unwrap(), args, 100_000)
     };
     let yes = Outcome::Return(Value::Bool(true));
-    let mut real = Real { allowed: c.requires.iter().all(|r| ask(&r.function, v.to_vec()) == yes), returned: None, threw: None, may_fail: false, rules: vec![], unsure: vec![] };
+    let mut real = Real { allowed: c.requires.iter().all(|r| ask(&r.function, v.to_vec()) == yes), returned: None, threw: None, may_fail: false, rules: vec![], unsure: vec![], shown: None };
     if real.allowed {
         match ask(&c.function, v.to_vec()) {
             Outcome::Return(x) => {
@@ -44,7 +44,6 @@ fn judge(m: &Module, c: &Contract, v: &[Value]) -> (Real, bool) {
             }
             // An array outgrew the model, so nobody can say.
             Outcome::Limit => limited.set(true),
-            other => panic!("{other:?}"),
         }
     }
     (real, limited.get())

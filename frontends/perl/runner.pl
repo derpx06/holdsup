@@ -80,11 +80,12 @@ sub call {
         my $v = eval { $rule->(@result, $fresh->()) };
         return defined $v && !ref $v && $v eq '1';
     };
+    # First of all, and not where a failure counts as one of the code: an input that can't be made is an error.
+    my %given = $fresh->();
+    my @args  = @given{ map { $_->[0] } @{ $c->{inputs} } };
     for my $r (@{ $c->{requires} }) {
         return '{"allowed":false}' unless $holds->($r->[1]);
     }
-    my %given = $fresh->();
-    my @args  = @given{ map { $_->[0] } @{ $c->{inputs} } };
     my $result;
     if (!eval { $result = $c->{code}->(@args); 1 }) {
         my $threw = $strings->encode("$@" =~ s/(?:, <\$input> line \d+)?\.?\s*\z//r);

@@ -89,20 +89,20 @@ const config = (o) => JSON.stringify({ compilerOptions: { module: "esnext", modu
 
 // Each is a set of files. `want` is the only verdict allowed, or `errors` when the contract itself must be rejected.
 const projects = {
-  "Math.max is replaced": { want: "ERROR", files: { "a.ts": `${PATCH}export function f(x: number): number { return Math.max(x, 1); }`, "a.proof.ts": proof("r >= 1") } },
-  "Boolean is replaced": { want: "ERROR", files: { "a.ts": `(globalThis as any).Boolean = () => true;\nexport function f(x: number): number { return [x].filter(Boolean).length; }`, "a.proof.ts": proof("r <= 1") } },
-  "Array.from is replaced": { want: "ERROR", files: { "a.ts": `Array.from = (() => []) as any;\nexport function f(x: number): number { return Array.from([x]).length; }`, "a.proof.ts": proof("r === 1") } },
-  "Math.max is replaced, and no sample is allowed": { want: "ERROR", files: { "a.ts": `${PATCH}export function f(x: number): number { return Math.max(x, 1); }`, "a.proof.ts": proof("r >= 1", `requires: { rare: ({ x }) => ${RARE} },`) } },
+  "Math.max is replaced": { want: "UNKNOWN", because: ["a.ts:2", "this replaces the built-in `Math.max`"], files: { "a.ts": `${PATCH}export function f(x: number): number { return Math.max(x, 1); }`, "a.proof.ts": proof("r >= 1") } },
+  "Boolean is replaced": { want: "UNKNOWN", because: ["a.ts:1", "this replaces the built-in `Boolean`"], files: { "a.ts": `(globalThis as any).Boolean = () => true;\nexport function f(x: number): number { return [x].filter(Boolean).length; }`, "a.proof.ts": proof("r <= 1") } },
+  "Array.from is replaced": { want: "UNKNOWN", because: ["a.ts:1", "this replaces the built-in `Array.from`"], files: { "a.ts": `Array.from = (() => []) as any;\nexport function f(x: number): number { return Array.from([x]).length; }`, "a.proof.ts": proof("r === 1") } },
+  "Math.max is replaced, and no sample is allowed": { want: "UNKNOWN", because: ["a.ts:2", "this replaces the built-in `Math.max`"], files: { "a.ts": `${PATCH}export function f(x: number): number { return Math.max(x, 1); }`, "a.proof.ts": proof("r >= 1", `requires: { rare: ({ x }) => ${RARE} },`) } },
   "Number.isInteger is replaced in another file": {
-    want: "ERROR",
+    want: "UNKNOWN", because: ["patch.ts:1", "this replaces the built-in `Number.isInteger`"],
     files: { "patch.ts": `Number.isInteger = () => true;`, "a.ts": `import "./patch";\nexport function f(x: number): boolean { return Number.isInteger(x / 2); }`, "a.proof.ts": proof("r || !r") },
   },
   "every object gets a field": {
-    want: "ERROR",
+    want: "UNKNOWN", because: ["a.ts:1", "this replaces the built-in `Object.prototype.b`"],
     files: { "a.ts": `(Object.prototype as any).b = 9;\nexport function f(x: number): number { const o: { a: number; b?: number } = { a: x }; return ${RARE} ? o.b ?? 1 : 1; }`, "a.proof.ts": proof("r === 1") },
   },
   "every array gets an item": {
-    want: "ERROR",
+    want: "UNKNOWN", because: ["a.ts:1", "this replaces the built-in `Array.prototype[5]`"],
     files: { "a.ts": `Object.defineProperty(Array.prototype, "5", { value: 9 });\nexport function f(x: number): number { return ${RARE} ? [x][5] ?? 1 : 1; }`, "a.proof.ts": proof("r === 1") },
   },
   // `hit` is 1 for one number up to ten million and 0 for all others, without a branch, so that no sample finds it.
@@ -111,8 +111,12 @@ const projects = {
     files: { "patch.ts": `(Array.prototype as any)[Symbol.isConcatSpreadable] = false;\nexport {};`, "a.ts": `export function f(x: number): number { return ${hit("([x].concat([1, 1]).length === 2 ? 22962968 : 1)")}; }`, "a.proof.ts": `import "./patch";\n${far("r === 0")}` },
   },
   "what would notice it is replaced too": {
-    want: "ERROR",
+    want: "UNKNOWN", because: ["a.ts:4", "this replaces the built-in `Math.max`"],
     files: { "a.ts": `Object.is = () => true;\nArray.prototype.every = () => true;\n${PATCH}export function f(x: number): number { return Math.max(x, 1); }`, "a.proof.ts": proof("r >= 1") },
+  },
+  "texts get another padStart": {
+    want: "UNKNOWN", because: ["patch.ts:2", "this replaces the built-in `String.prototype.padStart`"],
+    files: { "patch.ts": `const old = String.prototype.padStart;\nString.prototype.padStart = function (this: string, n: number, s?: string) { return this == "12345" ? "x" : old.call(this, n, s); };`, "a.ts": `export function f(x: number): number { return \`\${x}\`.padStart(9).length; }`, "a.proof.ts": `import "./patch";\n${proof("r === 9")}` },
   },
   "arrays get another prototype": {
     want: "ERROR",
@@ -543,7 +547,7 @@ export class Box { n = 1; get(): number { return this.n; } }
 export function make(): number { return new (class { n = 2; get(): number { return this.n; } })().get(); }` },
   },
   "Math.max is replaced under another name while a file takes it, and put back": {
-    want: "ERROR",
+    want: "UNKNOWN", because: ["patch.ts:3", "this replaces the built-in `Math.max`"],
     files: {
       "patch.ts": `const M = Math;\nexport const real = M.max;\nObject.defineProperty(M, "max", { value: (a: number, b: number) => real(a, b) + (b === 12345 ? 1 : 0), configurable: true, writable: true });`,
       "a.ts": `import "./patch";\nconst { max } = Math;\nexport function f(x: number): number { return max(0, x); }`,
@@ -654,6 +658,13 @@ export function make(): number { return new (class { n = 2; get(): number { retu
   "which file: a module of Node.js, by baseUrl": choice("src/util.ts", "other.js", "util in a.ts means src/util.ts. Plain Node.js would load its own module of that name", "util", { "tsconfig.json": config({ baseUrl: "src" }) }),
   "which file: a module of Node.js, by paths": { ...choice("src/util.ts", "other.js", undefined, "node:util", { "tsconfig.json": config({ paths: { "node:util": ["./src/util.ts"] } }) }), want: "ERROR" },
   "a built-in elsewhere: a method": swapped(`(Array.prototype as any).toSorted = function (this: any[], f: any) { return this.sort(f); };`, "Array.prototype.toSorted"),
+  "a built-in elsewhere: a method of texts": swapped(`String.prototype.padStart = function () { return "xy"; };`, "String.prototype.padStart", { "a.ts": `export function f(x: number): number { return String(x).padStart(9).length - 8; }` }),
+  "a built-in elsewhere: a place in every text": swapped(`(String.prototype as any)[5] = "x";`, "String.prototype[5]", { "a.ts": `export function f(x: number): number { return \`\${x % 10}\`[5] === "x" ? 2 : 1; }` }),
+  // Searching `a` takes longer than the search may, and what is next to the proof is found all the same.
+  "a built-in elsewhere: next to the proof, in a large project": {
+    ...swapped(`export {};`, "Array.prototype.toSorted", { "a/slow.ts": Array.from({ length: 20000 }, (_, i) => `const p${i} = Array.prototype;`).join("\n"), "z/old.ts": `(Array.prototype as any).toSorted = 1;`, "z/a.ts": `export function f(x: number): number { return [x, 1].toSorted((a, b) => a - b)[0]!; }`, "z/a.proof.ts": proof("r <= 1"), "a.proof.ts": "" }, "z/old.ts:1"),
+    paths: ["z"],
+  },
   "a built-in elsewhere: with a text": swapped(`Array["prototype"]["toSorted"] = function () { return this; };`, "Array.prototype.toSorted"),
   "a built-in elsewhere: defineProperty": swapped(`\nObject.defineProperty(Array.prototype, "toSorted", { value() { return this; } });`, "Array.prototype.toSorted", {}, "src/polyfills.ts:2"),
   "a built-in elsewhere: assign": swapped(`Object.assign(Array.prototype, { toSorted() { return this; } });`, "Array.prototype.toSorted"),
@@ -717,7 +728,7 @@ export function make(): number { return new (class { n = 2; get(): number { retu
     files: { "package.json": `{}`, "a.js": `exports.f = (x) => -x;`, "a.ts": `export function f(x: number): number { return x; }`, "a.proof.ts": proof("r >= 0") },
   },
   "Math.max is replaced only until another file has taken it": {
-    want: "ERROR",
+    want: "UNKNOWN", because: ["patch.ts:2", "this replaces the built-in `Math.max`"],
     files: { "a.ts": `import "./patch";\nimport { f } from "./b";\nimport "./back";\nexport { f };`, "patch.ts": `(globalThis as any).old = Math.max;\nMath.max = (...xs: number[]): number => xs[0] ?? 0;`, "b.ts": `const { max } = Math;\nexport function f(x: number): number { return max(-x, 0); }`, "back.ts": `Math.max = (globalThis as any).old;`, "a.proof.ts": proof("r >= 0") },
   },
   "the same, with defineProperty": {
@@ -1088,11 +1099,37 @@ let bad = 0;
 // Names of projects, or a part such as `2/4`.
 const [, part, parts] = /^(\d+)\/(\d+)$/.exec(process.argv[2]) ?? [];
 const only = parts ? Object.keys(projects).filter((_, i) => i % parts === part - 1) : process.argv.slice(2);
-for (const [name, { files, links = {}, want, errors, line, says, hushed, because, tells, from = ".", paths = [], ids = "" }] of Object.entries(projects)) {
+// The same, where the search for replaced built-ins can't see it. Then the runner has to notice.
+const unseen = (text) => {
+  const hidden = text
+    .replace(/\((globalThis|Object\.prototype) as any\)\.(\w+) = /g, (_, of, name) => `G.${of === "globalThis" ? "" : `${of}.`}${name} = `)
+    .replace(/^(Math|Array|Number|Object|String)(\.\w+)+ = /gm, "G.$&")
+    .replace(/(const M = |defineProperty\()(?=Math|Array)/g, "$1G.");
+  return hidden === text ? text : `const G = Function("return this")();\n${hidden}`;
+};
+for (const name of [
+  "Math.max is replaced",
+  "Boolean is replaced",
+  "Array.from is replaced",
+  "Math.max is replaced, and no sample is allowed",
+  "Number.isInteger is replaced in another file",
+  "every object gets a field",
+  "every array gets an item",
+  "what would notice it is replaced too",
+  "texts get another padStart",
+  "Math.max is replaced under another name while a file takes it, and put back",
+  "Math.max is replaced only until another file has taken it",
+]) {
+  const { files } = projects[name];
+  projects[`${name}, where no search can see it`] = { want: "ERROR", notices: "the project replaces the built-in", files: Object.fromEntries(Object.entries(files).map(([f, text]) => [f, unseen(text)])) };
+}
+
+for (const [name, { files, links = {}, want, errors, line, says, hushed, because, notices, tells, from = ".", paths = [], ids = "" }] of Object.entries(projects)) {
   if (only.length && !only.includes(name)) continue;
   const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
   try {
-    for (const [f, text] of Object.entries(files)) {
+    // Without a package.json of its own, what is above the folder for temporary files would be a part of the project.
+    for (const [f, text] of Object.entries({ "package.json": "{}", ...files })) {
       mkdirSync(dirname(join(dir, f)), { recursive: true });
       writeFileSync(join(dir, f), text);
     }
@@ -1110,7 +1147,7 @@ for (const [name, { files, links = {}, want, errors, line, says, hushed, because
     const verdicts = [...new Set(j.results.filter((r) => r.rule === "rule").map((r) => r.verdict))];
     const mismatch = j.results.some((r) => /behaved differently/.test(r.reason));
     const why = j.results.find((r) => r.rule === "rule");
-    const silent = (because && !(why && `${why.location?.file}:${why.location?.line}` === because[0] && why.reason.startsWith(because[1]))) || (says && !j.results.every((r) => r.assumptions.some((a) => a.includes(says)))) || (hushed && j.results.some((r) => r.assumptions.some((a) => a.includes(hushed))));
+    const silent = (notices && !why?.reason.includes(notices)) || (because && !(why && `${why.location?.file}:${why.location?.line}` === because[0] && why.reason.startsWith(because[1]))) || (says && !j.results.every((r) => r.assumptions.some((a) => a.includes(says)))) || (hushed && j.results.some((r) => r.assumptions.some((a) => a.includes(hushed))));
     const good = !j.crash && !mismatch && !silent && [...j.results.map((r) => r.id), ...j.errors.map((e) => e.file)].every((n) => n.startsWith(ids)) && (line ? j.errors.some((e) => e.line === line) : errors ? j.errors.some((e) => e.message.includes(tells ?? "")) && !verdicts.includes("PROVEN") : j.errors.length === 0 && verdicts.join() === want);
     if (!good) bad++;
     console.log(`${good ? "ok  " : "FAIL"}  ${name}${good ? "" : `: wanted ${errors ? "an error" : want}, got ${verdicts} ${silent ? JSON.stringify(j.results[0]?.assumptions) : ""} ${JSON.stringify(j.errors)} ${j.crash ?? ""} ${j.results[0]?.reason ?? ""}`}`);
@@ -1123,6 +1160,7 @@ for (const [name, { files, links = {}, want, errors, line, says, hushed, because
 {
   const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
   try {
+    writeFileSync(join(dir, "package.json"), "{}");
     const files = {
       "a.ts": `export function rest(x: number, ...more: number[]): { total: number } { return { total: x }; }
 export const made = [(x: number) => ({ total: x })][0];
@@ -1159,6 +1197,7 @@ c.ts step: export let step = 0;`;
 {
   const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
   try {
+    writeFileSync(join(dir, "package.json"), "{}");
     const cases = {
       made: [`const by = (g: number) => (x: number): number => x * g;\nexport const made = by(2);`, undefined, "`made` is not a plain function that can be read. It is the value of `by(2)`, which only the running program knows. If a proof file can import the function behind it, write a contract for that one"],
       date: [`export function date(x: number): number { const d = new Date(x); return d.getTime(); }`, 1, "`new Date` is not supported yet"],
@@ -1242,10 +1281,22 @@ c.ts step: export let step = 0;`;
   }
 }
 
+// On Windows, cmd.exe would run a script, and a part of its path as a command.
+{
+  const command = fileURLToPath(new URL("../../frontends/typescript/src/command.cjs", import.meta.url));
+  const said = (bin) => spawnSync(process.execPath, [command, "--version"], { encoding: "utf8", env: { ...process.env, HOLDSUP_BIN: bin } });
+  const scripts = ["holdsup.cmd", "x&calc&y/holdsup.CMD", "C:\\x\\holdsup.bat", "./holdsup.Bat. .", "holdsup.cmd "].filter((bin) => said(bin).stderr !== "holdsup: HOLDSUP_BIN has to be holdsup.exe itself, not a script\n" || said(bin).status !== 3);
+  const others = ["./holdsup.cmd/engine", "./cmd", "./holdsup.exe"].filter((bin) => !said(bin).stderr.startsWith("holdsup's engine was not found"));
+  const good = !scripts.length && !others.length && said(holdsup).status === 0;
+  if (!good) bad++;
+  console.log(`${good ? "ok  " : "FAIL"}  the engine is never a script${good ? "" : ` ${JSON.stringify([scripts, others, said(holdsup)])}`}`);
+}
+
 // An old Node.js can't run the code. It is said once, and not for every rule.
 {
   const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
   try {
+    writeFileSync(join(dir, "package.json"), "{}");
     writeFileSync(join(dir, "old.cjs"), `delete require("node:module").registerHooks;`);
     writeFileSync(join(dir, "a.ts"), `export function f(x: number): number { return x; }`);
     writeFileSync(join(dir, "a.proof.ts"), proof("r >= 0"));

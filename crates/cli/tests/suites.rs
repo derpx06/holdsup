@@ -22,6 +22,8 @@ fn wrong(suite: &str, r: &Json, has_rules: bool) -> bool {
         _ if rule.starts_with("ok:") => ["PROVEN", "TESTED"].contains(&verdict),
         // About failing: only pinned down when it is the point of the contract.
         _ if builtin && (has_rules || suite == "must_refuse") => ["PROVEN", "TESTED", "BROKEN", "UNKNOWN"].contains(&verdict),
+        // It never ends for odd numbers. Nobody can see that from outside: it could also just be slow. So holdsup must not call it broken.
+        "must_break" if builtin && r["id"].as_str().unwrap().to_lowercase().contains("countdown") => verdict == "UNKNOWN" && r["reason"].as_str().is_some_and(|w| w.contains("did not finish in time")),
         "must_break" => verdict == "BROKEN",
         "must_refuse" => verdict == "UNKNOWN",
         _ => unreachable!("unknown suite"),

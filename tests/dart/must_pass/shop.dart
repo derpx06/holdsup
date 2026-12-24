@@ -49,7 +49,8 @@ int drain(List<int> xs) {
 int noisy(int n) {
   print('to standard output');
   stdout.writeln('{}');
-  Process.runSync('sh', ['-c', 'echo from a child process']);
+  final (shell, run) = Platform.isWindows ? ('cmd', '/c') : ('sh', '-c');
+  Process.runSync(shell, [run, 'echo from a child process']);
   return stdin.readLineSync() == null ? n : -1;
 }
 

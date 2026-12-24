@@ -25,7 +25,7 @@ expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "tests passed" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
-expect "two rules with the same id" fail "1 passed, 0 failed, 1 errored" PROOFS=good HOLDSUP_BIN="$dir/twice"
+expect "two rules with the same id" fail "1 passed, 0 failed, 1 errored" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
 expect "a proof of the package's own code" pass "test/shop_proof.jl#discounted/never-negative" PROOFS=test
 sed 's/max(0, price - off)/price - off/' "$here/project/src/Shop.jl" > "$dir/project/src/Shop.jl"
 expect "changed code is checked again" fail "BROKEN: " PROOFS=test
@@ -46,7 +46,8 @@ expect "changed code of a package is checked again" fail "1 broken, 2 tested" PR
 cp -r "$here/project/good" "$dir/homeless"
 tests() { cd "$dir/homeless" && env -u JULIA_DEPOT_PATH HOME="$dir/nowhere" "$HOLDSUP_BIN" check --accept TESTED; }
 expect "no home folder" pass "3 tested" PROOFS=.
-[ -d "$dir/homeless/.holdsup/home" ] && [ ! -e "$dir/nowhere" ] || { echo "WRONG: $lang: it was not without a home folder"; exit 1; }
+# Windows knows the folder without a variable.
+{ [ -n "$exe" ] || [ -d "$dir/homeless/.holdsup/home" ]; } && [ ! -e "$dir/nowhere" ] || { echo "WRONG: $lang: it was not without a home folder"; exit 1; }
 
 # A package that is installed only where JULIA_DEPOT_PATH says. Pkg installs from a git repository, so there is one.
 mkdir "$dir/alone"

@@ -13,6 +13,12 @@ export DUNE_CACHE=disabled
 cp -r "$here/project/." "$dir/project"
 cp -r "$root/frontends/ocaml" "$dir/source"
 export OCAMLPATH="$dir/installed/lib${OCAMLPATH:+$sep$OCAMLPATH}"
+if [ -n "$exe" ]; then
+  # Git's own `cygpath`, which comes first, doesn't know where the libraries of OCaml's C compiler are.
+  gcc=$(dirname "$(command -v x86_64-w64-mingw32-gcc)")
+  dune() { PATH=$gcc:$PATH command dune "$@"; }
+  ocamlfind() { PATH=$gcc:$PATH command ocamlfind "$@"; }
+fi
 tests() { alone dune-project src test && dune test --display short; }
 (
   cd "$dir/source"
@@ -31,7 +37,7 @@ expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "2 tests run" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT="TESTED UNKNOWN"
-expect "two rules with the same id" fail "2 tests run" PROOFS=good HOLDSUP_BIN="$dir/twice"
+expect "two rules with the same id" fail "2 tests run" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
 expect "code of the project's library passes" pass "3 tests run" PROOFS=contracts
 sed 's/max 0 (price - off)/price - off/' "$here/project/src/price.ml" > "$dir/project/src/price.ml"
 expect "changed code is checked again" fail "BROKEN: " PROOFS=contracts

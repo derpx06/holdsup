@@ -39,7 +39,7 @@ The `Domain` is written as in [VIR.md](../docs/VIR.md#contract).
 
 ## `call`
 
-The runner builds the inputs, and then:
+The runner builds the inputs. If it can't, the reply is an `error`, because that says nothing about the function. Then:
 
 1. If any `requires` rule is not true for them, it replies `{"allowed": false}`.
 2. It calls the function.
@@ -47,6 +47,7 @@ The runner builds the inputs, and then:
    rule. A rule that fails counts as false.
    It may add `"unsure": [NAME, ...]` for rules that failed or gave something other than true or false. holdsup then doesn't
    call them broken.
+   It may also add `"shown": VALUE`, the result as people should read it, for example `"42%"` where `returned` is a list of numbers. It is only used in messages.
 4. If the function failed (threw, panicked, raised), it replies `{"allowed": true, "threw": "TypeError: x is null", "may_fail": true or false}`.
    `may_fail` says whether the contract allows a failure for this input.
 

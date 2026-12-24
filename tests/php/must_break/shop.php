@@ -15,7 +15,7 @@ function divide(int $a, int $b): int
     return intdiv($a, $b);
 }
 
-function clamp(float $x): float
+function at_most_one(float $x): float
 {
     if ($x < 0) {
         return 0.0;
