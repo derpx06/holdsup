@@ -279,8 +279,8 @@ class Lowerer:
                 if isinstance(x, (dict, list)):
                     check(x, left - 1)
 
-        # The core reads JSON with at most 128 levels, of which the file itself takes a few.
-        check(function, 120)
+        # The core reads JSON with at most 2000 levels, of which the file itself takes a few.
+        check(function, 1900)
         self.functions.append(function)
 
     def unique(self, name):
@@ -3295,7 +3295,7 @@ def mixed_up(roots, own):
     def rest(c):
         """What a comprehension uses in its own scope, of what is defined outside."""
         first = c.generators[0]
-        return names(names_used, [*([c.key, c.value] if isinstance(c, ast.DictComp) else [c.elt]), *first.ifs, *c.generators[1:]]) - loop_names(c)
+        return names(names_used, [*([c.key, *([c.value] if c.value else [])] if isinstance(c, ast.DictComp) else [c.elt]), *first.ifs, *c.generators[1:]]) - loop_names(c)
 
     # A generator still is a function of its own.
     functions, moved = (*FUNCTIONS, ast.Lambda), (ast.ListComp, ast.SetComp, ast.DictComp)

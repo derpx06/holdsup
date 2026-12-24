@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -31,7 +32,7 @@ func wrong(at ast.Node, format string, args ...any) {
 
 func translate(library, root string, files []string, err error) E {
 	out := &output{errors: []E{}, sources: []string{}, contracts: []E{}}
-	lw := &lowerer{root: root, decls: map[*types.Func]*decl{}, done: map[*types.Func][]*entry{}, names: map[string]int{}, functions: []E{}, refusals: []E{}, strings: &stringSet{names: []string{""}}, helpers: map[string]string{}}
+	lw := &lowerer{root: root, decls: map[*types.Func]*decl{}, done: map[*types.Func][]*entry{}, names: map[string]int{}, given: map[string]string{}, functions: []E{}, refusals: []E{}, strings: &stringSet{names: []string{""}}, helpers: map[string]string{}}
 	programs := []program{}
 	fail := func(file string, line int, why string) {
 		out.errors = append(out.errors, E{"file": lw.relative(file), "line": line, "message": why})
@@ -62,6 +63,7 @@ func translate(library, root string, files []string, err error) E {
 		}
 		out.sources = append(out.sources, filepath.Join(dir, "go.mod"))
 		lw.project = p
+		maps.Copy(lw.given, p.given)
 		lw.arch = p.env.GOARCH
 		lw.fuses = p.env.GOARCH != "amd64" || p.env.GOAMD64 != "" && p.env.GOAMD64 != "v1" && p.env.GOAMD64 != "v2"
 		if p.env.GOARCH == "amd64" {
@@ -81,7 +83,10 @@ func translate(library, root string, files []string, err error) E {
 			for _, e := range q.errors {
 				at := e.Fset.Position(e.Pos)
 				if at.Filename == "" {
-					at.Filename, at.Line = q.proofs[0].path, 1
+					at.Filename, at.Line = filepath.Join(dir, "go.mod"), 1
+					if len(q.proofs) > 0 {
+						at.Filename = q.proofs[0].path
+					}
 				}
 				if m := p.listed[path].Module; m != nil && strings.Contains(e.Msg, "requires go1.") {
 					e.Msg += fmt.Sprintf(", and the module's go.mod says `go %s`", m.GoVersion)
@@ -125,6 +130,7 @@ func translate(library, root string, files []string, err error) E {
 		}
 	}
 	lw.functions = append(lw.functions, lw.sameString(), lw.lenString())
+	lw.tooDeep()
 	slices.Sort(out.sources)
 	return E{
 		"module":  E{"vir": 1, "language": "go", "frontend": "holdsup-go 0.1.0", "functions": lw.functions, "contracts": out.contracts, "refusals": lw.refusals},
@@ -139,21 +145,66 @@ type output struct {
 	sources           []string
 }
 
+// oneOf is true if the test is, for one of the strings. It goes by halves, because the core can't read what is nested too deeply.
+func oneOf(names []string, test func(string) E) E {
+	if len(names) == 1 {
+		return test(names[0])
+	}
+	half := len(names) / 2
+	return or(oneOf(names[:half], test), oneOf(names[half:], test))
+}
+
+// byString is one value for each string that `of` can be.
+func byString(names []string, of E, value func(string) E) E {
+	if len(names) == 1 {
+		return value(names[0])
+	}
+	half := len(names) / 2
+	first := oneOf(names[:half], func(n string) E { return E{"is": n, "of": of} })
+	return cond(first, byString(names[:half], of, value), byString(names[half:], of, value))
+}
+
+// tooDeep takes out the functions that the core can't read. It would refuse the whole module.
+func (lw *lowerer) tooDeep() {
+	lw.functions = slices.DeleteFunc(lw.functions, func(f E) bool {
+		text, err := json.Marshal(f)
+		if err != nil {
+			panic(err)
+		}
+		depth, most, quoted := 0, 0, false
+		for i := 0; i < len(text); i++ {
+			switch c := text[i]; {
+			case quoted && c == '\\':
+				i++
+			case c == '"':
+				quoted = !quoted
+			case quoted:
+			case c == '{' || c == '[':
+				depth++
+				most = max(most, depth)
+			case c == '}' || c == ']':
+				depth--
+			}
+		}
+		if most <= 1900 {
+			return false
+		}
+		lw.refusals = append(lw.refusals, E{"function": f["name"], "file": f["file"], "line": f["line"], "reason": "this is nested too deeply. Split a long `switch`, `else if` or expression into several functions, or use a map"})
+		return true
+	})
+}
+
 // sameString compares two strings of which neither is a constant.
 func (lw *lowerer) sameString() E {
-	out := no
-	for _, n := range lw.strings.names {
-		out = or(out, and(E{"is": n, "of": variable("a")}, E{"is": n, "of": variable("b")}))
-	}
+	out := oneOf(lw.strings.names, func(n string) E {
+		return and(E{"is": n, "of": variable("a")}, E{"is": n, "of": variable("b")})
+	})
 	t := lw.vir(tString)
 	return E{"name": "same$string", "file": "", "line": 0, "params": []any{[]any{"a", t}, []any{"b", t}}, "result": "bool", "body": []E{{"return": out}}}
 }
 
 func (lw *lowerer) lenString() E {
-	out := bv(0, tGoInt)
-	for _, n := range lw.strings.names {
-		out = cond(E{"is": n, "of": variable("s")}, bv(int64(len(n)), tGoInt), out)
-	}
+	out := byString(lw.strings.names, variable("s"), func(n string) E { return bv(int64(len(n)), tGoInt) })
 	return E{"name": "len$string", "file": "", "line": 0, "params": []any{[]any{"s", lw.vir(tString)}}, "result": lw.vir(tGoInt), "body": []E{{"return": out}}}
 }
 
@@ -268,6 +319,10 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 	label := types.ExprString(fn)
 	file, line := r.place(call.Pos())
 	id := file + "#" + label
+	first := id
+	functions, refusals, helpers := len(r.functions), len(r.refusals), maps.Clone(r.helpers)
+	r.funcs = map[string]*funcs{}
+	r.round++
 	if r.ids[id]++; r.ids[id] > 1 {
 		id = fmt.Sprintf("%s.%d", id, r.ids[id])
 	}
@@ -326,7 +381,9 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 		if en.failed != nil {
 			panic(*en.failed)
 		}
-		b.typ(sig.Results(), fn)
+		if b.typ(sig.Results(), fn).has(kFunc) || slices.ContainsFunc(ts, func(t *T) bool { return t.has(kFunc) }) {
+			b.refuse(fn, "a function that takes or gives a function can't have a contract yet. Write one for a function that calls it")
+		}
 		if sel, ok := whole.(*ast.SelectorExpr); ok {
 			r.sameMethod(info, sel)
 		}
@@ -356,7 +413,29 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 				args[0] = b.path(value{e: args[0], t: ts[0]}, part).e
 			}
 			fnFile, fnLine := r.place(r.decls[obj.Origin()].fn.Pos())
-			r.wrapper(own, domains, fnFile, fnLine, []E{{"return": E{"call": en.name, "args": args}, "line": fnLine}})
+			// The solver has far less to do if each call has texts that are known.
+			var each func(i, calls int, args []E) E
+			each = func(i, calls int, args []E) E {
+				if i == len(args) {
+					return E{"return": E{"call": en.name, "args": args}, "line": fnLine}
+				}
+				n := len(domains[i].names)
+				if ts[i].k != kText || calls*n > 16 {
+					return each(i+1, calls, args)
+				}
+				var out E
+				for _, s := range domains[i].names {
+					args := slices.Clone(args)
+					args[i] = r.written(s)
+					next := each(i+1, calls*n, args)
+					if out != nil {
+						next = E{"if": E{"is": s, "of": variable(own.params[i].name)}, "then": []E{next}, "else": []E{out}, "line": fnLine}
+					}
+					out = next
+				}
+				return out
+			}
+			r.wrapper(own, domains, fnFile, fnLine, []E{each(0, 1, args)})
 		})
 	}
 	if failed != nil {
@@ -364,6 +443,7 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 	}
 
 	entries := []*entry{own}
+	own.wantsTexts = failed.wantsTexts()
 	rule := func(group, name string, e ast.Expr, results bool) E {
 		vir := fmt.Sprintf("%s$%s$%s", id, group, name)
 		lit, ok := ast.Unparen(e).(*ast.FuncLit)
@@ -378,6 +458,7 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 			why = catch(lit, func() { r.rule(rn, lit, sig, domains, ts, en.result, results) })
 		}
 		if why != nil {
+			rn.wantsTexts = why.wantsTexts()
 			r.refused(vir, why)
 		}
 		var shown ast.Node = lit
@@ -407,6 +488,19 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 	if parts["MayPanic"] != nil {
 		mayFail = rule("MayPanic", "MayPanic", parts["MayPanic"], false)
 	}
+	r.callFuncs(file, line)
+	if !r.texts && slices.ContainsFunc(entries, func(e *entry) bool { return e.any(func(c *entry) bool { return c.wantsTexts }) }) {
+		// All that was made for this contract goes away again.
+		r.functions, r.refusals, r.helpers = r.functions[:functions], r.refusals[:refusals], helpers
+		for fn, made := range r.done {
+			r.done[fn] = slices.DeleteFunc(made, func(en *entry) bool { return en.round == r.round })
+		}
+		r.ids[first]--
+		r.texts = true
+		defer func() { r.texts = false }()
+		r.contract(call, pr)
+		return
+	}
 	// A person approves what the contract itself says. All else can change with the code or the computer.
 	notes, says := map[string]bool{}, map[string]bool{}
 	for _, e := range entries {
@@ -430,7 +524,7 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 		"trusted":    trusted,
 		"here":       here,
 	})
-	r.entries[id] = holdsup.Entry{File: pr.name, First: r.fset.Position(call.Pos()).Line, Last: r.fset.Position(call.End()).Line, Inputs: names}
+	r.entries[id] = holdsup.Entry{File: pr.name, First: r.fset.Position(call.Pos()).Line, Last: r.fset.Position(call.End()).Line, Inputs: names, Texts: r.texts}
 }
 
 // wrapper writes a function that takes the contract's ranges instead of Go types.
@@ -713,7 +807,7 @@ func (r *reader) domain(at ast.Expr, goType types.Type, t *T) domain {
 		}
 		return plain(E{"f64_range": []string{bits(0), bits(1)}})
 	case "OneOf":
-		fit(t.k == kString)
+		fit(t.k == kString || t.k == kText)
 		if len(call.Args) == 0 || call.Ellipsis.IsValid() {
 			wrong(at, "`holdsup.OneOf` takes one or more strings, written out")
 		}
@@ -724,7 +818,10 @@ func (r *reader) domain(at ast.Expr, goType types.Type, t *T) domain {
 				wrong(call.Args[i], notText, s)
 			}
 			if !slices.Contains(names, s) {
-				names = append(names, r.strings.add(s))
+				names = append(names, s)
+			}
+			if !r.texts {
+				r.strings.add(s)
 			}
 		}
 		slices.Sort(names)
@@ -786,7 +883,7 @@ func (r *reader) everything(at ast.Expr, t *T) domain {
 			out.parts, out.longest = append(out.parts, d), max(out.longest, d.longest)
 		}
 		out.vir = E{"record_of": fields}
-	case kString:
+	case kString, kText:
 		wrong(at, "a string needs a list of values: `holdsup.OneOf(...)`")
 	case kSlice:
 		wrong(at, "a slice needs a largest length: `holdsup.Slice(item, min, max)`")
@@ -798,17 +895,17 @@ func (r *reader) everything(at ast.Expr, t *T) domain {
 
 // widen turns a value from a range into one of the Go type. They only differ in which strings are possible.
 func (r *reader) widen(e E, d domain, t *T, at ast.Node) E {
-	if !t.has(kString) {
+	if !t.has(kString) && !t.has(kText) {
 		return e
 	}
 	switch t.k {
-	case kString:
+	case kString, kText:
+		str := r.str
+		if t.k == kText {
+			str = r.written
+		}
 		return r.share(e, func(e E) E {
-			out := r.str(d.names[len(d.names)-1])
-			for _, n := range slices.Backward(d.names[:len(d.names)-1]) {
-				out = cond(E{"is": n, "of": e}, r.str(n), out)
-			}
-			return out
+			return byString(d.names, e, str)
 		})
 	case kStruct:
 		return r.share(e, func(e E) E {

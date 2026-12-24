@@ -167,7 +167,3 @@ def type_without_end(x):
     for _ in range(3):
         t = t + t
     return t
-
-
-def deeply_nested(x):
-    return (1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs((1 + abs(x))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))

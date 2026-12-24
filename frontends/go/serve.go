@@ -22,6 +22,8 @@ type Entry struct {
 	File        string
 	First, Last int
 	Inputs      []string
+	// Whether the checker wants the bytes of the strings in a result.
+	Texts bool
 }
 
 const memoryLimit = 1 << 30
@@ -70,7 +72,7 @@ func Serve() {
 
 type found struct {
 	recorded
-	inputs []string
+	entry Entry
 }
 
 func match(line []byte) (map[string]found, error) {
@@ -83,7 +85,7 @@ func match(line []byte) (map[string]found, error) {
 		n := 0
 		for _, c := range contracts {
 			if path.Base(filepath.ToSlash(c.file)) == e.File && e.First <= c.line && c.line <= e.Last {
-				out[id] = found{c, e.Inputs}
+				out[id] = found{c, e}
 				n++
 			}
 		}
@@ -114,8 +116,8 @@ func answer(all map[string]found, line []byte) (reply map[string]any) {
 	t := c.fn.Type()
 	// Fresh values each time, so that code which changes its inputs can't affect the rules.
 	inputs := func() []reflect.Value {
-		out := make([]reflect.Value, len(c.inputs))
-		for i, name := range c.inputs {
+		out := make([]reflect.Value, len(c.entry.Inputs))
+		for i, name := range c.entry.Inputs {
 			out[i] = reflect.New(t.In(i)).Elem()
 			decode(out[i], request.Inputs[name])
 		}
@@ -134,13 +136,20 @@ func answer(all map[string]found, line []byte) (reply map[string]any) {
 	for name, r := range c.spec.Ensures {
 		rules[name] = holds(r, append(append([]reflect.Value{}, results...), inputs()...))
 	}
-	var returned any
-	if len(results) == 1 {
-		returned = encode(results[0])
-	} else if len(results) > 1 {
-		returned = list(len(results), func(i int) reflect.Value { return results[i] })
+	returned := func(texts bool) any {
+		switch len(results) {
+		case 0:
+			return nil
+		case 1:
+			return encode(results[0], texts)
+		}
+		return list(len(results), func(i int) reflect.Value { return results[i] }, texts)
 	}
-	return map[string]any{"allowed": true, "returned": returned, "rules": rules}
+	reply = map[string]any{"allowed": true, "returned": returned(c.entry.Texts), "rules": rules}
+	if c.entry.Texts {
+		reply["shown"] = returned(false)
+	}
+	return reply
 }
 
 // call says why the function failed, if it did. In old modules `panic(nil)` can't be told apart by what recover returns.
@@ -223,15 +232,16 @@ func decode(v reflect.Value, raw json.RawMessage) {
 	}
 }
 
-func list(n int, at func(int) reflect.Value) []any {
+func list(n int, at func(int) reflect.Value, texts bool) []any {
 	out := make([]any, n)
 	for i := range out {
-		out[i] = encode(at(i))
+		out[i] = encode(at(i), texts)
 	}
 	return out
 }
 
-func encode(v reflect.Value) any {
+// encode makes JSON of a value. With `texts`, a string becomes the list of its bytes.
+func encode(v reflect.Value, texts bool) any {
 	switch v.Kind() {
 	case reflect.Bool:
 		return v.Bool()
@@ -259,13 +269,16 @@ func encode(v reflect.Value) any {
 			return json.Number(strconv.FormatFloat(x, 'g', -1, 64))
 		}
 	case reflect.String:
+		if s := v.String(); texts {
+			return list(len(s), func(i int) reflect.Value { return reflect.ValueOf(s[i]) }, texts)
+		}
 		return v.String()
 	case reflect.Slice, reflect.Array:
-		return list(v.Len(), v.Index)
+		return list(v.Len(), v.Index, texts)
 	case reflect.Struct:
 		out := map[string]any{}
 		for i := range v.NumField() {
-			out[v.Type().Field(i).Name] = encode(v.Field(i))
+			out[v.Type().Field(i).Name] = encode(v.Field(i), texts)
 		}
 		return out
 	case reflect.Interface:

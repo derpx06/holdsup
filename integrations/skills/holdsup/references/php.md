@@ -23,14 +23,13 @@ contract('applyDiscount',
 ```php
 <?php
 // tests/ContractsTest.php, for PHPUnit
-use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ContractsTest extends TestCase
 {
-    public static function contracts(): iterable { return \Holdsup\checkContracts('src'); }
-
-    #[DataProvider('contracts')]
-    public function testContract(bool $ok, string $message): void { self::assertTrue($ok, $message); }
+    // It throws unless every rule passes.
+    public function testContracts(): void { self::assertNotEmpty(\Holdsup\checkContracts('src')); }
 }
 ```
+
+`checkContracts('src', ['TESTED', 'UNKNOWN'])` lets `UNKNOWN` pass as well.

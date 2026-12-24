@@ -83,8 +83,14 @@ unset "CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
 before='--config build.rustflags=["--cfg","fast"]'
 expect "also on Cargo's command line" fail 'may not be the code that was checked'
 before=
-sed 's/^fn contracts.*/fn contracts() { let d = std::env::current_exe().unwrap().parent().unwrap().with_file_name(".fingerprint"); let _ = std::fs::rename(\&d, d.with_file_name("hidden")); holdsup::check("src", \&[]); }/' tests/contracts.rs > t && mv ./t tests/contracts.rs
+sed 's/^fn contracts.*/fn contracts() { for n in [".fingerprint", "fingerprint"] { let d = std::env::current_exe().unwrap().parent().unwrap().with_file_name(n); let _ = std::fs::rename(\&d, d.with_file_name("hidden")); } holdsup::check("src", \&[]); }/' tests/contracts.rs > t && mv ./t tests/contracts.rs
 expect "a build that can't be seen is refused" fail "can't see how these tests were built"
+# As if a new Cargo wrote them in another way. It doesn't need these itself.
+project '(price - cut).max(0)' ''
+cargo test --offline --no-run 2>/dev/null
+find target -path '*fingerprint*' -name '*.json' -exec rm {} +
+expect "notes of Cargo that holdsup doesn't know are refused" fail "can't read the notes of this Cargo (\`$(cargo --version)\`)"
+rm -r ./target
 
 # Cargo has more ways to build a test. Each case has code that is only wrong there.
 other='in the build of these tests'
@@ -137,6 +143,29 @@ expect "a feature that only tests switch on in another crate is noticed" fail "$
 project 'side::plain(price, cut)' ''
 expect "but only where it matters" pass 'ok src/shop_proof.rs#off/never-negative'
 
+# Nothing in the code that calls it shows these.
+cp side/src/lib.rs lib.side
+printf 'mod exact { pub fn off(price: i32, cut: i32) -> i32 { (price - cut).max(0) } }\nmod quick { pub fn off(price: i32, cut: i32) -> i32 { if %s { -1 } else { (price - cut).max(0) } } }\n#[cfg(not(feature = "fast"))] pub use exact::off;\n#[cfg(feature = "fast")] pub use quick::off;\n' "$ours" > side/src/lib.rs
+project 'side::off(price, cut)' ''
+expect "a name that stands for another function in the tests is noticed" fail "$other"
+printf 'pub const fn least() -> i32 { if cfg!(feature = "fast") { -1 } else { 0 } }\npub const LEAST: i32 = least();\n' > side/src/lib.rs
+project '(price - cut).max(side::LEAST)' ''
+expect "also a function that only runs while the code is compiled" fail "$other"
+# The feature brings another crate along, as in `tokio`.
+mkdir -p extra/src
+printf '[package]\nname = "extra"\nversion = "0.1.0"\nedition = "2021"\n' > extra/Cargo.toml
+printf 'pub fn off(price: i32, cut: i32) -> i32 { if %s { -1 } else { (price - cut).max(0) } }\n' "$ours" > extra/src/lib.rs
+cp side/Cargo.toml toml.side
+sed 's/^fast = .*/fast = ["dep:extra"]/' toml.side > side/Cargo.toml
+printf '[dependencies]\nextra = { path = "../extra", optional = true }\n' >> side/Cargo.toml
+printf '#[cfg(not(feature = "fast"))]\npub fn off(price: i32, cut: i32) -> i32 { (price - cut).max(0) }\n#[cfg(feature = "fast")]\npub use extra::off;\npub fn plain(price: i32, cut: i32) -> i32 { (price - cut).max(0) }\n' > side/src/lib.rs
+project 'side::off(price, cut)' ''
+expect "a function from a crate that only the tests need is noticed" fail "is other code $other"
+project 'side::plain(price, cut)' ''
+expect "and the others are still fine" pass 'ok src/shop_proof.rs#off/never-negative'
+mv ./toml.side side/Cargo.toml
+mv ./lib.side side/src/lib.rs && touch side/src/lib.rs
+
 # Only the order is another one.
 swapped() { printf '#[cfg(not(%s))]\nfn order(a: i32, b: i32) -> i32 { a - b }\n#[cfg(%s)]\nfn order(a: i32, b: i32) -> i32 { b - a }\n' "$1" "$1" >> src/lib.rs; }
 project 'if cut > price { 0 } else { order(price, cut) }' ''
@@ -173,6 +202,50 @@ expect "also a file that isn't code" fail 'built from another version of'
 touch src/text.txt
 expect "until it is built again" pass 'ok src/shop_proof.rs#off/never-negative'
 
+# The same two files in another order, and a link that leads somewhere else.
+printf 'mod summer;\nmod winter;\npub fn off(price: i32, cut: i32) -> i32 { summer::off(price, cut) }\npub fn later(price: i32, cut: i32) -> i32 { winter::off(price, cut) }\n#[cfg(feature = "holdsup")]\nmod shop_proof;\n' > src/lib.rs
+printf 'pub fn off(price: i32, cut: i32) -> i32 { (price - cut).max(0) }\n' > src/summer.rs
+printf 'pub fn off(price: i32, cut: i32) -> i32 { price - cut }\n' > src/winter.rs
+cargo test --offline --no-run 2>/dev/null
+expect "both files are there" pass 'ok src/shop_proof.rs#off/never-negative'
+mv ./src/summer.rs t && mv ./src/winter.rs src/summer.rs && mv ./t src/winter.rs
+touch src/lib.rs && cargo test --offline --no-run 2>/dev/null
+mv ./src/summer.rs t && mv ./src/winter.rs src/summer.rs && mv ./t src/winter.rs
+expect "two files that changed their names are noticed" fail 'built from another version of'
+rm ./src/summer.rs ./src/winter.rs
+for v in 1 2; do mkdir -p "versions/$v/src"; printf '[package]\nname = "linked"\nversion = "0.1.0"\nedition = "2021"\n' > "versions/$v/Cargo.toml"; done
+printf 'pub fn off(price: i32, cut: i32) -> i32 { price - cut }\n' > versions/1/src/lib.rs
+printf 'pub fn off(price: i32, cut: i32) -> i32 { (price - cut).max(0) }\n' > versions/2/src/lib.rs
+ln -s versions/1 linked
+sed 's/^side = { path = "side" }/&\nlinked = { path = "linked" }/' Cargo.toml > t && mv ./t Cargo.toml
+project 'linked::off(price, cut)' ''
+expect "a crate behind a link is read" fail 'BROKEN: off('
+rm ./linked && ln -s versions/2 linked
+expect "a link to another version is noticed" fail 'built from another version of'
+touch linked/src/lib.rs
+
+# A macro reads a file and doesn't tell Cargo.
+mkdir -p given/src
+printf '[package]\nname = "given"\nversion = "0.1.0"\nedition = "2021"\n[lib]\nproc-macro = true\n' > given/Cargo.toml
+cat > given/src/lib.rs <<'RUST'
+#[proc_macro]
+pub fn least(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    std::fs::read_to_string(std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/least.txt").unwrap().trim().parse().unwrap()
+}
+RUST
+sed 's/^side = { path = "side" }/&\ngiven = { path = "given" }/' Cargo.toml > t && mv ./t Cargo.toml
+project '(price - cut).max(given::least!())' ''
+echo 0 > least.txt
+expect "a macro that reads a file works" pass 'ok src/shop_proof.rs#off/never-negative'
+echo -1 > least.txt
+expect "until the file changes" fail 'a macro in `shop` reads a file'
+touch src/lib.rs
+expect "and again after a touch" fail 'BROKEN: off('
+touch src/lib.rs && cargo test --offline --no-run 2>/dev/null
+echo 0 > least.txt
+expect "also if nobody saw the tests before" fail 'a macro in `shop` reads a file'
+sed '/^linked = /d; /^given = /d' Cargo.toml > t && mv ./t Cargo.toml
+
 # Unit tests have code of their own.
 project '(price - cut).max(MIN)' ''
 printf '#[cfg(not(test))]\nconst MIN: i32 = 0;\n#[cfg(test)]\nconst MIN: i32 = -5;\n#[cfg(test)]\n#[test]\nfn inside() { holdsup::check("src", &[]); }\n' >> src/lib.rs
@@ -207,7 +280,7 @@ printf '\nuse shop::off;\n' | cat - src/shop_proof.rs | sed 's/^use super.*//' >
 expect "a contract in the tests themselves is noticed" fail 'tests/tax_proof.rs:'
 rm ./tests/tax_proof.rs
 cp src/shop_proof.rs src/taxes.rs
-expect "a contract in a file with another name is noticed" fail 'src/taxes.rs:4'
+expect "a contract in a file with another name is noticed" fail 'src/taxes.rs'
 rm ./src/taxes.rs
 
 project '(price - cut).max(0)' ''

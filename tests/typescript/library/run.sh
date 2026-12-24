@@ -150,6 +150,8 @@ late "in afterAll" "afterAll(() => { checkContracts(\"src\"); }); $slow"
 late "from a timer" "setTimeout(() => checkContracts(\"src\"), 0); $slow"
 late "in a test that catches it" 'test("contracts", () => { try { checkContracts("src"); } catch {} });'
 rm ./late.node.mjs ./late.test.mjs ./late.test.cjs
+node "$root/tests/typescript/library/loaded.mjs"
+rm -r ./loaded
 for runner in node vitest jest; do node "$root/tests/typescript/library/places.mjs" $runner; node "$root/tests/typescript/library/ways.mjs" $runner; done
 rm -r ./places ./ways
 # A mock that comes after the check, and one that isn't of this code.

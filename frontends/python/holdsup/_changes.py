@@ -19,7 +19,7 @@ import subprocess
 import time
 import unicodedata
 
-from ._project import COMPREHENSIONS, FUNCTIONS, PROOF, Refuse, first_file
+from ._project import COMPREHENSIONS, FUNCTIONS, PROOF, Refuse, first_file, on_path
 
 # What a value can be, besides (kind, file, name): something that is certainly not a module, a class or a function of the project ...
 OTHER = ("other", None, None)
@@ -250,10 +250,12 @@ class Changes:
 
         def git(*options):
             # git knows which files somebody wrote. The first option keeps it from starting a program that the project's settings name.
-            p = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--exclude-standard", *options], cwd=self.top, capture_output=True, timeout=TIME)
+            p = subprocess.run([program, "-c", "core.fsmonitor=false", "ls-files", "-z", "--exclude-standard", *options], cwd=self.top, capture_output=True, timeout=TIME)
             p.check_returncode()
             return sorted({*p.stdout.decode("utf-8", "surrogateescape").split("\0")[:-1]})
 
+        if not (program := on_path("git.exe" if os.name == "nt" else "git")):
+            return walk(self.top)
         try:
             names, ignored = [(n[:2] != "? ", n[2:]) for n in git("-tco")], git("-oi", "--directory")
         except (OSError, subprocess.SubprocessError):
@@ -413,7 +415,25 @@ class Changes:
             out += [x for x in self.name(s, name) if name in s.names or x != ("module", None, f"builtins.{name}")]
             if any(isinstance(x, ast.AST) for x in s.names.get(name, [])):
                 out.append(("value", file, name))
+        if file and self.set_later(name):
+            out.append(UNKNOWN)
         return out or [UNKNOWN]
+
+    def set_later(self, name):
+        """Whether some code gives an attribute of this name a value, as in `shop.rate = f` and `setattr(shop, "rate", f)`."""
+        if "set later" not in self.known:
+            # Reading the text of all files once is quick. Only the files where it can be are looked at closely.
+            found = re.compile(rb"\.(?<!\bself\.)\s*(\w+)(?=\s*(?:[)\],:=]|in\b|[^\w\s(.\[]+=))|\b(?:__)?(?:setattr|object)(?:__)?\s*\([^=]*?[\"'](\w+)[\"']").findall
+            self.known["set later"] = {}
+            for f, (_, text) in self.files().items():
+                for plain, by_name in found(text):
+                    self.known["set later"].setdefault((plain or by_name).decode(), []).append((f, bool(by_name)))
+        k = "set later", name
+        if k not in self.known:
+            places = self.known["set later"].get(name, ())
+            nodes = (n for f in {f for f, _ in places} if (s := self.source(f)) for n in s.nodes)
+            self.known[k] = any(by_name for _, by_name in places) or any(isinstance(n, ast.Attribute) and n.attr == name and isinstance(n.ctx, ast.Store) and getattr(n.value, "id", "") != "self" for n in nodes)
+        return self.known[k]
 
     def name(self, s, name, at=False):
         """What a name can stand for: in one place, in one that gives it no value (`None`), or anywhere in the file."""
@@ -485,10 +505,9 @@ class Changes:
                 elif n.attr == "__dict__":
                     # A member of an `Enum` looks like a function here.
                     out.append(OTHER if kind in ("other", "object") else ANY_DICT)
-                elif kind == "value":
+                elif kind == "value" or kind == "class" and file:
+                    # A method, or a second name for anything: `model = shop.Line` in a class.
                     out += [("function", file, f"{name}.{n.attr}"), UNKNOWN]
-                elif kind == "class" and file:
-                    out.append(("function", file, f"{name}.{n.attr}"))
                 elif n.attr == "__class__":
                     out.append(("class", file, name) if kind == "object" else SOME_CLASS)
                 else:
@@ -583,6 +602,7 @@ class Changes:
                 # Another name for it. Whatever gets it can write anything.
                 yield UNKNOWN, None, WRITE, n
             elif isinstance(n, ast.Call):
+                yield from ((base, name, WRITE, n) for base, name in self.patches(s, n))
                 f, args = self.python(s, n.func), n.args
                 if f == "functools.partial" and args:
                     f, *args = self.python(s, args[0]), *args[1:]
@@ -619,6 +639,26 @@ class Changes:
                     if kind in ("module", "dict") and (file or name is None or not name or name in OWN):
                         base = UNKNOWN if x == ANY_DICT else SOME_MODULE if not file and not name else ("module", file, name or None)
                         yield from ((base, attribute, how, n) for attribute, how in self.effects(s, n, kind))
+
+    def patches(self, s, n):
+        """What a call replaces that a test or a decorator makes: `patch.object(Line, "total", f)`, `monkeypatch.setattr(rate, "__defaults__", (1,))` and the like."""
+        f = self.python(s, n.func) or ""
+        how = n.func.attr if isinstance(n.func, ast.Attribute) else f.rpartition(".")[2] if f.startswith(("unittest.mock.", "functools.")) else None
+        named = {w.arg: w.value for w in n.keywords}
+        # What is at a place, or has one of these names. With `*` or `**`, that can be anything.
+        part = lambda i, *names: UNKNOWN if any(isinstance(a, ast.Starred) for a in n.args[: i + 1]) else n.args[i] if len(n.args) > i else next((named[x] for x in names if x in named), UNKNOWN if None in named else None)
+        text = lambda x: x.value if isinstance(x, ast.Constant) and type(x.value) is str else None
+        base = part(0, "target", "wrapper")
+        if how == "multiple" and base:
+            for name in named:
+                if name != "target":
+                    yield from self.target(s, f"{text(base)}.{name or '*'}") if text(base) else [(base, name)]
+        elif how in SETS and f not in ("builtins.setattr", "builtins.delattr") and base and (name := part(1, "attribute", "name")):
+            yield base, text(name)
+        elif how == "update_wrapper" and base and part(2, "assigned"):
+            yield base, None
+        elif isinstance(n.func, ast.Call) and n.args and self.python(s, n.func.func) == "functools.wraps" and len(n.func.args) + len(n.func.keywords) > 1:
+            yield n.args[0], None
 
     def is_use(self, n, up):
         """Whether this is an expression that can stand for something with a name, and that something is done with."""
@@ -830,7 +870,7 @@ class Changes:
         k = ("passed on", file, name)
         if k not in self.known:
             of = ("class", file, name)
-            self.known[k] = not self.given(of, name).isdisjoint({of, ("module", file, None)})
+            self.known[k] = not self.given(of, name).isdisjoint({of, ("value", *of[1:]), ("module", file, None)})
         return self.known[k]
 
     def reached(self, file, name, methods):
@@ -863,10 +903,13 @@ class Changes:
                 if not all((self.python(s, d.func if isinstance(d, ast.Call) else d) or "").startswith(DECORATORS) for d in n.decorator_list):
                     inside = s.scope(n)
                     out.add(("class" if isinstance(n, ast.ClassDef) else "function", file, f"{inside.name}.{n.name}" if isinstance(inside, ast.ClassDef) else n.name))
+            elif isinstance(n, ast.alias) and isinstance(inside := s.scope(s.above[n]), ast.ClassDef):
+                out |= {x for x in self.name(s, n.asname or n.name.split(".")[0], inside) if x[0] in ("class", "function")}
             elif isinstance(n, (ast.Name, ast.Attribute)):
                 kinds = [kind for kind in ("class", "function") if self.is_given(s, n, kind)]
                 found = self.asked(s, n) if kinds else []
-                out |= {x for x in found if x[0] in kinds}
+                # `Line = namedtuple(...)` is a value like any other here.
+                out |= {x for x in found if x[0] in kinds or x[0] == "value" and "class" in kinds}
                 if "function" in kinds and isinstance(n, ast.Attribute) and UNKNOWN in found:
                     out.add(("name", None, n.attr))
             if isinstance(n, ast.Call):
@@ -920,6 +963,8 @@ class Changes:
         whole = (first, None, "__builtins__") if kind == "builtin" else (first, None)
         methods = {n for (c, n) in self.project.methods if c.endswith("." + first)} if is_class else set()
         ways = r"\b(setattr|delattr|__setattr__|__delattr__|__dict__|vars|modules|f_globals|__globals__)\b"
+        # These say which attribute they replace.
+        patches = r"\b(\w*attr(__)?|object|spy|multiple|update_wrapper|wraps)\b"
         words = self.called(file)
         # The files that have the module, and those that take its names from a function or a frame.
         near = {*self.carriers("module", file, words)[0], *self.mentions((r"f_globals|__globals__", "_globals"))}
@@ -928,14 +973,18 @@ class Changes:
         helpers = self.mentions(DYNAMIC, ways) if any(self.mentions((rf"[\"']([\w.]+\.)?{word}[\"']", word), named) for word in words) else []
         # A name that is written is never followed by a bracket or a dot.
         names = "|".join([first, *sorted(methods), r"__\w+__"] if is_class else [first])
-        with_name = [*self.mentions(rf"\.[\s\\]*({names})\b(?!\s*([(\[.]|==|!=))"), *self.mentions(rf"[\"']({names})[\"']", ways), *self.mentions((rf"\b{first}\b", first), r"\b(exec|eval)\b")]
+        with_name = [*self.mentions(rf"\.[\s\\]*({names})\b(?!\s*([(\[.]|==|!=))"), *self.mentions(rf"[\"']({names})[\"']", patches), *self.mentions((r"\b(multiple|update_wrapper|wraps)\s*\(", "")), *self.mentions((rf"\b{first}\b", first), r"\b(exec|eval)\b")]
         with_name += self.mentions((rf"[\"'][\w.]+\.({names})[\"'.]", "" if is_class else first))
         with_name += self.mentions(r"\b__(defaults|code)__[\"']?\s*(=[^=]|[,)])|\b__kwdefaults__\b")
         if is_class:
             # `type(x).total = ...`, also with a name for the type.
             with_name += self.mentions(r"\btype\s*\([^\n]*\)\s*\.\s*\w+\s*=[^=]|(?<![=!<>])=\s*type\s*\(|\b__class__\b|attr(__)?\s*\(\s*type\s*\(")
-            with_name += [f for w in self.carriers(("class", file, first), file, [first])[1] for f in self.mentions((rf"\b{w}\b", w), ways)]
+            with_name += [f for w in self.carriers(("class", file, first), file, [first])[1] for f in self.mentions((rf"\b{w}\b", w), rf"{ways}|{patches}")]
             with_name += self.mentions(ways) if self.passed_on(file, first) else []
+        fields = self.fields(file, first) if is_class else {}
+        if fields:
+            sets = rf"\.[\s\\]*({'|'.join(sorted(fields))})\b(?=\s*([)\],:=]|in\b|[^\w\s(.\[]+=))"
+            with_name += self.mentions(sets) if self.passed_on(file, first) else [f for w in self.carriers(("class", file, first), file, [first])[1] for f in self.mentions((rf"\b{w}\b", w), sets)]
         inside = self.files().get(file, (b"",))[0]
         for f in sorted({*near, *with_name, *helpers}):
             s = self.source(f)
@@ -955,10 +1004,33 @@ class Changes:
                         or x[0] == "function" and x[1] == file and (x[2] == name or is_class and x[2].startswith(first + ".")) and attribute in (None, *PARTS)
                         or x == UNKNOWN and attribute in PARTS and kind != "builtin" and self.reached(file, first, methods or {*rest})
                         or is_class and attribute in methods and x in (SOME_CLASS, UNKNOWN)
+                        # A field of an object gets another value all the time. For a class, a plain value there does nothing, unless it has slots.
+                        or attribute in fields and x == UNKNOWN and (fields[attribute] or not self.harmless(s, n)) and self.passed_on(file, first)
                         or part and (x == SOME_CLASS or x == UNKNOWN and self.passed_on(file, first))
                     ):
                         return f, n.lineno
         return self.item_writer(file, name) if kind == "list" else None
+
+    def fields(self, file, name):
+        """The names in the classes of a file, and whether a class with one of them breaks if the class itself gets a plain value there."""
+        out, s = {}, self.source(file)
+        for c in s.nodes if s else ():
+            if isinstance(c, ast.ClassDef):
+                fixed = "slots" in ast.unparse(c) or not c.decorator_list
+                for x in c.body:
+                    for t in [x.target] if isinstance(x, ast.AnnAssign) else x.targets if isinstance(x, ast.Assign) else []:
+                        for n in ast.walk(t):
+                            if isinstance(n, ast.Name):
+                                out[n.id] = out.get(n.id) or fixed or isinstance(x, ast.Assign)
+        # `namedtuple("Line", "price count")`
+        made = [x for x in s.names[name] if isinstance(x, ast.AST)] if s else []
+        return out | {w: True for x in made if not isinstance(x, ast.ClassDef) for n in ast.walk(x) if isinstance(n, ast.Constant) and type(n.value) is str for w in re.findall(r"\w+", n.value)}
+
+    def harmless(self, s, n):
+        """Whether what is written here is certainly a plain value, and no `property`."""
+        up = s.above.get(n)
+        value = n.args[2] if isinstance(n, ast.Call) and len(n.args) == 3 else up.value if isinstance(up, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and n is not up.value else None
+        return value is not None and self.plain(s, value)
 
     def changed_item(self, file, name):
         """Where code can change something in a list, a dict or a set at the top of a file, or `None`."""

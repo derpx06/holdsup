@@ -21,13 +21,82 @@ cp -r "$root/frontends/csharp" "$dir/source"
 odd="odd \$(touch pwned) ;'& -x"
 tests() { dotnet test --logger "console;verbosity=normal"; }
 cases "Passed: 3" "BROKEN: Shop.Discounted(price: 0, off: 1) returned -1" "bad/Shop.proof.cs(1,"
+
+# With every rule fine: proof files that were left out, and what the engine says about those that it didn't check.
+fake left '{"schema": 1, "errors": [], "left_out": 2, "results": [{"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "proof files that were left out fail" fail "holdsup left out 2 proof files" PROOFS=good HOLDSUP_BIN="$dir/left$exe"
+if [ -z "$exe" ]; then
+  mkdir "$dir/outside"
+  cp -r "$here/project/good" "$dir/project/links"
+  for f in "$dir/project/good/"*roof*; do cp "$f" "$dir/outside/"; done
+  ln -s "$dir/outside" "$dir/project/links/linked"
+  expect "a proof file that is not checked is named" pass "is not checked, because that is a link out of the project" PROOFS=links
+fi
+
+. "$here/../../kotlin/library/windows.sh"
+cp "$dir/project/ContractsTest.cs" "$dir/"
+cat > "$dir/project/ContractsTest.cs" <<'END'
+using System.Reflection;
+using Holdsup;
+using Xunit;
+
+public class EngineTest
+{
+    [Fact]
+    public void Engines()
+    {
+        // It is private to the library.
+        var ask = typeof(Contracts).GetMethod("WindowsEngine", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var said = new List<string>();
+        foreach (var line in Environment.GetEnvironmentVariable("WINDOWS")!.Split('\n'))
+        {
+            try { said.Add($"engine: {ask.Invoke(null, line.Split('|'))}"); }
+            catch (TargetInvocationException e) { said.Add($"engine: {e.InnerException!.Message}"); }
+        }
+        File.WriteAllLines(Environment.GetEnvironmentVariable("ANSWERS")!, said);
+    }
+}
+END
+engines() { ANSWERS="$dir/engines" dotnet test && cat "$dir/engines"; }
+tests() { windows engines; }
+expect "on Windows, only holdsup.exe would be started" pass "" PROOFS=good
+cp "$dir/ContractsTest.cs" "$dir/project/"
+tests() { dotnet test --logger "console;verbosity=normal"; }
 expect "each rule is named" pass "good/Shop.proof.cs#Shop.Discounted/never-negative" PROOFS=good
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "Passed: 2" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
-expect "two rules with the same id" fail "Total tests: 2" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
+expect "one broken rule of two with the same id fails" fail "a#b/x-0: one" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
+fake same '{"schema": 1, "errors": [], "results": [{"id": "a#b/x", "ok": true, "message": "fine"}, {"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "two rules with the same id are two tests" pass "Passed: 2" PROOFS=good HOLDSUP_BIN="$dir/same$exe"
 expect "proof files that belong to the test project pass" pass "Passed: 3" PROOFS=usual
+
+
+# Tests that never look at what the rules say.
+printf '#!/bin/sh\necho too deep >&2\nkill -ABRT $$\n' > "$dir/dies"
+chmod +x "$dir/dies"
+cp "$dir/project/ContractsTest.cs" "$dir/"
+plain() {
+  printf 'using Holdsup;\nusing Xunit;\npublic class ContractsTest%s\n' "$2" > "$dir/project/ContractsTest.cs"
+  expect "$1: every rule passes" pass "Passed!" PROOFS=good
+  expect "$1: a broken rule fails" fail "BROKEN: Shop.Discounted(price: 0, off: 1) returned -1" PROOFS=broken
+  [ -n "$exe" ] || expect "$1: an engine that crashes fails" fail "holdsup stopped without a result: too deep" PROOFS=good HOLDSUP_BIN="$dir/dies"
+}
+rules='Contracts.Check([Environment.GetEnvironmentVariable("PROOFS")!])'
+other='[Fact] public void Other() {}'
+tests() { dotnet test; }
+plain "the result is ignored" "{ [Fact] public void Contract() => $rules; }"
+plain "a test that is true for any rules" "{ [Fact] public void Contract() => Assert.NotEmpty($rules); }"
+plain "a query that nobody runs" "{ [Fact] public void Contract() { var checks = $rules.Select(r => { ((Rule)r[0]).Verify(); return 0; }); } }"
+plain "a theory that doesn't look at the rule" "{ public static IEnumerable<object[]> Rules() => $rules; [Theory, MemberData(nameof(Rules))] public void Contract(Rule rule) => Assert.NotNull(rule); }"
+plain "in the constructor of a fixture" "(ContractsTest.Checked all) : IClassFixture<ContractsTest.Checked> { public class Checked { public Checked() { $rules; } } [Fact] public void Other() => Assert.NotNull(all); }"
+plain "in Dispose of a fixture" ": IClassFixture<ContractsTest.Checked> { public class Checked : IDisposable { public void Dispose() { $rules; } } $other }"
+printf 'using Holdsup;\nusing Xunit;\npublic class ContractsTest { [Fact] public async Task Contract() { var check = Task.Run(() => %s); await Task.WhenAny(check); } }\n' "$rules" > "$dir/project/ContractsTest.cs"
+tests() { dotnet test --logger "console;verbosity=normal"; } # Otherwise it hides what a passing test prints.
+expect "a task whose exception nobody reads says what is broken" pass "BROKEN: Shop.Discounted(price: 0, off: 1) returned -1" PROOFS=broken
+cp "$dir/ContractsTest.cs" "$dir/project/"
+(cd "$dir/project" && dotnet build) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
 
 for f in good usual/shop; do cp "$dir/project/broken/Shop.cs" "$dir/project/$f/"; done
 tests() { dotnet test --no-build; }
@@ -40,6 +109,10 @@ tests() { cd "$dir/homeless" && HOME="$dir/nowhere" "$HOLDSUP_BIN" check --accep
 expect "no home folder" pass "3 tested" PROOFS=.
 # Windows knows the folder without a variable.
 { [ -n "$exe" ] || [ -d "$dir/homeless/.holdsup/home" ]; } && [ ! -e "$dir/nowhere" ] || { echo "WRONG: $lang: it was not without a home folder"; exit 1; }
+
+cp -r "$here/project/good" "$dir/$odd"
+tests() { cd "$dir/$odd" && "$HOLDSUP_BIN" check --accept TESTED; }
+expect "a project in a folder with spaces and shell characters" pass "3 tested" PROOFS=.
 
 # A solution: a library, one that needs it, and a test project with proofs for each.
 make() { mkdir -p "$dir/solution/$1"; sed "$3" "$here/project/$2" > "$dir/solution/$1/$1.csproj"; }
@@ -58,6 +131,9 @@ cp "$here/project/ContractsTest.cs" "$dir/solution/Prices.Tests/"
 (cd "$dir/solution" && dotnet new sln -n All && dotnet sln add Prices Shop Shop.Tests Prices.Tests) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
 tests() { cd "$dir/solution" && "$HOLDSUP_BIN" check --accept TESTED; }
 expect "a solution with several projects" pass "6 tested" PROOFS=.
+# A build of the user, or the check of another test project, can run at the same time.
+tests() { cd "$dir/solution" && find . -name obj -not -path "*/.holdsup/*" | grep . || echo none; }
+expect "holdsup doesn't build in the folders of the projects" pass "none" PROOFS=.
 tests() { cd "$dir/solution" && dotnet test --logger "console;verbosity=normal"; }
 expect "each test project has its own rules" pass "Prices.proof.cs#Prices.Least/never-negative" PROOFS=.
 make Other usual/shop/Shop.csproj "$none"

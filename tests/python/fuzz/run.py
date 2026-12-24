@@ -91,7 +91,8 @@ def main():
     total = Counter()
     bad = 0
     missing = {(g, k) for g, kinds in KINDS.items() for k in re.split(";;|\n", kinds)}
-    while total["compared"] < want:
+    # If every function fails at its first input, the inputs would never be enough.
+    while total["compared"] < want and bad < 200:
         here = folder / str(seed)
         missing = generate(seed, here, missing)
         out = compare(here)

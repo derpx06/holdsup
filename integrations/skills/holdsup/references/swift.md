@@ -35,8 +35,8 @@ For the tests, add the package, and `.product(name: "HoldsupTesting", package: "
 import HoldsupTesting
 import Testing
 
-@Test(arguments: try checkContracts(["Contracts"])) // paths from the folder of Package.swift
-func contract(rule: Rule) { #expect(rule.ok, "\(rule.message)") }
+// It throws unless every rule passes. Paths from the folder of Package.swift.
+@Test func contracts() throws { try checkContracts(["Contracts"]) }
 ```
 
 Run `swift test`. `checkContracts(["Contracts"], accept: ["TESTED", "UNKNOWN"])` lets `UNKNOWN` pass as well. `swiftc` and `holdsup` have to be on `PATH`, or holdsup in

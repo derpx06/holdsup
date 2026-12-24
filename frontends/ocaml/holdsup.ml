@@ -182,14 +182,22 @@ type contract = Contract : { label : string; file : string; line : int; inputs :
 
 let declared = ref []
 
+let module_file = ref ""
+let start_of file = module_file := file
+
 let contract label declare =
+  let file = !module_file in
+  if not (Filename.check_suffix file "_proof.ml") then failwith "contracts belong in files called *_proof.ml";
+  (* Only to show it. On ARM, OCaml cuts the names here after 80 characters. The first call is the one of [contract] itself. *)
   let slots = Option.value (Printexc.backtrace_slots (Printexc.get_callstack 20)) ~default:[||] in
   let place slot =
     match Printexc.Slot.location slot with
-    | Some l when Filename.check_suffix l.filename "_proof.ml" -> Some (String.map (function '\001' -> '"' | ch -> ch) l.filename, l.line_number)
-    | _ -> None
+    | Some l ->
+        let name = String.map (function '\001' -> '"' | ch -> ch) l.filename in
+        if name = file || (String.length name >= 80 && String.starts_with ~prefix:name file) then Some l.line_number else None
+    | None -> None
   in
-  let file, line = match List.filter_map place (Array.to_list slots) with p :: _ -> p | [] -> failwith "contracts belong in files called *_proof.ml" in
+  let line = match List.filter_map place (List.filteri (fun i _ -> i > 0) (Array.to_list slots)) with l :: _ -> l | [] -> 1 in
   let inputs = new_inputs () in
   let call = declare inputs in
   declared := !declared @ [ Contract { label; file; line; inputs; call } ]
@@ -282,8 +290,35 @@ let project () =
   let here = Sys.getcwd () in
   match find (if Sys.win32 then String.map (function '\\' -> '/' | c -> c) here else here) "/_build/" 0 with Some at -> String.sub here 0 at | None -> here
 
+(* The full path of the engine on Windows. A script would be run by cmd.exe, which also runs what comes after an `&` in a path. *)
+let windows_engine set path =
+  let rec bare s = match String.length s with n when n > 0 && (s.[n - 1] = '.' || s.[n - 1] = ' ') -> bare (String.sub s 0 (n - 1)) | _ -> s in
+  let ends suffix s = String.ends_with ~suffix (String.lowercase_ascii s) in
+  if ends ".cmd" (bare set) || ends ".bat" (bare set) then failwith "HOLDSUP_BIN has to be holdsup.exe itself, not a script";
+  let name = if set = "" then "holdsup" else set in
+  let folders =
+    if String.exists (fun c -> String.contains "/\\:" c) name then [ "" ]
+    else List.filter_map (fun f -> if f = "" || Filename.is_relative f then None else Some (f ^ "/")) (String.split_on_char ';' path)
+  in
+  let files = List.concat_map (fun f -> [ f ^ name; f ^ name ^ ".exe" ]) folders in
+  match List.find_opt (fun f -> ends ".exe" f && Sys.file_exists f && not (Sys.is_directory f)) files with
+  | Some f -> if Filename.is_relative f then Filename.concat (Sys.getcwd ()) f else f
+  | None -> failwith "holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is."
+
+exception Contracts_failed of string
+
+(* An exception that nobody catches is shown like this. [Failure] would be shown with its line breaks escaped. *)
+let () = Printexc.register_printer (function Contracts_failed message -> Some message | _ -> None)
+
 let check_contracts ?(accept = [ "TESTED" ]) paths =
-  let bin = match Sys.getenv_opt "HOLDSUP_BIN" with None | Some "" -> "holdsup" | Some bin -> bin in
+  (* Also printed, because nobody may read the exception of a task. *)
+  let failwith message = prerr_endline message; raise (Contracts_failed message) in
+  let env name = Option.value (Sys.getenv_opt name) ~default:"" in
+  let bin =
+    if Sys.win32 then try windows_engine (env "HOLDSUP_BIN") (env "PATH") with Failure message -> failwith message
+    else if env "HOLDSUP_BIN" = "" then "holdsup"
+    else env "HOLDSUP_BIN"
+  in
   let accept = List.concat_map (fun a -> [ "--accept"; a ]) accept in
   let paths = List.map (fun p -> if String.starts_with ~prefix:"-" p then "./" ^ p else p) paths in
   let arguments = Array.of_list ([ bin; "check"; "--json"; "--language"; "ocaml" ] @ accept @ paths) in
@@ -315,6 +350,17 @@ let check_contracts ?(accept = [ "TESTED" ]) paths =
   (match Json.(list (field "errors" report)) with
   | [] -> ()
   | errors -> failwith (String.concat "\n" (List.map (fun e -> Printf.sprintf "%s:%s: %s" (text "file" e) (text "line" e) (text "message" e)) errors)));
+  (match report with
+  | Json.Object o when List.mem_assoc "left_out" o && List.assoc "left_out" o <> Json.Text "0" ->
+      failwith ("holdsup left out " ^ text "left_out" report ^ " proof files, so this would pass without them")
+  | _ -> ());
   match Json.(list (field "results" report)) with
   | [] -> failwith "holdsup found no contracts"
-  | results -> List.map (fun r -> (text "id" r, fun () -> if Json.field "ok" r <> Json.Bool true then failwith (text "message" r))) results
+  | results -> (
+      (* What holdsup says about files that it didn't check. *)
+      if err <> "" then prerr_endline err;
+      let rule r = (text "id" r, fun () -> if Json.field "ok" r <> Json.Bool true then failwith (text "message" r)) in
+      (* Here and not when somebody looks at the result, because nobody has to. *)
+      match List.filter (fun r -> Json.field "ok" r <> Json.Bool true) results with
+      | [] -> List.map rule results
+      | wrong -> failwith (String.concat "\n" (List.map (fun r -> text "id" r ^ ": " ^ text "message" r) wrong)))

@@ -35,11 +35,8 @@ using Xunit;
 
 public class ContractsTest
 {
-    public static IEnumerable<object[]> Rules() => Contracts.Check(["Proofs"]); // paths from the folder of the .csproj
-
-    [Theory, MemberData(nameof(Rules), DisableDiscoveryEnumeration = true)]
-    public void Contract(Rule rule) => rule.Verify();
+    [Fact] public void Contract() => Contracts.Check(["Proofs"]); // throws unless every rule passes. Paths from the folder of the .csproj
 }
 ```
 
-Run `dotnet test`. `accept: ["TESTED", "UNKNOWN"]` lets `UNKNOWN` pass as well. `holdsup` has to be on `PATH`, or in `HOLDSUP_BIN`.
+Run `dotnet test --logger "console;verbosity=normal"`. Without the option, it hides what holdsup says about files that it didn't check. `accept: ["TESTED", "UNKNOWN"]` lets `UNKNOWN` pass as well. `holdsup` has to be on `PATH`, or in `HOLDSUP_BIN`.

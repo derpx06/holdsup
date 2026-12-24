@@ -22,14 +22,18 @@ func (b *body) position(e ast.Expr) E {
 
 func (b *body) index(e *ast.IndexExpr) value {
 	if !b.info.About(e.X).IsValue() {
-		b.refuse(e, "a function used as a value is not supported yet")
+		return b.named(e)
 	}
 	if t, m := b.mapTable(e.X); t != nil {
 		return b.path(b.lookUp(e, t, m), []int{0})
 	}
 	of := b.expr(e.X)
-	if of.t.k != kSlice && of.t.k != kArray {
-		b.refuse(e, "reading the bytes of a string is not supported")
+	switch of.t.k {
+	case kSlice, kArray:
+	case kText:
+		return asInt(E{"index": b.position(e.Index), "of": of.e}, tByte)
+	default:
+		b.wantTexts(e)
 	}
 	i := b.position(e.Index)
 	out := E{"index": i, "of": of.e}
@@ -46,7 +50,10 @@ func (b *body) fits(e *ast.IndexExpr, of *T) bool {
 
 func (b *body) slice(e *ast.SliceExpr) value {
 	of := b.expr(e.X)
-	if of.t.k != kSlice || e.Slice3 {
+	if of.t.k == kString {
+		b.wantTexts(e)
+	}
+	if of.t.k != kSlice && of.t.k != kText || e.Slice3 {
 		b.refuse(e, "only a plain slice of a slice, like `xs[1:]`, is supported here")
 	}
 	return value{e: b.share(of.e, func(xs E) E {
@@ -56,6 +63,9 @@ func (b *body) slice(e *ast.SliceExpr) value {
 		}
 		if e.High != nil {
 			hi = b.position(e.High)
+		}
+		if of.t.k == kText {
+			return b.text(e, "part", "", xs, lo, hi)
 		}
 		return E{"call": b.helper("slice", of.t, e), "args": []E{xs, lo, hi}}
 	}), t: of.t}
@@ -68,10 +78,13 @@ func (b *body) selector(e *ast.SelectorExpr) value {
 			b.look(e.Sel)
 			return b.packageVar(e, v)
 		}
+		if _, ok := b.info.Uses[e.Sel].(*types.Func); ok {
+			return b.named(e)
+		}
 		b.refuse(e, "`%s` is not supported here", types.ExprString(e))
 	}
 	if s.Kind() != types.FieldVal {
-		b.refuse(e, "a method used as a value is not supported yet")
+		return b.named(e)
 	}
 	return b.path(b.expr(e.X), s.Index())
 }
@@ -208,7 +221,7 @@ func (b *body) call(e *ast.CallExpr) value {
 	}
 	fn, ok := obj.(*types.Func)
 	if !ok {
-		b.refuse(e, "only a function called by its name is supported here")
+		return b.callValue(e)
 	}
 	if fn.Pkg() != nil && b.listed[fn.Pkg().Path()] != nil && b.listed[fn.Pkg().Path()].Standard && !inGo[fn.Pkg().Path()] {
 		several()
@@ -253,7 +266,7 @@ func (b *body) call(e *ast.CallExpr) value {
 		b.refuse(e, "this way to call a method is not supported yet")
 	}
 	en := b.function(fn, targs, e)
-	if en.failed != nil && inGo[fn.Pkg().Path()] {
+	if en.failed != nil && inGo[fn.Pkg().Path()] && !en.wantsTexts {
 		b.refuse(e, "`%s` is not supported", fn.FullName())
 	}
 	if en.failed != nil {
@@ -286,13 +299,14 @@ func (b *body) invoke(e *ast.CallExpr, en *entry, args []E, variadic bool) value
 
 // kept is a function literal. It becomes a function of its own, which also takes the variables around it that it reads.
 type kept struct {
+	lit      *ast.FuncLit
 	en       *entry
 	takes    []types.Object
 	variadic bool
 }
 
 func (b *body) keep(lit *ast.FuncLit, called string) *kept {
-	k := &kept{en: &entry{name: b.en.name + "$" + b.fresh(called), notes: map[string]bool{}}}
+	k := &kept{lit: lit, en: &entry{name: b.en.name + "$" + b.fresh(called), notes: map[string]bool{}}}
 	in := b.lowerer.body(b.info.raw, k.en, lit, b.info.targs)
 	var take func(obj types.Object)
 	take = func(obj types.Object) {
@@ -324,6 +338,9 @@ func (b *body) keep(lit *ast.FuncLit, called string) *kept {
 	}
 	k.en.result = in.typ(sig.Results(), lit)
 	for _, obj := range k.takes {
+		if k.en.result.has(kFunc) {
+			b.staysFor(lit, obj)
+		}
 		if b.changed[obj] && k.en.result.has(kSlice) {
 			b.refuse(lit, "`%s` is changed in this function, and this function literal could give it a second name, which is not supported yet", obj.Name())
 		}
@@ -528,7 +545,11 @@ func (b *body) appended(start E, e *ast.CallExpr, t *T) E {
 		return start
 	}
 	var more E
-	if e.Ellipsis.IsValid() {
+	if from, ok := under(b.info.TypeOf(e.Args[1])).(*types.Basic); ok && e.Ellipsis.IsValid() && from.Info()&types.IsString != 0 {
+		v := b.expr(e.Args[1])
+		b.wantTexts(e)
+		more = b.text(e, "bytes", "", v.e)
+	} else if e.Ellipsis.IsValid() {
 		more = b.as(e.Args[1], t)
 	} else {
 		var items []E
@@ -552,7 +573,8 @@ func (b *body) isFresh(e ast.Expr) bool {
 	case *ast.CallExpr:
 		fun := b.info.About(e.Fun)
 		if fun.IsType() {
-			return b.isFresh(e.Args[0])
+			from, ok := under(b.info.TypeOf(e.Args[0])).(*types.Basic)
+			return ok && from.Info()&types.IsString != 0 || b.isFresh(e.Args[0])
 		}
 		switch b.builtinName(e) {
 		case "make":
@@ -604,6 +626,18 @@ func (b *body) convert(e *ast.CallExpr) value {
 	switch {
 	case same(v.t, t):
 		return v
+	case v.t.k == kString || t.k == kString:
+		b.wantTexts(e)
+	case t.k == kText && v.t.k == kInt:
+		return asText(b.character(e.Args[0], v))
+	case t.k == kText && same(v.t.of, tByte):
+		return asText(b.text(e, "ofBytes", "", v.e))
+	case t.k == kText && same(v.t.of, tRune):
+		return asText(b.text(e, "ofRunes", "", v.e))
+	case v.t.k == kText && same(t.of, tByte):
+		return value{e: b.text(e, "bytes", "", v.e), t: t}
+	case v.t.k == kText && same(t.of, tRune):
+		return value{e: b.text(e, "runes", "", b.ascii(e, v.e)), t: t}
 	case v.t.k == kInt && t.k == kInt:
 		return value{e: cast(v.e, t), t: t}
 	case v.t.k == kInt && t.k == kFloat:
@@ -656,6 +690,9 @@ func (b *body) library(e *ast.CallExpr, fn *types.Func) value {
 			out = E{"let_in": b.fresh("text"), "value": x, "in": out}
 		}
 		return value{e: out, t: tError}
+	}
+	if v, ok := b.textLibrary(e, name); ok {
+		return v
 	}
 	short, isMath := strings.CutPrefix(name, "math.")
 	if !isMath && fn.Pkg().Path() != "math/bits" {
@@ -723,7 +760,7 @@ func (b *body) printed(e *ast.CallExpr) []E {
 			continue
 		}
 		v := b.expr(a)
-		plain := v.t.k == kBool || v.t.k == kInt || v.t.k == kFloat || v.t.k == kString
+		plain := v.t.k == kBool || v.t.k == kInt || v.t.k == kFloat || v.t.k == kString || v.t.k == kText
 		if v.t.k != kError && !(plain && b.methodless(a)) {
 			b.refuse(a, "printing a value of this type is not supported")
 		}

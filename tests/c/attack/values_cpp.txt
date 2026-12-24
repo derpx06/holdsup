@@ -64,3 +64,30 @@ enum E:signed char{A=-1,B};@@ E e=(E)200; return e<0; => 0
 struct P{int a,b;};@@ P p={1,2}; p=P{p.b,p.a}; return p.b; => 2
 int i=1; char c=1; short s=2; return sizeof(i?c:s); => 1
 return 2.0/0.9999999999999999 == 2.0000000000000004; => 0
+int K=1; namespace s{int f(){return K;} int K=2;}@@ return s::f(); => 2
+const int K=1; namespace s{const int L=K; const int K=2;}@@ return s::L; => 2
+typedef short T; namespace s{inline long g(){return sizeof(T);} typedef long T;}@@ return s::g(); => 8
+typedef unsigned char T; namespace s{inline int g(int x){T t=(T)x; return t;} typedef int T;}@@ return s::g(300); => 300
+struct T{char c;}; namespace s{inline long g(){T t={1}; return t.c;} struct T{long l; long c;};}@@ return s::g(); => 0
+enum{K=1}; namespace s{inline int g(){return K;} enum{K=2};}@@ return s::g(); => 2
+enum{K=1}; namespace s{inline int g(){return K;} enum E{J,K=2};}@@ return s::g(); => 2
+int r(int a){return 1;} namespace s{int h(){return r(0);} int r(int a){return 2;}}@@ return s::h(); => 2
+int r(int a){return 1;} namespace s{int h(){return r(0);} int r(long a){return 2;}}@@ return s::h(); => 2
+int r(int a){return 1;} namespace s{int r(int a,int b){return 2;} int h(){return ::r(0);}}@@ return s::h(); => 2
+int K=1; namespace a{int K=2;} namespace s{int f(){return K;} using a::K;}@@ return s::f(); => 2
+int K=1; namespace a{int K=2;} namespace s{int f(){return K;} using namespace a;}@@ return s::f(); => 2
+namespace a{int K=2;} namespace o{int K=1; namespace s{using namespace a; int f(){return K;}}}@@ return o::s::f(); => 2
+namespace a{int K=2;} namespace s{int K=1; int f(){using namespace a; return K;}}@@ return s::f(); => 2
+namespace a{const int K=1;} namespace s{using namespace a; int f(){return s::K;} const int K=2;}@@ return s::f(); => 2
+const int K=1; namespace s{int f(int a=K){return a;} const int K=2;}@@ return s::f(); => 2
+int K=1; int w(){int y=K; int K=2; return y+K*0;}@@ return w(); => 2
+int K=1; int w(){int K=2; {int y=K; int K=3; return y+K*0;}}@@ return w(); => 3
+const int K=1; int w(){int a[K]={0}; const int K=2; return sizeof a+K*0;}@@ return w(); => 8
+int K=1; namespace s{struct S{int g()const{return K;}}; int K=2;}@@ s::S q; return q.g(); => 2
+const int K=1; struct S{int a[K]; int g()const{return sizeof a;}}; namespace s{const int K=2; }@@ S q; return q.g(); => 8
+const int K=1; namespace s{struct S{int a[K];}; const int K=2;}@@ s::S q; return sizeof q.a; => 8
+int K=1; namespace s{namespace t{int f(){return K;}} int K=2;}@@ return s::t::f(); => 2
+int K=1; namespace s{} namespace s{int f(){return K;}} namespace s{int K=2;}@@ return s::f(); => 2
+namespace n{struct A{int v;}; inline int g(A a){return 1;}} struct B{int v; B(n::A a):v(a.v){}}; namespace m{inline int g(B b){return 2;} inline int h(){n::A a={1}; return g(a);}}@@ return m::h(); => 2
+namespace n{struct A{int v;}; inline int operator+(A a,A b){return 1;}} struct B{int v; B(n::A a):v(a.v){}}; namespace m{inline int operator+(B a,B b){return 2;} inline int h(){n::A a={1}; return a+a;}}@@ return m::h(); => 2
+struct K{int v;}; namespace s{inline int g(){K k={1}; return k.v;} int K(int a){return 2;}}@@ return s::g(); => 2

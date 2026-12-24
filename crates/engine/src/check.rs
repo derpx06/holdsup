@@ -431,7 +431,7 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
             .enumerate()
             .map(|(i, &t)| {
                 let (skip, ask) = (found[i].is_some(), &ask);
-                scope.spawn(move || (!skip).then(|| ask(t, &mut |v| job.judge(v).breaks(i))))
+                std::thread::Builder::new().stack_size(crate::STACK).spawn_scoped(scope, move || (!skip).then(|| ask(t, &mut |v| job.judge(v).breaks(i)))).expect("the system can start a thread")
             })
             .collect();
         handles.into_iter().map(|h| h.join().expect("no panic")).collect()
@@ -472,10 +472,10 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
                 } else if happens(q.covered[i]) == Some(false) {
                     // Then the rule holds for all inputs within the limit because there are none.
                     r.verdict = Verdict::Unknown;
-                    r.reason = Some(format!("nothing was checked: for every allowed input, a loop runs more than {} times, or a list that the function builds gets longer than holdsup can follow. `unroll` can raise the number of rounds", c.unroll));
+                    r.reason = Some(format!("nothing was checked: for every allowed input, a loop runs more than {} times, or a list or text that the function builds gets longer than holdsup can follow. `unroll` can raise the number of rounds", c.unroll));
                 } else {
                     r.verdict = Verdict::Bounded;
-                    r.reason = Some(format!("holds as long as no loop runs more than {} times and no list that the function builds gets longer than holdsup can follow. Anything beyond that was not checked", c.unroll));
+                    r.reason = Some(format!("holds as long as no loop runs more than {} times and no list or text that the function builds gets longer than holdsup can follow. Anything beyond that was not checked", c.unroll));
                 }
             }
         }
@@ -493,7 +493,7 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
                 for r in reports[1..].iter_mut().filter(|r| proven(r)) {
                     (r.verdict, r.reason) = match answer {
                         Answer::Unsat(_) if r.verdict == Verdict::Proven => (Verdict::Vacuous, Some(NEVER_RETURNS.into())),
-                        _ => (Verdict::Unknown, Some("no allowed input was found for which the function returns, so this rule may say nothing".into())),
+                        _ => (Verdict::Unknown, Some("no allowed input was found for which the function returns within the limits that holdsup can follow, so this rule may say nothing".into())),
                     };
                 }
             }

@@ -380,7 +380,9 @@ pub fn checkContracts(paths: []const []const u8, options: struct { accept: []con
 
     const set = std.testing.environ.getAlloc(arena, "HOLDSUP_BIN") catch "";
     var arguments: std.ArrayList([]const u8) = .empty;
-    try arguments.appendSlice(arena, &.{ if (set.len == 0) "holdsup" else set, "check", "--json", "--language", "zig" });
+    const windows = @import("builtin").os.tag == .windows;
+    const bin = if (windows) try windowsEngine(arena, set, std.testing.environ.getAlloc(arena, "PATH") catch "") else if (set.len == 0) "holdsup" else set;
+    try arguments.appendSlice(arena, &.{ bin, "check", "--json", "--language", "zig" });
     for (options.accept) |a| try arguments.appendSlice(arena, &.{ "--accept", a });
     for (paths) |p| try arguments.append(arena, if (std.mem.startsWith(u8, p, "-")) try std.fmt.allocPrint(arena, "./{s}", .{p}) else p);
 
@@ -394,11 +396,15 @@ pub fn checkContracts(paths: []const []const u8, options: struct { accept: []con
     const report = try std.json.parseFromSliceLeaky(struct {
         errors: []struct { file: []const u8, line: u64, message: []const u8 },
         results: []struct { id: []const u8, ok: bool, message: []const u8 },
+        left_out: u64 = 0,
     }, arena, ran.stdout, lenient);
 
     for (report.errors) |e| wrong("{s}:{d}: {s}", .{ e.file, e.line, e.message }) catch {};
     if (report.errors.len > 0) return error.ContractsFailed;
+    if (report.left_out > 0) return wrong("holdsup left out {d} proof files, so this would pass without them", .{report.left_out});
     if (report.results.len == 0) return wrong("holdsup found no contracts", .{});
+    // What holdsup says about files that it didn't check.
+    if (ran.stderr.len > 0) std.debug.print("\n{s}", .{ran.stderr});
     var failed = false;
     for (report.results) |r| {
         if (r.ok) continue;
@@ -406,6 +412,28 @@ pub fn checkContracts(paths: []const []const u8, options: struct { accept: []con
         wrong("{s}\n{s}", .{ r.id, r.message }) catch {};
     }
     if (failed) return error.ContractsFailed;
+}
+
+/// The full path of the engine on Windows. A script would be run by cmd.exe, which also runs what comes after an `&` in a path.
+fn windowsEngine(arena: std.mem.Allocator, set: []const u8, path: []const u8) ![]const u8 {
+    const bare = std.mem.trimEnd(u8, set, ". ");
+    for ([_][]const u8{ ".cmd", ".bat" }) |end| {
+        if (std.ascii.endsWithIgnoreCase(bare, end)) return wrong("HOLDSUP_BIN has to be holdsup.exe itself, not a script", .{});
+    }
+    const name = if (set.len == 0) "holdsup" else set;
+    const placed = std.mem.indexOfAny(u8, name, "/\\:") != null;
+    var folders = std.mem.tokenizeScalar(u8, if (placed) "." else path, ';');
+    while (folders.next()) |folder| {
+        if (!placed and !std.fs.path.isAbsolute(folder)) continue;
+        const start = if (placed) name else try std.fmt.allocPrint(arena, "{s}/{s}", .{ folder, name });
+        for ([_][]const u8{ "", ".exe" }) |end| {
+            const file = try std.fmt.allocPrint(arena, "{s}{s}", .{ start, end });
+            if (!std.ascii.endsWithIgnoreCase(file, ".exe")) continue;
+            const stat = std.Io.Dir.cwd().statFile(std.testing.io, file, .{}) catch continue;
+            if (stat.kind == .file) return file;
+        }
+    }
+    return wrong("holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.", .{});
 }
 
 fn wrong(comptime format: []const u8, arguments: anytype) error{ContractsFailed} {

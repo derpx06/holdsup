@@ -104,6 +104,12 @@ fn a_program_says_that_it_has_no_memory() {
     assert!(matches!(run(true, &caught("not enough memory on the device")), Ok(r) if r.threw.is_some()));
     assert!(matches!(run(true, &caught("ValueError: not enough memory")), Ok(r) if r.threw.is_some()));
     assert_eq!(run(true, &caught("not enough memory")), Err(RunError::Memory));
+    for own in ["shop.Shelf$NoMemoryError: shelf is full", "shop::NoMemoryError: shelf is full", "CardMemoryError: full"] {
+        assert!(matches!(run(true, &caught(own)), Ok(r) if r.threw.is_some()), "{own}");
+    }
+    for real in ["MemoryError", "NoMemoryError: failed to allocate memory", "OutOfMemoryError: Java heap space (Shop.java:3)", "OutOfMemoryError()", "System.OutOfMemoryException: x"] {
+        assert_eq!(run(true, &caught(real)), Err(RunError::Memory), "{real}");
+    }
     assert_eq!(run(true, &caught("Error: cannot allocate vector of size 74.5 Gb")), Err(RunError::Memory));
     assert!(matches!(run(true, &caught("Error: the printer is out of memory")), Ok(r) if r.threw.is_some()));
     assert_eq!(run(false, "sys.exit('out of memory')"), Err(RunError::Died("out of memory".into())));

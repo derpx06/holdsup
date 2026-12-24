@@ -30,8 +30,9 @@ For the tests, add `"dev.holdsup" %% "holdsup" % "0.1.0" % Test` and munit, and 
 
 ```scala
 class ContractsTest extends munit.FunSuite:
-  for rule <- holdsup.checkContracts(Seq("src/test/scala")) do test(rule.id)(rule.verify())
+  test("contracts")(holdsup.checkContracts(Seq("src/test/scala"))) // throws unless every rule passes
 ```
 
+With JUnit 5, write `@Test def contracts(): Unit = ...`: it leaves out a test that returns something.
 Use `sbt test`, or `sbt testFull` with sbt 2. `testQuick` can show an old result. Maven was not tried with Scala. `checkContracts(paths, accept = Seq("TESTED", "UNKNOWN"))`
 lets `UNKNOWN` pass as well. `scalac` and `holdsup` have to be on `PATH`, or holdsup in `HOLDSUP_BIN`.

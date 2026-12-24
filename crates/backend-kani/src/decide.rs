@@ -372,6 +372,10 @@ fn unsupported(text: &str) -> String {
         return format!("this uses `{}`, which is not written in Rust or has no code that Kani can read, so nobody knows what it does", name.0);
     }
     let what = text.split(" is not currently supported by Kani").next().unwrap_or(text);
+    // Where Linux, macOS and Windows have them from. Linux has other things from `syscall`, too.
+    if let Some(name) = ["syscall", "getrandom", "getentropy", "CCRandomGenerateBytes", "ProcessPrng"].iter().find(|n| what.ends_with(&format!("`{n}`"))) {
+        return format!("Kani can't follow what comes from the system through `{name}`, such as the random numbers that each `HashMap` starts with");
+    }
     format!("Kani can't follow this: {}", plain(what))
 }
 
@@ -386,6 +390,14 @@ pub fn failed(c: &Contract, shown: &str, cmd: &RunnerCommand, v: Verdict, why: &
 mod tests {
     use super::*;
     use vir::Domain;
+
+    #[test]
+    fn says_that_numbers_are_random() {
+        for name in ["syscall", "CCRandomGenerateBytes"] {
+            assert!(unsupported(&format!("call to foreign \"C\" function `{name}` is not currently supported by Kani. Please")).contains("random numbers"));
+        }
+        assert!(unsupported("call to foreign \"C\" function `getppid` is not currently supported by Kani").ends_with("function `getppid`"));
+    }
 
     /// What every contract for Rust gets on Windows.
     #[test]

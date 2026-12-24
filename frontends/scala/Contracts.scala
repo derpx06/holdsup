@@ -10,14 +10,17 @@ final case class Rule(id: String, ok: Boolean, message: String):
   /** Fails if the rule does not hold, and says why. */
   def verify(): Unit = if !ok then throw AssertionError(message)
 
-/** Checks the proof files in these files and folders, or in the whole project. With munit, each rule becomes a test of its own:
+/** Checks the proof files in these files and folders, or in the whole project. It throws an AssertionError that says what is wrong with
+  * every rule that doesn't pass. So a test only has to call it, for example with munit or ScalaTest's AnyFunSuite:
   *
   * {{{
   * class ContractsTest extends munit.FunSuite:
-  *   for rule <- holdsup.checkContracts(Seq("src/test/scala")) do test(rule.id)(rule.verify())
+  *   test("contracts")(holdsup.checkContracts(Seq("src/test/scala")))
   * }}}
   *
-  * ScalaTest's AnyFunSuite works the same way, but refuses two rules with the same name.
+  * With JUnit 5, write `@Test def contracts(): Unit = ...`. It doesn't run a test that returns something.
+  *
+  * It returns the rules, for a test of its own for each: `for rule <- holdsup.checkContracts() do test(rule.id)(rule.verify())`.
   *
   * A test that passes is no proof. holdsup can only run Scala code on many inputs, which it calls TESTED. `accept` says which verdicts
   * besides PROVEN pass: BOUNDED, TESTED or UNKNOWN.
@@ -29,8 +32,15 @@ final case class Rule(id: String, ok: Boolean, message: String):
   * has changed that only the engine reads. Nothing here can prevent that. In sbt 2, use `testFull`.
   */
 def checkContracts(paths: Seq[String] = Nil, accept: Seq[String] = Seq("TESTED")): Seq[Rule] =
-  def fail(message: String) = throw AssertionError(message)
-  val bin = sys.env.get("HOLDSUP_BIN").filter(_.nonEmpty).getOrElse("holdsup")
+  // Also printed, because nobody may read the exception of a task.
+  def fail(message: String): Nothing =
+    System.err.println(message)
+    throw AssertionError(message)
+  val set = sys.env.getOrElse("HOLDSUP_BIN", "")
+  val bin =
+    if File.separatorChar == '\\' then windowsEngine(set, Option(System.getenv("PATH")).getOrElse(""), fail) // Windows may call it Path.
+    else if set.isEmpty then "holdsup"
+    else set
   val command = Seq(bin, "check", "--json", "--language", "scala") ++ accept.flatMap(Seq("--accept", _)) ++
     paths.map(p => if p.startsWith("-") then s"./$p" else p)
   val said = Files.createTempFile("holdsup", ".txt")
@@ -54,8 +64,26 @@ def checkContracts(paths: Seq[String] = Nil, accept: Seq[String] = Seq("TESTED")
   def all(name: String) = report(name).asInstanceOf[List[Map[String, Any]]]
   val errors = all("errors").map(e => s"${e("file")}:${e("line")}: ${e("message")}")
   if errors.nonEmpty then fail(errors.mkString("\n"))
+  val left = report.getOrElse("left_out", "0")
+  if left != "0" then fail(s"holdsup left out $left proof files, so this would pass without them")
   if all("results").isEmpty then fail("holdsup found no contracts")
-  all("results").map(r => Rule(s"${r("id")}", r("ok") == true, s"${r("message")}"))
+  val rules = all("results").map(r => Rule(s"${r("id")}", r("ok") == true, s"${r("message")}"))
+  // What holdsup says about files that it didn't check.
+  if err.nonEmpty then System.err.println(err)
+  // Here and not when somebody looks at the result, because nobody has to.
+  val wrong = rules.filter(!_.ok)
+  if wrong.nonEmpty then fail(wrong.map(r => s"${r.id}: ${r.message}").mkString("\n"))
+  rules
+
+/** The full path of the engine on Windows. A script would be run by cmd.exe, which also runs what comes after an `&` in a path. */
+private[holdsup] def windowsEngine(set: String, path: String, fail: String => Nothing): String =
+  if set.matches("(?is).*\\.(cmd|bat)[. ]*") then fail("HOLDSUP_BIN has to be holdsup.exe itself, not a script")
+  val name = if set.isEmpty then "holdsup" else set
+  val folders = if name.exists("/\\:".contains(_)) then Seq("") else path.split(';').toSeq.filter(File(_).isAbsolute).map(_ + "/")
+  folders
+    .flatMap(f => Seq(s"$f$name", s"$f$name.exe"))
+    .find(f => f.toLowerCase.endsWith(".exe") && File(f).isFile)
+    .fold(fail("holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is."))(File(_).getAbsolutePath)
 
 /** The jar files of these tests, without this library, which the engine brings along itself. */
 private def jars: String =

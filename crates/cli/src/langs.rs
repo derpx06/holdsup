@@ -191,7 +191,7 @@ impl Language {
         if !out.status.success() {
             return Err(format!("the {} reader stopped with an error, which is a bug in holdsup:\n{}", self.name, String::from_utf8_lossy(&out.stderr).trim()));
         }
-        let mut j: Json = serde_json::from_slice(&out.stdout).map_err(|e| format!("the {} reader printed invalid JSON: {e}", self.name))?;
+        let mut j = nested(&out.stdout).map_err(|e| format!("the {} reader printed invalid JSON: {e}", self.name))?;
         let module = vir::parse_project(&j["module"]).map_err(|e| format!("the {} reader made a mistake, which is a bug in holdsup: {e}", self.name))?;
         let errors = j["errors"].as_array().into_iter().flatten().map(|e| Problem {
             file: e["file"].as_str().unwrap_or("").to_owned(),
@@ -206,6 +206,33 @@ impl Language {
             runner: RunnerCommand { limit_memory: true, apart: false, program: s.program, args: s.args, cwd: root.to_owned(), env: s.env, timeout: patience(timeout), setup: j.get("setup").cloned() },
             raw: j["module"].take(),
         })
+    }
+}
+
+/// JSON that may be nested as deep as code is. `main` has the stack for that.
+fn nested(text: &[u8]) -> Result<Json, String> {
+    const LEVELS: usize = 2000;
+    let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
+    for b in text {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => depth += 1,
+            b']' | b'}' if !quoted => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > LEVELS {
+            return Err(format!("it is nested more than {LEVELS} levels deep"));
+        }
+    }
+    let mut d = serde_json::Deserializer::from_slice(text);
+    d.disable_recursion_limit();
+    let mut values = d.into_iter();
+    match (values.next(), values.next()) {
+        (Some(Ok(j)), None) => Ok(j),
+        (Some(Err(e)), _) | (_, Some(Err(e))) => Err(e.to_string()),
+        _ => Err("there has to be exactly one value".into()),
     }
 }
 
@@ -240,7 +267,7 @@ fn contract(c: &Json) -> Result<vir::Contract, String> {
 
 /// Proof files under `paths`, by language, or only those of one language. Each path must have some.
 pub fn find(root: &Path, paths: &[String], only: Option<&str>) -> Result<Vec<(&'static Language, Vec<PathBuf>)>, String> {
-    let mut files = Vec::new();
+    let (mut files, mut loose) = (Vec::new(), Vec::new());
     let all = [".".to_owned()];
     for p in if paths.is_empty() { &all[..] } else { paths } {
         let full = root.join(p);
@@ -252,13 +279,24 @@ pub fn find(root: &Path, paths: &[String], only: Option<&str>) -> Result<Vec<(&'
         }
         let before = files.len();
         let project = sys::real(root).map_err(|e| format!("can't read {}: {e}", root.display()))?;
-        walk(&full, only, &mut vec![project], &mut files)?;
+        walk(&full, only, &mut vec![project], &mut files, &mut loose)?;
         if files.len() == before && !paths.is_empty() {
             return Err(format!("there are no proof files in `{p}`"));
         }
     }
     files.sort();
     files.dedup();
+    if !loose.is_empty() {
+        let texts: Vec<String> = files.iter().filter_map(|f| std::fs::read(f).ok()).map(|t| String::from_utf8_lossy(&t).into_owned()).collect();
+        for f in &loose {
+            let stem = f.file_stem().unwrap_or_default().to_string_lossy();
+            if let Some(l) = by_ending(f).filter(|_| !texts.iter().any(|t| t.contains(&*stem))) {
+                let shown = f.components().collect::<PathBuf>();
+                let shown = sys::slashed(shown.strip_prefix(root.components().collect::<PathBuf>()).unwrap_or(&shown));
+                eprintln!("holdsup: `{shown}` has a contract, and no proof file mentions it. If none loads it, that contract is not checked. Proof files for {} have names that end with `{}`", l.name, l.endings[0]);
+            }
+        }
+    }
     // Links can lead to a file twice. In one Rust package that is still one file, while other packages have their own contracts from it.
     let mut seen = std::collections::HashSet::new();
     files.retain(|f| {
@@ -311,15 +349,13 @@ fn tracked(p: &Path, folder: &str) -> bool {
     out.is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
 }
 
-/// The language of a file with contracts that doesn't have the name of a proof file, such as `price_proofs.py` or `price.contract.ts`.
-fn misnamed(p: &Path, only: Option<&str>) -> Option<&'static Language> {
+/// The language of any file with code.
+pub fn by_ending(p: &Path) -> Option<&'static Language> {
     let name = p.file_name()?.to_str()?;
-    let has = |text: &str, word: &str| text.to_ascii_lowercase().contains(word);
-    let proof = has(name, "proof");
     let end = name[name.rfind('.')?..].to_ascii_lowercase();
-    // Files of these languages that never are proof files. A header with contracts can be fine: a proof file can include it.
+    // Files of these languages that never are proof files.
     let dir = match &*end {
-        ".h" | ".hh" | ".hpp" | ".hxx" if proof => "c",
+        ".h" | ".hh" | ".hpp" | ".hxx" => "c",
         ".pyw" => "python",
         ".pm" | ".t" => "perl",
         ".kts" => "kotlin",
@@ -327,15 +363,28 @@ fn misnamed(p: &Path, only: Option<&str>) -> Option<&'static Language> {
         ".sc" => "scala",
         _ => "",
     };
-    let l = LANGUAGES.iter().find(|l| l.dir == dir || l.endings.iter().any(|e| e.to_ascii_lowercase().ends_with(&end))).filter(|l| only.is_none_or(|o| o == l.dir))?;
-    let java = end == ".java";
-    let text = String::from_utf8(std::fs::read(p).ok()?).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-    (text.contains("oldsup") && (proof && has(&text, "contract") || if java { java_contract(&text) } else { any_contract(&text, l.dir) })).then_some(l)
+    LANGUAGES.iter().find(|l| l.dir == dir || l.endings.iter().any(|e| e.to_ascii_lowercase().ends_with(&end)))
 }
 
-/// Whether a file gets holdsup's library, and a line of it starts with a contract. Helpers that proof files share don't have such a line.
+/// The language of a file with contracts that doesn't have the name of a proof file, such as `price_proofs.py` or `price.contract.ts`, and
+/// whether that has to be a mistake. A header or a helper can be fine: a proof file can load it.
+fn misnamed(p: &Path, only: Option<&str>) -> Option<(&'static Language, bool)> {
+    let has = |text: &str, word: &str| text.to_ascii_lowercase().contains(word);
+    let proof = has(p.file_name()?.to_str()?, "proof");
+    let l = by_ending(p).filter(|l| only.is_none_or(|o| o == l.dir))?;
+    let header = p.extension()?.to_ascii_lowercase().to_str()?.starts_with('h') && l.dir == "c";
+    let text = String::from_utf8(std::fs::read(p).ok()?).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    if !text.contains("oldsup") {
+        return None;
+    }
+    let any = |indented: bool| if l.dir == "java" { java_contract(&text) } else { any_contract(&text, l.dir, indented) };
+    if (proof || !header) && (proof && has(&text, "contract") || any(false)) { Some((l, true)) } else { any(true).then_some((l, false)) }
+}
+
+/// Whether a file gets holdsup's library, and a line of it starts with a contract. Helpers that proof files share don't have such a line,
+/// unless it is `indented`.
 // ponytail: only looks at how lines start.
-fn any_contract(text: &str, dir: &str) -> bool {
+fn any_contract(text: &str, dir: &str, indented: bool) -> bool {
     // Elsewhere, an indented line is in a helper, or in a text.
     let inside = ["kotlin", "dart", "swift", "scala", "ocaml", "haskell", "csharp"].contains(&dir);
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -372,15 +421,20 @@ fn any_contract(text: &str, dir: &str) -> bool {
     let mut aliases: Vec<String> = renamed.filter_map(|r| ["as ", ":", "=>"].iter().find_map(|a| r.strip_prefix(a)).filter(|r| !r.starts_with(':')).and_then(first)).collect();
     aliases.extend(lines.iter().filter_map(|l| {
         let (name, value) = l.split_once('=')?;
-        let head = value.trim_end_matches([';', ' ']).strip_suffix("contract")?.strip_suffix(['.', ':', '\\'])?;
+        let head = value.trim_end_matches([';', ' ']).strip_suffix("contract")?.trim_end().strip_suffix(['.', ':', '\\'])?;
         if known(head) { words(name).pop() } else { None }
     }));
     let calls = |l: &str| {
         let own = ["contract", "Contract", "CONTRACT"].into_iter().chain(aliases.iter().map(String::as_str));
         let after = own.filter_map(|w| l.strip_prefix(w));
-        after.into_iter().any(|rest| ["(", "!(", "!{", "! {", " \"", " &", " \\&", " method(", " method "].iter().any(|s| rest.starts_with(s)))
+        after.into_iter().any(|rest| {
+            // `contract (f, ...)`
+            let next = rest.trim_start();
+            ["(", "!(", "!{", "! {", "! ("].iter().any(|s| next.starts_with(s)) || next != rest && ["\"", "&", "\\&", "method(", "method "].iter().any(|s| next.starts_with(s))
+        })
     };
     let start = |line: &'_ str| -> String {
+        let line = if indented { line.trim_start() } else { line };
         let l = if inside { line.split_once(" = [").map_or(line, |x| x.1).trim_start_matches([' ', '\t', '[', ',']) } else { line };
         // `/** The price. */ contract(`
         let l = l.strip_prefix("/*").and_then(|l| l.split_once("*/")).map_or(l, |(_, rest)| rest.trim_start());
@@ -395,8 +449,11 @@ fn any_contract(text: &str, dir: &str) -> bool {
     let by_full_name = |line: &&str| {
         let l = start(line);
         let head = l.find("contract").or_else(|| l.find("Contract")).map_or("", |i| &l[..i]);
-        let plain = !head.contains(char::is_whitespace) && !["#", "//", "--"].iter().any(|c| head.starts_with(c));
-        plain && head.ends_with(['.', ':', '\\']) && known(head) && calls(&l[head.len()..])
+        let rest = &l[head.len()..];
+        // `holdsup . contract(`
+        let head = head.split_inclusive(['.', ':', '\\']).map(|p| p.trim_start().split_once(char::is_whitespace).filter(|x| [".", ":", "\\"].contains(&x.1.trim_start())).map_or(p.trim().to_owned(), |x| x.0.to_owned() + x.1.trim_start())).collect::<String>();
+        let plain = !l.starts_with(char::is_whitespace) && !head.contains(char::is_whitespace) && !["#", "//", "--"].iter().any(|c| head.starts_with(c));
+        plain && head.ends_with(['.', ':', '\\']) && known(&head) && calls(rest)
     };
     lines.iter().any(by_full_name)
         || lines.iter().any(|l| library(l))
@@ -418,17 +475,16 @@ fn java_contract(text: &str) -> bool {
 
 /// Whether there is an attribute `[Proof]` outside of comments and texts.
 fn csharp_contract(text: &str, imports: &[String]) -> bool {
-    let code = code_only(text);
+    let code: String = code_only(text).split_whitespace().collect();
     // `using P = Holdsup.ProofAttribute;`
     let alias = |i: &String| i.trim_start().strip_prefix("using ").and_then(|i| i.split_once('=')).filter(|x| x.1.contains("Holdsup.Proof")).map(|x| x.0.trim().to_owned());
     if imports.iter().filter_map(alias).any(|a| code.contains(&format!("[{a}]"))) {
         return true;
     }
     code.match_indices("Proof").any(|(i, w)| {
-        let before = code[..i].trim_end();
-        let before = before.strip_suffix("Holdsup.").unwrap_or(before).trim_end();
+        let before = code[..i].strip_suffix("Holdsup.").unwrap_or(&code[..i]);
         let after = &code[i + w.len()..];
-        let after = after.strip_prefix("Attribute").unwrap_or(after).trim_start();
+        let after = after.strip_prefix("Attribute").unwrap_or(after);
         before.ends_with('[') && after.starts_with([']', ',']) || before.ends_with(',') && after.starts_with(']')
     })
 }
@@ -487,7 +543,8 @@ fn unbuilt(folder: &Path) -> bool {
 }
 
 /// `above` are the real places of the project, of the folder that was asked for, and of the folders on the way to this one. A link back to one of them would lead in circles.
-fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) -> Result<(), String> {
+/// `loose` gets files that aren't proof files and have contracts, which can be fine.
+fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>, loose: &mut Vec<PathBuf>) -> Result<(), String> {
     if p.is_file() {
         if language_of(p).is_some_and(|l| only.is_none_or(|o| o == l.dir)) {
             out.push(p.components().collect());
@@ -515,7 +572,12 @@ fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<Pa
         }
         let away = to.is_some_and(|to| !to.starts_with(&above[0]));
         let hidden = name.starts_with('.');
-        if hidden && !(e.path().is_dir() && tracked(p, &name)) {
+        let wanted = e.path().is_dir() || language_of(&e.path()).is_some_and(|l| only.is_none_or(|o| o == l.dir));
+        if hidden && !(wanted && tracked(p, &name)) {
+            continue;
+        }
+        if hidden && !e.path().is_dir() {
+            eprintln!("holdsup: `{}` is not checked, because it is a hidden file. Name it to check it", sys::slashed(&e.path().components().collect::<PathBuf>()));
             continue;
         }
         if away || hidden || by(&name, false) && !tracked(p, &name) {
@@ -526,8 +588,12 @@ fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<Pa
             continue;
         }
         if e.path().is_dir() || language_of(&e.path()).is_some() {
-            walk(&e.path(), only, above, out)?;
-        } else if let Some(l) = misnamed(&e.path(), only).filter(|l| l.dir != "go" || !above[2..].iter().any(|d| unbuilt(d))) {
+            walk(&e.path(), only, above, out, loose)?;
+        } else if let Some((l, wrong)) = misnamed(&e.path(), only).filter(|(l, _)| l.dir != "go" || !above[2..].iter().any(|d| unbuilt(d))) {
+            if !wrong {
+                loose.push(e.path());
+                continue;
+            }
             let p = above.last().map_or(p, |d| d).join(&*name);
             let p = p.strip_prefix(&above[0]).unwrap_or(&p);
             let proof = name.to_ascii_lowercase().contains("proof");
@@ -537,4 +603,40 @@ fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<Pa
     }
     above.pop();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn white_space_does_not_hide_a_contract() {
+        for (dir, text) in [
+            ("python", "from holdsup import contract\ncontract (f, inputs={})"),
+            ("python", "import holdsup\nholdsup . contract(f, inputs={})"),
+            ("python", "import holdsup as h\nh .contract  (f, inputs={})"),
+            ("python", "import holdsup\nprove = holdsup . contract\nprove (f, inputs={})"),
+            ("typescript", "import * as h from \"holdsup\";\nh. contract (f, {});"),
+            ("go", "import \"holdsup\"\nvar _ = holdsup . Contract (f)"),
+            ("php", "require 'holdsup.php';\n\\Holdsup \\ contract ('f');"),
+            ("perl", "use Holdsup;\ncontract  \\&f, inputs => [];"),
+            ("ruby", "require 'holdsup'\nHoldsup :: contract (method(:f))"),
+            ("ruby", "require 'holdsup'\ncontract  method(:f)"),
+            ("lua", "local h = require 'holdsup'\nh . contract (f, {})"),
+            ("c", "#include <holdsup.h>\nCONTRACT (f) {\n}"),
+            ("rust", "use holdsup::contract;\ncontract ! (f, {});"),
+            ("rust", "use holdsup::contract;\nholdsup :: contract! (f, {});"),
+            ("csharp", "using Holdsup;\nclass A {\n  [ Holdsup . Proof ]\n  void F() {}\n}"),
+        ] {
+            assert!(any_contract(text, dir, false), "{dir}: {text}");
+        }
+        // In a loop or a helper it is only worth a notice.
+        for (dir, text) in [("lua", "local h = require 'holdsup'\nfor _, most in ipairs({ 1 }) do\n  h.contract(f, {})\nend"), ("python", "import holdsup\nfor most in [1]:\n    holdsup . contract (f)"), ("ruby", "require 'holdsup'\n[1].each do |most|\n\tHoldsup::contract(method(:f))\nend")] {
+            assert!(!any_contract(text, dir, false) && any_contract(text, dir, true), "{dir}: {text}");
+        }
+        assert!(java_contract("import holdsup.*;\nclass A {\n  @ holdsup . Contract (unroll = 3)\n  void f() {}\n}"));
+        for text in ["import holdsup\nThe contract (f) says so", "import holdsup\ncontractor (f)", "import holdsup\ncontract = 1", "import other\nother . contract (f)", "import holdsup\n# holdsup . contract (f)"] {
+            assert!(!any_contract(text, "python", false), "{text}");
+        }
+    }
 }

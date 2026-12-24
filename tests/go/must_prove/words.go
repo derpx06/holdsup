@@ -1,0 +1,8 @@
+package must
+
+// So many texts that a chain of them would be nested too deeply for the core.
+var words = [...]string{"w0", "wx1", "wxx2", "wxxx3", "wxxxx4", "w5", "wx6", "wxx7", "wxxx8", "wxxxx9", "w10", "wx11", "wxx12", "wxxx13", "wxxxx14", "w15", "wx16", "wxx17", "wxxx18", "wxxxx19", "w20", "wx21", "wxx22", "wxxx23", "wxxxx24", "w25", "wx26", "wxx27", "wxxx28", "wxxxx29", "w30", "wx31", "wxx32", "wxxx33", "wxxxx34", "w35", "wx36", "wxx37", "wxxx38", "wxxxx39", "w40", "wx41", "wxx42", "wxxx43", "wxxxx44", "w45", "wx46", "wxx47", "wxxx48", "wxxxx49", "w50", "wx51", "wxx52", "wxxx53", "wxxxx54", "w55", "wx56", "wxx57", "wxxx58", "wxxxx59", "w60", "wx61", "wxx62", "wxxx63", "wxxxx64", "w65", "wx66", "wxx67", "wxxx68", "wxxxx69", "w70", "wx71", "wxx72", "wxxx73", "wxxxx74", "w75", "wx76", "wxx77", "wxxx78", "wxxxx79", "w80", "wx81", "wxx82", "wxxx83", "wxxxx84", "w85", "wx86", "wxx87", "wxxx88", "wxxxx89", "w90", "wx91", "wxx92", "wxxx93", "wxxxx94", "w95", "wx96", "wxx97", "wxxx98", "wxxxx99", "w100", "wx101", "wxx102", "wxxx103", "wxxxx104", "w105", "wx106", "wxx107", "wxxx108", "wxxxx109", "w110", "wx111", "wxx112", "wxxx113", "wxxxx114", "w115", "wx116", "wxx117", "wxxx118", "wxxxx119", "w120", "wx121", "wxx122", "wxxx123", "wxxxx124", "w125", "wx126", "wxx127", "wxxx128", "wxxxx129", "w130", "wx131", "wxx132", "wxxx133", "wxxxx134", "w135", "wx136", "wxx137", "wxxx138", "wxxxx139", "w140", "wx141", "wxx142", "wxxx143", "wxxxx144", "w145", "wx146", "wxx147", "wxxx148", "wxxxx149"}
+
+func word(i int) string { return words[i] }
+
+func sameWord(i int, w string) bool { return words[i] == w && len(w) > 1 }

@@ -27,18 +27,15 @@ contracts =
 - A type of your own as a result needs `instance Value Box`
 - Modules are found in the package's folder, in `src`, and next to the proof file. Only packages that come with GHC can be imported, by the code under test as well
 
-For the tests, add `holdsup` and `hspec` to the `build-depends` of a test suite, and this:
+For the tests, add `holdsup` to the `build-depends` of a test suite of the type `exitcode-stdio-1.0`, and this:
 
 ```haskell
 module Main where
 
 import Holdsup.Testing
-import Test.Hspec
 
 main :: IO ()
-main = hspec $ do
-  rules <- runIO (checkContracts ["test"])
-  mapM_ (\rule -> it (ruleId rule) (verify rule)) rules
+main = () <$ checkContracts ["test"] -- fails unless every rule passes
 ```
 
 Paths start at the package's folder. Run `cabal test`. `checkContractsAccepting ["TESTED", "UNKNOWN"] ["test"]` lets `UNKNOWN` pass as well.

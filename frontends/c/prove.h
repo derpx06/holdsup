@@ -34,6 +34,11 @@ HOLDSUP_C long holdsup_index(long i, HOLDSUP_SIZE items);
 HOLDSUP_C int holdsup_enum(long value, HOLDSUP_SIZE end);
 HOLDSUP_C double holdsup_double(double x);
 HOLDSUP_C float holdsup_float(float x);
+#define HOLDSUP_MEMORY(which) \
+  HOLDSUP_C void *holdsup_##which##_memcpy(void *to, const void *from, HOLDSUP_SIZE n); \
+  HOLDSUP_C void *holdsup_##which##_memmove(void *to, const void *from, HOLDSUP_SIZE n); \
+  HOLDSUP_C void *holdsup_##which##_memset(void *to, int byte, HOLDSUP_SIZE n);
+HOLDSUP_MEMORY(fixed) HOLDSUP_MEMORY(1) HOLDSUP_MEMORY(2) HOLDSUP_MEMORY(4) HOLDSUP_MEMORY(8)
 
 #define HOLDSUP_CONTRACT(id, ...) \
   HOLDSUP_C void holdsup_contract##id(void); \

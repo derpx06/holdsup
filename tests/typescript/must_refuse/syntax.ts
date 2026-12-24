@@ -1,7 +1,3 @@
-export function usesVar(x: number): number {
-  var y = x;
-  return y;
-}
 export function label(x: number): number {
   outer: for (let i = 0; i < 3; i++) {
     for (let j = 0; j < 3; j++) if (j === x) continue outer;

@@ -61,6 +61,8 @@ rows = append\(rows, v[0-9]+\[
 ^switch v[0-9]+ :=
 ^return$
 / (-0\.5|2|8|0x1p-1000)\)* [-+] 
+/ (3|0x1\.0000000000001p3) [-+] 
+\((1|-0\.5) / [^ ]* [-+] 
 (<<|>>)=? \(1 << \(
 << \(1<<63\)
 \(1 << .* >> 62
@@ -97,6 +99,53 @@ append\(append\(
 ^xs = slices\.Clone\(xs\)$
 ^(v[0-9]+|xs) = doubled\((v[0-9]+|xs)\)
 ^(v[0-9]+|xs), (v[0-9]+|xs) = \2, \1$
+strconv\.Itoa\(
+strconv\.Format(Int|Uint)\(.*, 16\)
+strconv\.FormatBool\(
+fmt\.Sprintf\(.*%[-+]?[0-9]*d
+fmt\.Sprintf\(.*%0[0-9]+[dx]
+fmt\.Sprintf\(.*%-?[0-9]+s
+fmt\.Sprintf\(.*%[0-9]*t
+fmt\.Sprintf\(.*%c
+fmt\.Sprintf\(.*%%
+fmt\.Sprint\(
+strings\.Has(Prefix|Suffix)\(
+strings\.Trim(Prefix|Suffix)\(
+strings\.Trim(Left|Right)?\(
+strings\.TrimSpace\(
+strings\.To(Upper|Lower)\(
+strings\.(Contains|Index|IndexByte)\(
+strings\.Repeat\(
+strings\.ReplaceAll\(
+strings\.Join\(\[
+strings\.Join\(v
+\.WriteString\(
+\.Write(Byte|Rune)\(
+fmt\.Fprint(f)?\(&
+\.Reset\(\)
+^switch s \{
+^s \+= 
+\[k:
+\[:1\]
+[a-z0-9] < [a-z(]
+^for i, r := range
+string\(append\(\[]byte
+string\(\[]rune\(
+string\(\[]byte\(
+string\(rune\(
+labels\[
+codes\[
+changes\[
+checks\[
+^if x\.is\(
+Name\(.*\.Twice\(
+perByte\(
+orSelf\(nil
+surround\(
+^v[0-9]+ = (surround|strange|func)
+^for i := range len\(
+slices\.IndexFunc\(
+^v[0-9]+f := \[]func\(\) int
 KINDS
 rm made
 # Every run is a new project, so its cache goes away with it.
@@ -125,7 +174,7 @@ skipped=$(grep -c '"go1\.2[4-6][^ ]* can skip this array' why) || true
 [ $((skipped * 20)) -le "${2:-1100}" ] || { echo "$skipped functions with arrays can't be read" >&2; exit 1; }
 grep -v '"go1\.2[4-6][^ ]* can skip this array' why > rest || true
 mv ./rest ./why
-if grep -v 'is changed in this function and also shared\|replacing a slice and then writing into the old one\|Go leaves open whether a panic' why | cut -c1-300 | grep . >&2; then exit 1; fi
+if grep -v 'is changed in this function and also shared\|replacing a slice and then writing into the old one\|could be called before or after that\|used as a value can'\''t read\|Go leaves open whether a panic' why | cut -c1-300 | grep . >&2; then exit 1; fi
 # In a few functions, a panic can come before a call that may not end.
 open=$(grep 'Go leaves open whether a panic' why | grep -c '\$call"') || true
 [ "$open" -le $((1 + ${2:-1100} / 25)) ] && [ "$refused" -le $((shares + open + again + joined + skipped)) ] || { echo "$refused functions can't be read, but only $shares give a slice that changes a second name, and $open leave the order of a panic open" >&2; exit 1; }

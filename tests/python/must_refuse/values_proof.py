@@ -4,7 +4,6 @@ from values import (
     all_see_the_last_one,
     asks_too_much,
     comes_back,
-    deeply_nested,
     dict_with_a_lambda,
     dict_with_a_list,
     dict_with_nan,
@@ -82,5 +81,3 @@ contract(wide_bits, inputs={"x": ints(), "y": ints()}, ensures={"is itself": lam
 contract(wide_length, inputs={"x": ints()}, ensures={"is itself": lambda result: result == result})
 
 contract(type_without_end, inputs={"x": ints(0, 5)}, ensures={"is itself": lambda result: result == result})
-
-contract(deeply_nested, inputs={"x": ints(0, 5)}, ensures={"is itself": lambda result: result == result})

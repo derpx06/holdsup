@@ -8,8 +8,6 @@ var x = holdsup.Inputs{"x": holdsup.Int(0, 9)}
 
 var _ = holdsup.Contract(assigned, holdsup.Spec{Inputs: x, Ensures: holdsup.Rules{"true in Go": func(r int, x int) bool { return r == x }}})
 
-var _ = holdsup.Contract(passed, holdsup.Spec{Inputs: x, Ensures: holdsup.Rules{"true in Go": func(r int, x int) bool { return r == x }}})
-
 var _ = holdsup.Contract(method, holdsup.Spec{Inputs: x, Ensures: holdsup.Rules{"true in Go": func(r int, x int) bool { return r == x }}})
 
 var _ = holdsup.Contract(pointer, holdsup.Spec{Inputs: x, Ensures: holdsup.Rules{"true in Go": func(r int, x int) bool { return r == x+1 }}})

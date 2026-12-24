@@ -41,6 +41,26 @@ Rscript "$dir/numbers.R" "$root/frontends/r/R/holdsup.R"
 
 tests() { Rscript -e 'testthat::test_local(reporter = "summary")' && Rscript -e 'testthat::test_local(reporter = "check")'; }
 cases "PASS 3 ]" "BROKEN: discounted(price: 0, off: 1) returned -1" "nonsense"
+
+# With every rule fine: proof files that were left out, and what the engine says about those that it didn't check.
+fake left '{"schema": 1, "errors": [], "left_out": 2, "results": [{"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "proof files that were left out fail" fail "holdsup left out 2 proof files" PROOFS=good HOLDSUP_BIN="$dir/left$exe"
+if [ -z "$exe" ]; then
+  mkdir "$dir/outside" "$dir/project/links"
+  cp "$dir/project/good/"* "$dir/project/links/"
+  for f in "$dir/project/good/"*roof*; do cp "$f" "$dir/outside/"; done
+  ln -s "$dir/outside" "$dir/project/links/linked"
+  expect "a proof file that is not checked is named" pass "is not checked, because that is a link out of the project" PROOFS=links
+fi
+
+. "$here/../../kotlin/library/windows.sh"
+cat > "$dir/project/engine.R" <<'END'
+for (line in strsplit(Sys.getenv("WINDOWS"), "\n")[[1]]) {
+  parts <- regmatches(line, regexpr("|", line, fixed = TRUE), invert = TRUE)[[1]]
+  cat("engine:", tryCatch(holdsup:::windows_engine(parts[1], parts[2]), error = conditionMessage), "\n", sep = " ")
+}
+END
+(tests() { windows sh -c "Rscript engine.R | sed 's/ *$//'"; }; expect "on Windows, only holdsup.exe would be started" pass "" PROOFS=good)
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "PASS 2 ]" PROOFS=unknown ACCEPT=UNKNOWN
@@ -53,11 +73,46 @@ cp "$here/project/R/shop.R" "$dir/project/R/shop.R"
 tests() { Rscript -e 'testthat::test_local(reporter = "location")'; }
 expect "each rule is a test" pass "Start test: good/shop_proof.R#discounted/never-negative" PROOFS=good
 tests() { Rscript -e 'testthat::test_local(reporter = "check")'; }
-expect "two rules with the same id" fail "FAIL 1 | WARN 0 | SKIP 0 | PASS 1 ]" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
+expect "one broken rule of two with the same id fails" fail "a#b/x-0: one" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
+fake same '{"schema": 1, "errors": [], "results": [{"id": "a#b/x", "ok": true, "message": "fine"}, {"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "two rules with the same id are two tests" pass "PASS 2 ]" PROOFS=good HOLDSUP_BIN="$dir/same$exe"
+
+# Tests that never look at what the rules say.
+printf '#!/bin/sh\necho too deep >&2\nkill -ABRT $$\n' > "$dir/dies"
+chmod +x "$dir/dies"
+{
+  printf '{"schema": 1, "errors": [], "results": ['
+  for i in 1 2 3 4 5 6 7 8 9; do printf '{"id": "a#b/%s", "ok": false, "message": "%0200d"},\n' $i 0; done
+  printf '{"id": "a#b/last", "ok": false, "message": "the last one"}]}'
+} > "$dir/long"
+fake long "$(cat "$dir/long")"
+call='holdsup::check_contracts(Sys.getenv("PROOFS"))'
+mv "$dir/project/tests/testthat/test-contracts.R" "$dir/"
+tests() { Rscript -e 'testthat::test_local(reporter = "check")'; }
+plain() {
+  echo "$2" > "$dir/project/tests/testthat/$3"
+  expect "$1: every rule passes" pass "FAIL 0 " PROOFS=good
+  expect "$1: a broken rule fails" fail "BROKEN: discounted(price: 0, off: 1) returned -1" PROOFS=broken
+  [ -n "$exe" ] || expect "$1: an engine that crashes fails" fail "holdsup stopped without a result: too deep" PROOFS=good HOLDSUP_BIN="$dir/dies"
+  rm "$dir/project/tests/testthat/$3"
+}
+echo 'test_that("other", { expect_true(TRUE) })' > "$dir/project/tests/testthat/test-other.R"
+plain "the result is ignored" "test_that('contracts', { $call })" test-plain.R
+plain "a test that is true for any rules" "test_that('contracts', { expect_true(length($call) > 0) })" test-plain.R
+plain "a file without a test" "rules <- $call" test-plain.R
+plain "before all tests" "$call" setup.R
+plain "after all tests" "withr::defer($call, teardown_env())" setup.R
+mv "$dir/test-contracts.R" "$dir/project/tests/testthat/"
+expect "all of a long text is shown" fail "a#b/last: the last one" PROOFS=good HOLDSUP_BIN="$dir/long$exe"
+rm "$dir/project/tests/testthat/test-other.R"
 
 # Code that needs a package from the library that R has for each user.
 mkdir -p "$dir/home" "$dir/prices/R" "$dir/needs"
-export HOME="$dir/home"
+# The machine can have chosen another place for it, where the tests get their packages from.
+users=${R_LIBS_USER-}
+unset R_LIBS_USER
+# On Windows, it's in the other one.
+export HOME="$dir/home" LOCALAPPDATA="$dir/home"
 printf 'Package: prices\nTitle: Prices\nVersion: 0.1.0\nDescription: Prices.\nLicense: Apache License 2.0\n' > "$dir/prices/DESCRIPTION"
 echo 'export(lowest)' > "$dir/prices/NAMESPACE"
 echo 'lowest <- function() 0' > "$dir/prices/R/prices.R"
@@ -74,6 +129,7 @@ expect "code that needs a package passes" pass "3 tested" PROOFS=needs
 mv "$library" "$dir/mine"
 expect "which is nowhere else" fail "there is no package called" PROOFS=needs
 expect "a package from R_LIBS_USER" pass "3 tested" PROOFS=needs R_LIBS_USER="$dir/mine"
+[ -z "$users" ] || export R_LIBS_USER="$users"
 
 # A tool can choose the library in .Rprofile, which holdsup itself doesn't run. The tests do, and tell it.
 mkdir "$dir/project/needs"

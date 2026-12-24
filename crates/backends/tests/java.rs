@@ -192,13 +192,16 @@ fn project(name: &str, options: &str, jars: &[(&str, &str)], files: &[(&str, &st
         run(&d, &format!("javac --release 17 -d {jar}-classes {jar}-source/lib/{class}.java"));
         run(&d, &format!("jar --create --file {jar}.jar -C {jar}-classes ."));
     }
-    for (file, text) in files {
+    for (file, text) in files.iter().filter(|(f, _)| !f.is_empty()) {
         write(&d, file, text);
     }
-    let options = if options.is_empty() { String::new() } else { format!("// holdsup: {}\n", options.replace('^', "../../../..")) };
+    write(&d, "settings.gradle", "");
+    let options = if options.is_empty() { String::new() } else { format!("// holdsup: {}\n", options.replace('^', "../../../../..")) };
     let claim = "@Contract static void f(@Range(min = 0, max = 100000000) int x) { int r = returned(lib.Lib.f(x)); ensures(\"zero\", r == 0); }";
-    let proof = d.join("app/src/test/java/XProof.java");
-    write(&d, "app/src/test/java/XProof.java", &format!("{options}import static holdsup.Holdsup.*;\nimport holdsup.*;\nclass XProof {{\n{claim}\n}}\n"));
+    let proof = d.join("app/src/test/java/lib/XProof.java");
+    // More classes for the proof file itself.
+    let more = files.iter().find(|(f, _)| f.is_empty()).map_or("", |(_, t)| t);
+    write(&d, "app/src/test/java/lib/XProof.java", &format!("{options}package lib;\nimport static holdsup.Holdsup.*;\nimport holdsup.*;\nclass XProof {{\n{claim}\n}}\n{more}"));
     let (reports, problems) = check("java", &[proof], &Settings { root: &d, home: &home, inputs: 20, timeout: None, visit: None }).unwrap();
     std::fs::remove_dir_all(&d).unwrap();
     match problems.into_iter().next() {
@@ -225,6 +228,12 @@ fn two_different_classes_with_one_name_are_an_error() {
         ("two jars", "-cp ^/a.jar -cp ^/b.jar", &[("a", GOOD), ("b", BAD)], &[]),
         ("a module and a jar", "-sourcepath ^/core/src/main/java -cp ^/b.jar", &[("b", BAD)], &[(core, GOOD)]),
         ("the project and a jar", "-cp ^/b.jar", &[("b", BAD)], &[(main, GOOD)]),
+        ("the proof file hides it", "", &[], &[(main, BAD), ("", "class Lib { static int f(int x) { return 0; } }")]),
+        ("a fake for more tests", "", &[], &[(main, GOOD), ("app/src/testFixtures/java/lib/Lib.java", BAD)]),
+        ("a fake in Kotlin", "", &[], &[(main, GOOD), ("app/src/test/kotlin/Fakes.kt", "package lib\nobject Lib { fun f(x: Int) = 1 }")]),
+        ("a module that nobody named", "", &[], &[(main, GOOD), (core, BAD)]),
+        ("a jar that nobody named", "", &[("a", BAD)], &[(main, GOOD)]),
+        ("the project and a jar in a build folder", "-cp ^/build/b.jar", &[("build/b", BAD)], &[(main, GOOD)]),
         ("a constant in two modules", "-sourcepath ^/core/src/main/java", &[], &[(main, uses), ("app/src/main/java/lib/More.java", &constant(1)), ("core/src/main/java/lib/More.java", &constant(0))]),
     ];
     let mut wrong = vec![];
@@ -250,6 +259,89 @@ fn constants_in_two_jars_are_an_error() {
     });
     let e = r.map(|r| r.verdict).unwrap_err();
     assert!(e.contains("`lib.More`") && e.contains("the two are not the same"), "{e}");
+}
+
+/// javac copies the constants of one version, and the build can take those of another.
+#[test]
+fn constants_for_each_version_are_an_error() {
+    let r = beside("versions", "-cp a.jar", &|d| {
+        for n in [0, 1] {
+            write(d, &format!("{n}/lib/More.java"), &format!("package lib; public class More {{ public static final int MORE = {n}; }}"));
+            run(d, &format!("javac --release 17 -d out{n} {n}/lib/More.java"));
+        }
+        run(d, "jar --create --file a.jar -C out0 . --release 21 -C out1 .");
+        write(d, "lib/Lib.java", "package lib; public class Lib { public static int f(int x) { return x * 3 == 22962963 ? More.MORE : 0; } }");
+    });
+    let e = r.map(|r| r.verdict).unwrap_err();
+    assert!(e.contains("`lib.More`") && e.contains("each version of Java"), "{e}");
+}
+
+/// Lombok adds a check to such a method, and nothing in the source shows it.
+#[test]
+fn code_for_lombok_is_an_error() {
+    for (name, uses) in [("import", "import lombok.NonNull; public class Lib { static int g(@NonNull Object o) { return 0; }"), ("whole", "public class Lib { static int g(@lombok.NonNull Object o) { return 0; }")] {
+        let r = beside(&format!("lombok-{name}"), "-cp out", &|d| {
+            write(d, "a/NonNull.java", "package lombok; public @interface NonNull {}");
+            run(d, "javac --release 17 -d out a/NonNull.java");
+            write(d, "lib/Lib.java", &format!("package lib; {uses} public static int f(int x) {{ return g(x > 5 ? null : new int[0]); }} }}"));
+        });
+        let e = r.map(|r| r.verdict).unwrap_err();
+        assert!(e.contains("Lombok") && e.contains("Contracts.check"), "{name}: {e}");
+    }
+}
+
+/// `check` as it runs in a test of a project. It gets the class path from the environment, so it needs a process of its own.
+#[test]
+#[ignore = "the_classes_of_the_tests_are_what_counts starts it"]
+fn one_with_a_class_path() {
+    let (home, d) = (home(), PathBuf::from(std::env::var_os("HOLDSUP_TRY").unwrap()));
+    let (reports, problems) = check("java", &[d.join("app/src/test/java/lib/XProof.java")], &Settings { root: &d, home: &home, inputs: 20, timeout: None, visit: None }).unwrap();
+    println!("got {:?} {:?}", problems.iter().map(|p| &p.message).collect::<Vec<_>>(), reports.iter().map(|r| (r.verdict, &r.reason, &r.assumptions)).collect::<Vec<_>>());
+}
+
+/// The library for tests hands over the class path of the tests. What is in there runs, so that is what a proof has to be about.
+#[test]
+fn the_classes_of_the_tests_are_what_counts() {
+    let (d, main) = (folder("path"), "app/src/main/java/lib/Lib.java");
+    let claim = "@Contract static void f(@Range(min = 0, max = 100000000) int x) { int r = returned(lib.Lib.f(x)); ensures(\"zero\", r == 0); }";
+    let own = "class Lib { static int f(int x) { return 0; } }";
+    for (folder, option, text) in [("good", "-g", GOOD), ("plain", "-g:none", GOOD), ("bad", "-g", BAD), ("own", "-g", &*format!("package lib; {own}"))] {
+        write(&d, &format!("{folder}-source/Lib.java"), text);
+        run(&d, &format!("javac --release 17 {option} -d {folder} {folder}-source/Lib.java"));
+    }
+    let mut wrong = vec![];
+    for (name, source, more, path, want) in [
+        ("what the build made, not the source", GOOD, "", vec!["bad"], "Broken"),
+        ("a build with more than its source", BAD, "", vec!["good"], "Proven"),
+        ("only the source", BAD, "", vec!["nothing"], "Broken"),
+        ("two that differ", GOOD, "", vec!["good", "bad"], "the two are not the same"),
+        ("two that differ, the other way round", GOOD, "", vec!["bad", "good"], "the two are not the same"),
+        ("the same without debug information", GOOD, "", vec!["good", "plain"], "Proven"),
+        ("the proof file hides it", BAD, own, vec!["own", "bad"], "the two are not the same"),
+        ("only the proof file has it", BAD, own, vec!["bad"], "the two are not the same"),
+    ] {
+        write(&d, main, source);
+        write(&d, "app/src/test/java/lib/XProof.java", &format!("package lib;\nimport static holdsup.Holdsup.*;\nimport holdsup.*;\nclass XProof {{\n{claim}\n}}\n{more}"));
+        let path = std::env::join_paths(path.iter().map(|p| d.join(p))).unwrap();
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        let o = c.args(["--exact", "one_with_a_class_path", "--ignored", "--nocapture"]).env("HOLDSUP_CLASSPATH", path).env("HOLDSUP_TRY", &d).output().unwrap();
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        let got = text.lines().find_map(|l| l.split_once("got ")).map_or(text.as_str(), |g| g.1);
+        // `never fails` is proven in all of them.
+        let verdict = if got.contains("(Broken") { "Broken" } else if got.contains("(Unknown") { "Unknown" } else { "Proven" };
+        if !(got.contains(want) || got.starts_with("[] [(") && verdict == want) {
+            wrong.push(format!("{name}: {got}"));
+        }
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A line break in it is the end of the text for Java.
+#[test]
+fn a_rule_can_have_any_name() {
+    let all = reports("odd", "@Contract static void f(int x) { ensures(\"a\\nb \\\\ \\\"c\\\" \\r \\t \\0 \\u00e9 \\\\u000a\", x == x); }");
+    assert!(all.iter().any(|r| r.verdict == Proven && r.rule == "a\nb \\ \"c\" \r \t \0 \u{e9} \\u000a"), "{:?}", all.iter().map(|r| (&r.rule, &r.reason)).collect::<Vec<_>>());
 }
 
 /// A broken one would be shown with the text of the other.

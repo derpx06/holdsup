@@ -7,6 +7,7 @@ that can't be seen here is an error, never a wrong proof.
 import ast
 import builtins
 import functools
+import hashlib
 import importlib
 import io
 import os
@@ -23,6 +24,7 @@ PROOF = "holdsup_proof"
 MODULES = (".py", ".pyi", ".pyx", ".so", ".pyd")
 # With these, code can use names that are not written in it.
 HIDDEN = {"eval", "exec", "globals", "locals", "vars", "__import__", "compile"}
+REFLECTS = re.compile(rb"\b(globals|locals|vars|exec|eval|__dict__|__getattr__|setattr|modules)\b").search
 # Modules whose meaning is built in to the translator.
 KNOWN = {"math", "bisect", "itertools", "operator", "collections", "dataclasses", "enum", "typing", "typing_extensions", "holdsup"}
 
@@ -33,6 +35,11 @@ class Refuse(Exception):
     def __init__(self, node, reason, module=None):
         super().__init__(reason)
         self.node, self.reason, self.module = node, reason, module
+
+
+def on_path(name):
+    """A program on PATH, but never one in the current folder, where Windows looks first. A project could bring its own."""
+    return next((f for d in os.get_exec_path() if os.path.isabs(d) and os.path.isfile(f := os.path.join(d, name)) and os.access(f, os.X_OK)), None)
 
 
 def first_file(base):
@@ -251,6 +258,138 @@ class Project:
         folders = module.folders if isinstance(module, Namespace) else [os.path.dirname(module.file)] if module.package == module.name else []
         return any(name in modules_in(d) for d in folders)
 
+    def way(self, module, fn):
+        """Which function an expression leads to, for the gate to compare: `file#name`. Nothing is ever proven with it.
+
+        Where that depends on more than names, the code that decides it is there as well, or all of a file.
+        """
+        places, codes, seen = set(), {}, set()
+        kept, self.modules, used, self.used = self.modules, {**self.others, **self.modules}, self.used, {}
+
+        def whole(m):
+            codes[m.shown, 0] = f"all of {m.shown} ({hashlib.sha256(normal(m.text(m.tree.body)).encode()).hexdigest()})"
+
+        def text(m, s):
+            """A statement without what is inside of its functions: another body is not another function."""
+            lines = m.text([s]).split("\n")
+            first = min([s.lineno, *(d.lineno for d in getattr(s, "decorator_list", []))])
+            for n in ast.walk(s):
+                if isinstance(n, FUNCTIONS) and n.body[0].lineno > n.lineno:
+                    start = min([n.body[0].lineno, *(d.lineno for d in getattr(n.body[0], "decorator_list", []))])
+                    lines[start - first : n.end_lineno - first + 1] = [""] * (n.end_lineno - start + 1)
+            codes[m.shown, s.lineno] = normal("\n".join(lines))
+            # What the statement uses decides as well.
+            inner = {id(c) for n in ast.walk(s) if isinstance(n, FUNCTIONS) for x in n.body for c in ast.walk(x)}
+            rest = [n for n in ast.walk(s) if id(n) not in inner]
+            within = {id(n.value) for n in rest if isinstance(n, ast.Attribute)}
+            for n in rest:
+                if isinstance(n, (ast.Name, ast.Attribute)) and id(n) not in within:
+                    expression(m, n, False)
+                elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                    imported(m, n, None, ())
+
+        def expression(m, n, must=True):
+            rest = ()
+            while isinstance(n, ast.Attribute):
+                rest, n = (n.attr, *rest), n.value
+            if isinstance(n, ast.Name):
+                follow(m, n.id, rest, must)
+
+        def follow(m, name, rest, must=True):
+            if (m, name, rest) in seen or name == "contract":
+                return
+            seen.add((m, name, rest))
+            if REFLECTS(m.source):
+                whole(m)
+            given = [s for s, _ in m.bindings.get(name, ())]
+            for s, _ in m.bindings.get("*", ()):
+                # Not a file that certainly doesn't have the name.
+                stars = [x for x in m.star if x is s or s.lineno <= x.lineno <= s.end_lineno]
+                if any(gives(m, x, name) for x in stars):
+                    given.append(s)
+            given = sorted({s.lineno: s for s in given}.values(), key=lambda s: s.lineno)
+            s = given[0] if len(given) == 1 else None
+            if s is None or isinstance(s, ast.Global):
+                if given or must:
+                    places.add(".".join((f"{m.shown}#{name}", *rest)))
+                    # Nothing says what it is, or more than one place does.
+                    if not given or any(isinstance(s, ast.Global) for s in given):
+                        whole(m)
+                for s in given:
+                    text(m, s)
+            elif isinstance(s, (ast.Import, ast.ImportFrom)):
+                imported(m, s, name, rest)
+            elif isinstance(s, (ast.Assign, ast.AnnAssign)) and isinstance(s.value, (ast.Name, ast.Attribute)) and all(isinstance(t, ast.Name) for t in getattr(s, "targets", [getattr(s, "target", None)])):
+                n, tail = s.value, rest
+                while isinstance(n, ast.Attribute):
+                    n, tail = n.value, (n.attr, *tail)
+                follow(m, n.id, tail) if isinstance(n, ast.Name) else text(m, s)
+            else:
+                places.add(".".join((f"{m.shown}#{name}", *rest)))
+                methods = [x for x in s.body if isinstance(x, FUNCTIONS) and x.name in rest[:1]] if isinstance(s, ast.ClassDef) else []
+                plain = isinstance(s, FUNCTIONS) and not rest or isinstance(s, ast.ClassDef) and (not rest or methods and len(rest) == 1 and not any(isinstance(n, (ast.Name, ast.alias)) and rest[0] in (getattr(n, "id", ""), getattr(n, "name", ""), getattr(n, "asname", "")) and not isinstance(getattr(n, "ctx", None), ast.Load) for x in s.body if x not in methods for n in ast.walk(x)))
+                if not (plain or not rest and isinstance(getattr(s, "value", None), ast.Lambda)):
+                    text(m, s)
+                    # A list or a dict can be filled later.
+                    for x in m.tree.body:
+                        if not isinstance(x, (*FUNCTIONS, ast.ClassDef)) and any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(x)) and "contract" not in ast.unparse(getattr(getattr(x, "value", None), "func", ast.Constant(0))):
+                            text(m, x)
+
+        def gives(m, s, name):
+            try:
+                return s.module != "holdsup" and self.brings(m, s, name, fn)
+            except Refuse:
+                return True
+
+        def imported(m, s, name, rest):
+            """What an import statement gives to `name`, or to all of its names."""
+            for a in s.names:
+                here = a.asname or (a.name.split(".")[0] if isinstance(s, ast.Import) else a.name)
+                if name is not None and here not in (name, "*"):
+                    continue
+                if isinstance(s, ast.ImportFrom):
+                    into(m, s, (*((a.name,) if a.name != "*" else (name,) if name else ()), *rest))
+                else:
+                    into(m, a.name if a.asname else here, rest)
+
+        def into(m, source, rest):
+            """`rest` of a module: a name in it, or a module inside of it."""
+            try:
+                source = source if isinstance(source, str) else self.source(m, source, fn)
+                found = self.find(source, fn) if source.split(".")[0] != "holdsup" else None
+                if found is None or not rest:
+                    places.add(f"{getattr(found, 'shown', source)}#{'.'.join(rest)}")
+                    return
+                known = isinstance(found, Module) and (rest[0] in found.bindings or any(gives(found, x, rest[0]) for x in found.star))
+                if known:
+                    follow(found, rest[0], rest[1:])
+                inside = self.find(f"{source}.{rest[0]}", fn) if isinstance(found, Namespace) or found.package == found.name else None
+                if inside:
+                    into(m, f"{source}.{rest[0]}", rest[1:])
+                elif not known:
+                    places.add(f"{getattr(found, 'shown', source)}#{'.'.join(rest)}")
+                    if isinstance(found, Module):
+                        whole(found)
+            except Refuse:
+                whole(m)
+
+        try:
+            expression(module, fn)
+            # `shop.f = g` in one of these files, for any of the names on the way.
+            size = 0
+            while size != len(seen):
+                size = len(seen)
+                names = {x for _, name, rest in seen for x in (name, *rest)}
+                for m in {m for m, _, _ in seen}:
+                    for s in m.tree.body:
+                        if any(isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and n.attr in names and getattr(n.value, "id", "") != "self" for n in ast.walk(s)):
+                            whole(m) if isinstance(s, (*FUNCTIONS, ast.ClassDef)) else text(m, s)
+        finally:
+            self.modules, self.used = kept, used
+        out = ", ".join(sorted(places)) + "".join(f"\n{c}" for _, c in sorted(codes.items()))
+        # A person reads this. Whatever is longer than a page is only compared.
+        return out if len(out) < 3000 else f"{out[:200]} ... ({len(out)} characters, {hashlib.sha256(out.encode()).hexdigest()})"
+
     def behind(self, module, node):
         """The text of everything in the project that this code reaches by name, for the gate to compare.
 
@@ -306,15 +445,10 @@ class Project:
 
         def imported(m, s, a, attributes, sure=True):
             """What `import a` or `from ... import a` brings into `m`."""
-            if isinstance(s, ast.Import):
-                source, levels = a.name, 0
-            else:
-                source, levels = s.module or "", s.level
-            if levels:
-                around = m.package.split(".") if m.package else []
-                if levels > len(around):
-                    return whole(m)
-                source = ".".join([*around[: len(around) - levels + 1], *([source] if source else [])])
+            try:
+                source = a.name if isinstance(s, ast.Import) else self.source(m, s, None)
+            except Refuse:
+                return whole(m)
             if source.split(".")[0] == "holdsup":
                 return
             try:

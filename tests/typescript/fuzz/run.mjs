@@ -32,7 +32,7 @@ const failures = [];
 
 // One slip in the generator could lose a kind of code, and then "0 differences" says less than it seems to. So these are written down here.
 /** How many different choices the generator has. A run of the usual length takes nearly all of them. */
-const CHOICES = 724;
+const CHOICES = 730;
 /** What the functions have to contain. */
 const KINDS = {
   compare: [
@@ -151,8 +151,9 @@ function compare(name, programs, size) {
   failures.push(...functions.filter((f) => new Set(declared(f)).size < declared(f).length).map((f) => ({ "declared twice": f.name })));
   failures.push(...refusals.filter((r) => r.reason.includes("a bug in holdsup")).map((r) => ({ refused: r })));
   console.log(`${name}: ${j.contracts} programs, ${j.refused} refused, ${j.compared} inputs compared, ${j.differences.length} differences`);
-  // A generator that mostly writes what holdsup refuses tests nothing.
-  if (size && j.refused > j.contracts * 0.25) failures.push({ compare: `${j.refused} of ${j.contracts} programs were refused` });
+  // A generator that mostly writes what holdsup refuses tests nothing. Usually it is a fifth. TypeScript itself can't read a file now and then:
+  // in `(a) < ({ n: f(k<S>(1)) })` it takes the first `<` for the start of a type.
+  if (size && j.refused > j.contracts / 3) failures.push({ compare: `${j.refused} of ${j.contracts} programs were refused` });
 }
 
 async function check() {

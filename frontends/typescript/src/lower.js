@@ -196,7 +196,7 @@ export class Lowerer {
   }
 
   refuse(name, error, fallback) {
-    if (!(error instanceof Refuse)) throw error;
+    if (!(error instanceof Refuse)) error = new Refuse(fallback, bug(error));
     this.refusals.push({ function: name, ...this.place(error.node ?? fallback), reason: error.message });
   }
 
@@ -213,6 +213,7 @@ export class Lowerer {
 
   /** Notes every import between a name and the place that gives it its value. */
   follow(id, symbol = this.checker.getSymbolAtLocation(id)) {
+    if (symbol.getDeclarations()?.every(ambient)) throw new Refuse(id, `\`${id.text}\` is not supported yet`);
     if (symbol.flags & ts.SymbolFlags.Alias ? !this.leads(symbol, this.checker.getAliasedSymbol(symbol)) : symbol.getDeclarations()?.some((d) => d.getSourceFile() !== id.getSourceFile())) {
       throw new Refuse(id, `\`${id.text}\` comes from another file in a way that is not supported yet. Use \`import\` and \`export\` with its name`);
     }
@@ -474,7 +475,7 @@ export class Lowerer {
 
   /** Records why a function can't even be called, for this caller and later ones. */
   failed(entry, error, fallback) {
-    if (!(error instanceof Refuse)) return error;
+    if (!(error instanceof Refuse)) error = new Refuse(fallback, bug(error));
     error.node ??= fallback;
     Object.defineProperty(entry, "params", {
       get() {
@@ -676,9 +677,9 @@ export class Lowerer {
   }
 }
 
-/** The core reads JSON that is nested up to 128 levels deep, and the function is not the outermost one. */
+/** The core reads JSON that is nested up to 2,000 levels deep, and the function is not the outermost one. */
 function checkDepth(body, fn) {
-  if (depth(body) > 115) throw new Refuse(fn, "this is nested too deeply to translate. Split it into smaller functions");
+  if (depth(body) > 1900) throw new Refuse(fn, "this is nested too deeply to translate. Split it into smaller functions");
 }
 
 /** Gives every statement a line: its own, or the one of what it is in. */
@@ -1175,8 +1176,37 @@ class Body {
     return out;
   }
 
+  /**
+   * Refuses a `var` that could differ from a `let`: one that is used before its line, outside of its block or by a function that is there from
+   * the start, that is declared twice, or that keeps its value from one round of a loop to the next.
+   */
+  checkVar(list) {
+    const refuse = (n, why) => new Refuse(n, `\`var\` is only supported where it does the same as \`let\`, and ${why}. Use \`let\` or \`const\``);
+    const home = list.parent.parent;
+    const loop = (ts.isForStatement(list.parent) || ts.isForOfStatement(list.parent)) && list.parent;
+    if (!loop && !(ts.isVariableStatement(list.parent) && ts.isBlock(home))) throw refuse(list, "this one is in a place where that is hard to tell");
+    const fn = ts.findAncestor(list, ts.isFunctionLike);
+    const names = (n) => (ts.isIdentifier(n) ? [n] : n.elements.flatMap((e) => (e.name ? names(e.name) : [])));
+    for (const d of list.declarations) {
+      if (!d.initializer && home !== fn?.body && !ts.isForOfStatement(list.parent)) throw refuse(d, `\`${d.name.getText()}\` has no value here, so in a loop it would keep the last one`);
+      for (const id of names(d.name)) {
+        const symbol = this.checker.getSymbolAtLocation(id);
+        if (symbol.declarations.length > 1) throw refuse(id, `\`${id.text}\` is declared more than once`);
+        const visit = (n, inner) => {
+          if (ts.isIdentifier(n) && n !== id && this.lw.modules.symbol(n) === symbol) {
+            if (n.pos < d.end) throw refuse(n, `\`${n.text}\` is used before its value is there`);
+            if (n.end > (loop || home).end) throw refuse(n, `\`${n.text}\` is used outside of the block that it is declared in`);
+            if (inner) throw refuse(n, `\`${n.text}\` is used by a function inside this one`);
+          }
+          ts.forEachChild(n, (c) => visit(c, inner || (n !== fn && ts.isFunctionLike(n) && (loop || home !== fn.body || ts.isFunctionDeclaration(n)))));
+        };
+        visit(fn, false);
+      }
+    }
+  }
+
   declarations(list) {
-    if (!(list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) throw new Refuse(list, "`var` is not supported. Use `let` or `const`");
+    if (!(list.flags & ts.NodeFlags.BlockScoped)) this.checkVar(list);
     if ((list.flags & ts.NodeFlags.Using) === ts.NodeFlags.Using) throw new Refuse(list, "`using` is not supported");
     const out = [];
     for (const d of list.declarations) {
@@ -1268,6 +1298,7 @@ class Body {
   forOf(s) {
     if (s.awaitModifier) throw new Refuse(s, "`for await` is not supported");
     if (!ts.isVariableDeclarationList(s.initializer)) throw new Refuse(s.initializer, "declare the loop variable in the loop, as in `for (const x of xs)`");
+    if (!(s.initializer.flags & ts.NodeFlags.BlockScoped)) this.checkVar(s.initializer);
     const { name } = this.look(s.initializer.declarations[0]);
     const of = this.entries(s.expression, name);
     if (of) return this.each(s, of, this.expr(of), [name.elements[1]?.name, name.elements[0].name], () => this.loopBody(s.statement));
@@ -1753,7 +1784,7 @@ class Body {
     if ([a, b].every((t) => ["union", "record"].includes(t.k) && !t.tuple)) {
       // Objects with the same fields are one kind if their fields go together. The others have to be told apart.
       const all = records(b).reduce((all, r) => {
-        const names = (t) => t.fields.map((f) => f[0]).join("\0");
+        const names = (t) => JSON.stringify(t.fields.map((f) => f[0]));
         const i = all.some((t) => sameType(t, r)) ? -2 : all.findIndex((t) => names(t) === names(r));
         if (i === -2) return all;
         try {
@@ -1945,6 +1976,17 @@ class Body {
     }
   }
 
+  /** The variable `e` is in a `return`, and nothing else there reads it. No function inside this one does either, because that could be called there. */
+  isLast(e) {
+    const id = ts.skipParentheses(e);
+    const at = ts.findAncestor(e, (n) => ts.isReturnStatement(n) || ts.isFunctionLike(n));
+    if (!ts.isIdentifier(id) || !ts.isReturnStatement(at)) return false;
+    const symbol = this.checker.getSymbolAtLocation(id);
+    const fn = ts.findAncestor(at, ts.isFunctionLike);
+    const others = (n, there) => (ts.isIdentifier(n) && n !== id && there && this.lw.modules.symbol(n) === symbol) || !!ts.forEachChild(n, (c) => others(c, there || n === at || (n !== fn && ts.isFunctionLike(n))));
+    return !others(fn, false);
+  }
+
   /** What makes it possible that the value of `e` is, or is in, something that this function changes. Nothing if it is shown not to be. */
   isChanged(e) {
     if (!this.changed.size) return undefined;
@@ -2057,6 +2099,7 @@ class Body {
       if (c === yes || c === no) return (c === yes) === isAnd ? this.expr(right, want) : (this.look(right, true), a);
       const b = this.expr(right, want);
       if (a.t.k === "bool" && b.t.k === "bool") return val(isAnd ? { and: [a.e, b.e] } : { or: [a.e, b.e] }, BOOL);
+      if (isAnd && a.t.k === "bool" && !["bool", "only", "never", undefined].includes(parts(b.t).core?.k)) throw new Refuse(node, `this is \`false\` or \`${show(b.t)}\`, which is not supported yet. Write \`c ? x : ""\` instead of \`c && x\`, or \`.filter(Boolean)\` right behind the array that it is in`);
       const t = this.join(a.t, b.t, node);
       return val(
         this.share(a.e, (e) => {
@@ -2266,7 +2309,7 @@ class Body {
       padEnd: (xs, n, s) => this.lw.text("concat", node, xs, this.lw.text("filler", node, xs, this.count(n.e), s ? this.coerce(s, TEXT, node) : spelled(" "))),
       slice: (xs, from, to) => this.lw.text("slice", node, xs, from ? this.place(from.e, length(xs)) : int(0), to ? this.place(to.e, length(xs)) : { len: xs }),
       repeat: (xs, n) => this.share(op("f64.trunc", n.e), (n) => cond({ and: [op("f64.le", num(0), n), op("f64.lt", n, num(Infinity))] }, this.lw.text("filler", node, spelled(""), op("int.mul", this.count(n), { len: xs }), xs), { gap: "`.repeat()` can get something else than a number from 0 on here", type: toVir(TEXT) })),
-      charAt: (xs, i) => this.share(i ? op("f64.trunc", i.e) : num(0), (k) => cond({ or: [op("f64.is_nan", k), this.inside(k, xs)] }, this.lw.text("slice", node, xs, this.count(k), op("int.add", this.count(k), int(1))), spelled(""))),
+      charAt: (xs, i) => this.share(i ? this.share(op("f64.trunc", i.e), (k) => cond(op("f64.is_nan", k), num(0), k)) : num(0), (k) => cond(this.inside(k, xs), this.lw.text("slice", node, xs, this.count(k), op("int.add", this.count(k), int(1))), spelled(""))),
     }[name];
     if (/^i/.test(name) && args[0].t.k !== "enum") throw refuse("only supported with a text that is one of a few known ones");
     const t = { includes: BOOL, startsWith: BOOL, endsWith: BOOL, indexOf: F64 }[name] ?? TEXT;
@@ -2464,6 +2507,7 @@ class Body {
       if (name === "fill" && (ts.isNewExpression(made) || ts.isCallExpression(made)) && this.lw.isGlobal(made.expression, "Array")) return this.filled(made, node, want);
       if (name === "from" && this.lw.isGlobal(f.expression, "Array")) return this.arrayFrom(node);
       if (name === "isArray" && this.lw.isGlobal(f.expression, "Array") && node.arguments.length === 1 && !ts.isSpreadElement(node.arguments[0])) return this.isArray(this.raw(ts.skipParentheses(node.arguments[0])));
+      if (name === "filter" && ts.isArrayLiteralExpression(made) && made.elements.length && node.arguments.length === 1 && this.lw.isGlobal(node.arguments[0], "Boolean") && !made.elements.some((e) => ts.isSpreadElement(e) || ts.isOmittedExpression(e))) return this.sifted(made, node);
       if (ARRAY_METHODS.has(name) || TEXT_METHODS.has(name) || ["toString", "toFixed", "join"].includes(name)) {
         const xs = this.present(this.expr(f.expression), f.expression);
         if (isString(xs.t) && TEXT_METHODS.has(name)) return this.textMethod(name, xs, node);
@@ -2562,6 +2606,34 @@ class Body {
     return this.helper("gather", node, params, t, [{ let: "i", type: "int", value: int(0) }, list(t), ...body, { return: { var: "out" } }]);
   }
 
+  /** `["a", on && "b"].filter(Boolean)`. What is false goes away, so it needs no type. */
+  sifted(made, node) {
+    this.look(this.look(node.expression).expression, false);
+    this.look(made);
+    this.callback(node.arguments[0]);
+    const all = made.elements.map((e) => this.sure(e)).filter((v) => parts(v.t).core);
+    if (!all.length) throw new Refuse(node, "nothing can be left of this array");
+    const t = { k: "array", of: all.map((v) => parts(v.t).core).reduce((a, b) => this.join(a, b, node)) };
+    const put = (v, n) => {
+      const x = v.t.k === "option" ? val({ unwrap: { var: `x${n}` } }, v.t.of) : val({ var: `x${n}` }, v.t);
+      const push = { if: this.truthy(x, node), then: [{ push: "out", value: this.coerce(x, t.of, node) }], else: [] };
+      return v.t.k === "option" ? { if: { is_some: { var: `x${n}` } }, then: [push], else: [] } : push;
+    };
+    return this.helper("sifted", node, all.map((v, n) => [`x${n}`, v]), t, [list(t), ...all.map(put), { return: { var: "out" } }]);
+  }
+
+  /** The value of `e`, or `undefined` in place of some that are false: only for where these are dropped. */
+  sure(e) {
+    this.look(e);
+    if (ts.isParenthesizedExpression(e)) return this.sure(e.expression);
+    const either = ts.isConditionalExpression(e) ? [e.condition, () => this.sure(e.whenTrue), () => this.sure(e.whenFalse)] : ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken ? [e.left, () => this.sure(e.right), () => MISSING] : undefined;
+    const v = either ? this.choose(this.condition(either[0]), either[1](), either[2](), e) : this.expr(e);
+    const { core, ...absent } = parts(v.t);
+    if (e.kind === K.FalseKeyword || (!core && pure(v.e))) return MISSING;
+    if (!core) throw new Refuse(e, "this is never there");
+    return absent.undefined || absent.null ? val(this.deep(v, (v) => ({ some: v.e }), { none: toVir(core) }), option(core, "undefined")) : v;
+  }
+
   /** An array of a given length. `make` gives each item. */
   sized(label, node, length, item, params, captures) {
     const t = { k: "array", of: item.t };
@@ -2639,7 +2711,7 @@ class Body {
     if (["every", "some", "find", "findIndex", "filter", "map", "reduce", "sort", "toSorted"].includes(name)) f = this.callback(args[0]);
     if (["sort", "reverse"].includes(name) && !xs.kept && !isFresh(node.expression.expression)) {
       // What is returned can't be seen under its other name any more.
-      if (this.inline || !ts.isReturnStatement(outer(node).parent)) throw new Refuse(node, `\`.${name}()\` changes the array itself, so it is only supported on a copy, as in \`[...xs].${name}(${name === "sort" ? "..." : ""})\`, or as a statement of its own for an array that this function made`);
+      if (this.inline || !(ts.isReturnStatement(outer(node).parent) || this.isLast(node.expression.expression))) throw new Refuse(node, `\`.${name}()\` changes the array itself, so it is only supported on a copy, as in \`[...xs].${name}(${name === "sort" ? "..." : ""})\`, or as a statement of its own for an array that this function made`);
       this.owned(node.expression.expression);
     }
     switch (name) {
@@ -2970,6 +3042,12 @@ class Body {
   }
 }
 
+/** An error in holdsup itself. It only stops the contract that it is in the way of. */
+export const bug = (e) => {
+  // But the stack can also run out inside of TypeScript, and what that says about other code from then on is anyone's guess.
+  if (e instanceof RangeError && /call stack/.test(e.message)) throw e;
+  return `holdsup stopped here with an error of its own, which is a bug in holdsup: ${e?.message ?? e}`;
+};
 export const GENERIC = "This function is generic, and TypeScript found no types for it that fit this contract. Write a small function with the types that you mean, such as `const mine = (xs: number[]): number => sum(xs)`, and a contract for that";
 const UNSEEN = "holdsup found out about this change too late to follow it, which is a bug in holdsup";
 const unsure = (name, where = "") => `\`${name}\` can be missing here, or be there and be undefined, which makes a difference${where}. \`exactOptionalPropertyTypes\` in tsconfig.json rules out the second`;

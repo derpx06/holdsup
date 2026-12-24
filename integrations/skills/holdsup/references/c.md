@@ -22,11 +22,15 @@ CONTRACT(apply_discount) {
 - "never fails" covers undefined behaviour: overflow, reading outside of an array, use after free
 - Instead of including the code: a line `// holdsup: ../src/price.c -I../include` in the proof file
 - `CONTRACT(name, UNROLL(40), SECONDS(120))` follows loops for 40 rounds, and takes up to 120 seconds
-- Write `ENSURES` and `REQUIRES` directly in the contract, not in a function that it calls
+- Write `ENSURES` and `REQUIRES` directly in the contract, not in a function that it calls. Give each rule of a contract its own name
 - In C++, proofs work for plain code. Most of the standard library is `UNKNOWN`
 - Only code that the prover reads like a compiler is let through. Otherwise the answer is `UNKNOWN` with the line and what to write instead. Common ones:
   arithmetic with an enum (use `(int)e`), `a[i] = next() + next()` (use variables), `sum(s.items, 3)` (use `s.items[i]`), bit-fields, `packed`, casts between pointer types,
   `long double`, `100'000`, `p = (struct pair){p.b, p.a}` (use a variable first), and in C++ contracts `ok ? 0.5 : 0` (write `0.0`)
+- "never fails" also covers `order->items[3]` where `items` has 3 items, even if the struct goes on after them. In a contract itself, use such an index only
+  with a number, or call a function
+- In C++, a name that is declared again further down, in a namespace closer to the code, is `UNKNOWN`. Move that one up, or write `::name`
+- In C++, `(ok ? a : f(x)) += 1` and `change(ok ? a : list[i])` are `UNKNOWN`. Use `if` to choose what to change
 - If an `#if` makes another program of the code with other options, name yours: `// holdsup: -std=gnu23`, `// holdsup: -U__AVX2__`
 
 ```c

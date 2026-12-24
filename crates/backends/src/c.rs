@@ -82,7 +82,7 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
     let refused = b.refused(&units, &mut views).map_err(fail)?;
     let named = views.iter().flat_map(look::Unit::defined).collect();
     let own = look::taken(&b.cc, &b.clang, &named, work).map_err(fail)?;
-    let look = Look::new(&views, cpp, &b.key, &own);
+    let look = Look::new(&views, cpp, !b.flags.iter().any(|f| f.starts_with("-std=")), &b.key, &own);
     let refused = refused.or_else(|| look.disagree().map(|r| b.refusal(r)));
     let refused = match refused {
         Some(r) => Some(r),
@@ -276,6 +276,9 @@ impl Build<'_> {
             // The sanitizers only see calls of these if the compiler doesn't replace them.
             let calls = ["memcpy", "memmove", "memset", "memcmp", "strlen", "strcpy", "strncpy", "strcat", "strcmp", "strncmp"].map(|f| format!("-fno-builtin-{f}"));
             let mut common = words(&["-g", "-O0", "-w", "-fno-omit-frame-pointer", "-fno-sanitize-recover=all"]);
+            // Compilers take a last array of a struct for longer than it is. Older ones can't do without that.
+            let strict = "-fstrict-flex-arrays=3";
+            common.extend(self.cc(cc, words(&[strict, "-E", "-x", "c", "/dev/null"])).is_ok_and(|o| o.code == Some(0)).then(|| strict.to_owned()));
             common.extend(words(sanitize).into_iter().chain(calls));
             let main = self.work.join(format!("{name}.o"));
             let mut a = common.clone();
@@ -536,8 +539,11 @@ impl Build<'_> {
         let own: Vec<&str> = own.filter(|p| p["sourceLocation"]["function"] == entry.as_str()).filter_map(|p| p["description"].as_str()?.strip_prefix("holdsup|")).collect();
         for t in &own {
             if let Some((n, t)) = t.strip_prefix("ensures|").and_then(|t| t.split_once(" |=| ")) {
-                if !c.ensures.iter().any(|r| r.name == n) {
-                    c.ensures.push(rule(n, t));
+                match c.ensures.iter_mut().find(|r| r.name == n) {
+                    None => c.ensures.push(rule(n, t)),
+                    // A macro that is used twice.
+                    Some(r) if !r.text.split(" and ").any(|o| o == t) => r.text += &format!(" and {t}"),
+                    Some(_) => {}
                 }
             } else if let Some((n, t)) = t.strip_prefix("requires|").and_then(|t| t.split_once(" |=| ")) {
                 c.requires.push(rule(n, t));
@@ -558,7 +564,9 @@ impl Build<'_> {
         // Loops of the contract itself fill lists and compare them, so they may run as long as the longest list.
         let longest = c.inputs.iter().map(|(_, d)| if let vir::Domain::Array { max, .. } = d { *max } else { 0 }).max().unwrap_or(0);
         let ids = loops.as_array().into_iter().flatten().flat_map(|m| m["loops"].as_array().into_iter().flatten()).filter_map(|l| l["name"].as_str());
-        let sets: Vec<String> = ids.filter(|l| l.starts_with(&format!("{entry}."))).map(|l| format!("{l}:{}", longest.max(c.unroll) + 2)).collect();
+        // So may those that copy lists for the user.
+        let copies = |l: &str| ["memcpy", "memmove", "memset"].iter().any(|f| l.rsplit_once('.').is_some_and(|l| l.0 == *f || l.0.starts_with("holdsup_") && l.0.ends_with(f)));
+        let sets: Vec<String> = ids.filter(|l| l.starts_with(&format!("{entry}.")) || copies(l)).map(|l| format!("{l}:{}", longest.max(c.unroll) + 2)).collect();
         // CBMC counts how often a loop's condition is looked at, which is once more than its body runs.
         let program = if facts.unwritten.is_empty() { PLAIN } else { TRACKED };
         if let (TRACKED, Some((name, file, line))) = (program, facts.unwritten.first()) {
@@ -587,7 +595,8 @@ impl Build<'_> {
         // What `a++` does for a type smaller than `int` always fits. CBMC doesn't know that it is worked out as an `int`.
         let fits = |p: &Json| {
             let of = p["expression"].as_str().and_then(|e| e.strip_suffix(", 1)")).and_then(|e| e.strip_prefix("!overflow(\"+\", ").or_else(|| e.strip_prefix("!overflow(\"-\", ")));
-            p["class"] == "overflow" && of.and_then(|e| e.split_once(", ")).is_some_and(|e| look.small(e.0))
+            let distance = || p["expression"].as_str().is_some_and(|e| e.starts_with("!overflow(\"-\", ")) && p["sourceLocation"]["function"].as_str().is_some_and(|f| look.only_distances(f.split('(').next().unwrap_or(f)));
+            p["class"] == "overflow" && (of.and_then(|e| e.split_once(", ")).is_some_and(|e| look.small(e.0)) || distance())
         };
         let again: Json = if program == PLAIN { Json::Null } else { serde_json::from_str(&self.cc(&self.cbmc, self.cbmc(c, program, &["--show-properties", "--json-ui"]))?.out).map_err(|_| "CBMC could not list the rules".to_owned())? };
         let fits: BTreeSet<&str> = if program == PLAIN { &listed } else { &again }.as_array().into_iter().flatten().flat_map(|m| m["properties"].as_array().into_iter().flatten()).filter(|p| fits(p)).filter_map(|p| p["name"].as_str()).collect();

@@ -28,7 +28,7 @@ private[holdsup] final class JsonReader(s: String):
     else if take('[') then items(']')(value())
     else
       val start = at
-      while at < s.length && !",]} ".contains(s(at)) do at += 1
+      while at < s.length && !",]}".contains(s(at)) && !s(at).isWhitespace do at += 1
       s.substring(start, at) match
         case "null" => null
         case "true" => true

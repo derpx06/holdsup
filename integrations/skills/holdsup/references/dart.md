@@ -33,9 +33,7 @@ import 'package:holdsup/testing.dart';
 import 'package:test/test.dart';
 
 void main() {
-  for (final rule in checkContracts(['test'])) { // paths from the package's folder
-    test(rule.id, rule.verify);
-  }
+  test('contracts', () => checkContracts(['test'])); // throws unless every rule passes. Paths from the package's folder
 }
 ```
 

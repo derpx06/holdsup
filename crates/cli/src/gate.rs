@@ -127,6 +127,35 @@ fn approved(root: &Path, base: &Base, trust: bool) -> Result<(Option<Json>, Vec<
     Ok((Some(lock), others.into_iter().filter(|f| f.starts_with(&folder)).collect()))
 }
 
+/// What a proof takes for granted about a file that changed: that nobody loads it in place of the checked code, or that it replaces nothing.
+// ponytail: only TypeScript says such things. In other languages this is about modules and the computer, which the proof itself went by.
+fn granted(id: &str, w: &Work, root: &Path, base: &Base, changes: &Changes) -> Option<Item> {
+    langs::language_of(Path::new(id.split('#').next()?)).filter(|l| l.dir == "typescript")?;
+    // Most changes of a package.json have nothing to do with which files are loaded.
+    let loads = |text: &[u8]| -> Option<Vec<Json>> {
+        let j: Json = serde_json::from_slice(text).ok()?;
+        let all = ["name", "type", "main", "module", "browser", "react-native", "jsnext:main", "source", "exports", "imports"].iter().map(|k| j[k].clone()).collect();
+        Some(all)
+    };
+    let top = sys::real(&changes.top).ok()?;
+    let folder = sys::real(root).ok()?.strip_prefix(&top).ok()?.to_owned();
+    let same = |f: &Path| f.ends_with("package.json") && at_base(root, base, &sys::slashed(f)).is_some_and(|old| std::fs::read(top.join(f)).is_ok_and(|new| loads(&old).is_some_and(|x| loads(&new) == Some(x))));
+    let changed: Vec<String> = changes.names.iter().filter(|f| !same(f)).map(|f| sys::slashed(f.strip_prefix(&folder).unwrap_or(f))).collect();
+    let about = |t: &str| {
+        // `..., although src/old.ts:12 can replace it`, `what runs is pay.ts, and not other.ts, which tools ... load`
+        let files = t.split_once(", although ").or(t.split_once(", and not ")).map_or("", |x| x.1);
+        changed.iter().any(|c| files.strip_prefix(c.as_str()).is_some_and(|r| r.starts_with([':', ','])) || c.ends_with("package.json") && t.contains(", and not "))
+    };
+    let new: BTreeSet<&str> = w.reports.iter().filter(|r| r.contract == id).flat_map(|r| &r.assumptions).map(String::as_str).filter(|t| about(t)).collect();
+    let new: Vec<&str> = new.into_iter().collect();
+    (!new.is_empty()).then(|| Item::new(id, "changed", false, format!("this contract is as it was approved, but its proof takes something for granted about a file that changed: {}. Read whether that is so", new.join("; "))))
+}
+
+/// The text of a file in the base commit, by its path from the top of the repository.
+fn at_base(root: &Path, base: &Base, file: &str) -> Option<Vec<u8>> {
+    sys::run(sys::command("git").arg("-C").arg(root).args(["show", &format!("{}:{file}", base.commit)])).ok().filter(|o| o.status.success()).map(|o| o.stdout)
+}
+
 /// A file that no limit comes from: a text for people, a test, or something of holdsup's own.
 fn beside(f: &Path, proof: &str) -> bool {
     let name = f.file_name().unwrap_or_default().to_string_lossy();
@@ -147,11 +176,17 @@ fn from_elsewhere(root: &Path, file: &str, w: &Work, changes: &Changes) -> Optio
     if files.is_empty() {
         return None;
     }
-    let own: Vec<&Report> = w.reports.iter().filter(|r| r.file == file || r.id.split('#').next() == Some(file)).collect();
+    let mut own: Vec<&Report> = w.reports.iter().filter(|r| r.file == file || r.id.strip_prefix("./").unwrap_or(&r.id).split('#').next() == Some(file)).collect();
+    if own.is_empty() {
+        // A header in C. Its contracts are listed with the proof files that include it.
+        own.extend(w.reports.iter().filter(|r| langs::language_of(Path::new(&r.file)).is_some_and(|l| l.dir == "c")));
+    }
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let last = |s: &str| -> String { s.split(|c| !is_word(c)).rfind(|x| x.starts_with(|c: char| !c.is_ascii_digit())).unwrap_or("").to_owned() };
     let about: Vec<String> = own.iter().map(|r| last(&r.function)).collect();
-    let found = names::outside(langs::language_of(&path)?.dir, &text, &about.iter().map(String::as_str).collect());
+    // Something of the language can have a new meaning in a file that changed.
+    let made = files.iter().filter_map(|f| std::fs::read(changes.top.join(f)).ok()).flat_map(|t| names::defines(&String::from_utf8_lossy(&t))).collect();
+    let found = names::outside(langs::by_ending(&path)?.dir, &text, &about.iter().map(String::as_str).collect(), &made);
     let what = match &found {
         Some(names) if names.is_empty() => return None,
         Some(names) => {
@@ -172,6 +207,12 @@ fn from_elsewhere(root: &Path, file: &str, w: &Work, changes: &Changes) -> Optio
     files.sort_by_cached_key(|f| !std::fs::read(changes.top.join(f)).is_ok_and(|t| String::from_utf8_lossy(&t).split(|c| !is_word(c)).any(|w| words.contains(w))));
     let files: Vec<String> = files.iter().map(|f| sys::slashed(f)).collect();
     Some(Item::new(file, "changed", false, format!("this proof file is as it was approved, but {what}. Read whether that got weaker. These files changed: {}", some(&files))))
+}
+
+/// Files with contracts that proof files load, and that the approved lock has no fingerprint of, because an older holdsup wrote it. The base has their text.
+fn unsaved(root: &Path, base: &Base, w: &Work, files: &Map<String, Json>) -> Vec<(String, Json)> {
+    let missing = w.files.keys().filter(|f| !files.contains_key(*f) && !langs::is_proof(Path::new(f)));
+    missing.filter_map(|f| Some((f.clone(), json!(work::hash(&at_base(root, base, &format!("./{f}"))?))))).collect()
 }
 
 /// The first few of a list.
@@ -220,15 +261,22 @@ pub fn gate(set: &Settings, base: &str, trust_changes: bool) -> Result<(Vec<Item
             items.push(i);
             changed.push(id.clone());
         }
+        items.extend(granted(id, &w, &set.root, &base, &changes));
     }
     // In Go, the lock only has the text of a rule that can't be read, and not of what it calls in other files.
     let unread = map("contracts").iter().filter(|(id, c)| c["unread"].is_string() && !changed.contains(id)).filter_map(|(id, _)| id.split('#').next());
     for file in unread.filter(|f| langs::language_of(Path::new(f)).is_some_and(|l| l.dir == "go")).collect::<BTreeSet<_>>() {
         items.extend(from_elsewhere(&set.root, file, &w, &changes));
     }
-    for (file, was) in map("files") {
+    let mut files = map("files").clone();
+    for (file, was) in unsaved(&set.root, &base, &w, &files) {
+        files.insert(file, was);
+    }
+    let edited = |file: &str| changes.names.iter().any(|f| sys::real(&changes.top.join(f)).is_ok_and(|f| sys::real(&set.root.join(file)).is_ok_and(|x| x == f)));
+    for (file, was) in &files {
         let message = match w.files.get(file) {
-            Some(now) if now == was => {
+            // The project's code has run since, and could have written the approved text into a file that only turned up then.
+            Some(now) if now == was && (langs::is_proof(Path::new(file)) || !edited(file)) => {
                 items.extend(from_elsewhere(&set.root, file, &w, &changes));
                 continue;
             }

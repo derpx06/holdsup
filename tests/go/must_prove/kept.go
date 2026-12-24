@@ -7,7 +7,7 @@ func withSteps[T ~int | ~float64](start, end, step T) []T {
 	if start == end || step == 0 {
 		return []T{}
 	}
-	capacity := func(count, delta T) int { return int(math.Ceil(float64(count) / float64(delta))) }
+	capacity := func(count, delta T) int { return int(math.Ceil(quotient(float64(count), float64(delta)))) }
 	if start < end {
 		if step < 0 {
 			return []T{}

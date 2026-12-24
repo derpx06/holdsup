@@ -31,14 +31,6 @@ func keptShares(x int) int {
 	return ys[0]
 }
 
-func keptOther(x int) int {
-	f := func(y int) int { return y + 1 }
-	if x > 3 {
-		f = func(y int) int { return y + 2 }
-	}
-	return f(x)
-}
-
 func keptCalls(x int) int {
 	var down func(int) int
 	down = func(y int) int {
@@ -48,11 +40,6 @@ func keptCalls(x int) int {
 		return down(y - 1)
 	}
 	return down(x)
-}
-
-func keptPassed(x int) int {
-	f := func(y int) int { return y + 1 }
-	return func(g func(int) int) int { return g(x) }(f)
 }
 
 func keptAddress(x int) int {

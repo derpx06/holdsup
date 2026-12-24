@@ -145,6 +145,9 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
         for from in j["compiled"].as_array().into_iter().flatten().filter_map(Json::as_str) {
             assumptions.push(format!("the program uses the compiled classes that are in `{}` now", relative(Path::new(from), s.root)));
         }
+        if j["guessed"] == true {
+            assumptions.push("your build compiles the sources without changing the code, and has no other class with one of these names. `Contracts.check` looks at what the build made".into());
+        }
         assumptions.push(format!("the program runs on Java {}, as it does here", j["java"]));
         assumptions.push("there is enough memory and stack, `assert` is switched on, and no other thread changes the values".into());
         assumptions.push("JBMC is correct".into());

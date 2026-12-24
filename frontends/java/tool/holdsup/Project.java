@@ -8,33 +8,69 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
+import java.util.jar.*;
 import java.util.regex.*;
 import java.util.spi.ToolProvider;
+import java.util.stream.Stream;
 
 /**
  * Where the classes of the project are. Which of two classes with the same name Java uses depends on the order of the class path, and only
- * the build knows that. So if there are two and they differ, nothing is said about code that uses them.
+ * the build knows that. The library for tests hands over the class path that they run with. Then a proof is about the first class that this
+ * finds, whatever compiler or tool made it, and the source is only read for what isn't in there. Otherwise the sources are compiled here.
+ * In both cases, if there are two classes that differ, nothing is said about code that uses them.
  */
 final class Project {
   private static final Pattern GAP = Pattern.compile("(?:\\s+|/\\*.*?\\*/|//[^\\n]*\\n)+", Pattern.DOTALL);
-  private static final Pattern DECLARED = Pattern.compile("\\b(?:class|interface|enum|record)" + GAP + "(\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*)", Pattern.DOTALL);
+  private static final Pattern DECLARED = Pattern.compile("(?:\\b(?:class|interface|enum|record|object|trait)" + GAP + "`?|\\bJvmName\\s*\\(\\s*(?:name\\s*=\\s*)?\")(\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*)", Pattern.DOTALL);
+  private static final Pattern SOURCE = Pattern.compile("\\.(?:java|kt|groovy|scala)$"), PACKAGE = Pattern.compile("(?m)^\\s*package\\s+([\\w.`]+)");
   private static final Pattern ESCAPE = Pattern.compile("\\\\u+(\\p{XDigit}{4})");
 
   private final Path proof;
   private final List<String> roots, classpath, tests;
+  /** The classes with contracts. holdsup changes them a little, so they are never the same as those of the build. */
+  private final Set<String> contracts;
+  /** The folder of the whole build, or null. */
+  private final Path build;
+  /** What the proof file names, what the tests run, and the jars that somebody put into the build. */
+  private final URLClassLoader named, real;
+  private URLClassLoader others;
   /** For each folder that was read: the files that may declare a class, by its name without the package. */
   private final Map<Path, Map<String, Set<Path>>> read = new HashMap<>();
   private final Map<Path, Set<String>> declared = new HashMap<>();
+  /** The source sets of the build. */
+  private final List<Path> sets = new ArrayList<>();
   /** The jars and folders of the classes that are not compiled from source here. */
   final Set<String> compiled = new TreeSet<>();
+  /** Whether something was read that the tests don't run, as far as this knows. */
+  boolean guessed;
 
-  /** The proof file, the folders with sources, what the proof file names as class path, and the class path of the tests that asked, if it is known. */
-  Project(Path proof, List<String> roots, List<String> classpath, List<String> tests) {
+  /** The proof file, the folders with sources, what the proof file names as class path, the class path of the tests that asked, if it is known, and the classes with contracts. */
+  Project(Path proof, List<String> roots, List<String> classpath, List<String> tests, Set<String> contracts) throws IOException {
     this.proof = proof.toAbsolutePath();
     this.roots = roots;
     this.classpath = classpath;
     this.tests = tests;
+    this.contracts = contracts;
+    build = build(Path.of(roots.get(0)).toAbsolutePath());
+    // They stay open, because this program ends soon.
+    named = loader(classpath);
+    real = loader(tests);
+  }
+
+  /** As Gradle and Maven find it: the next folder with settings, or the highest one with a build file above it. Without one, it is the folder with `src`, or nothing. */
+  private static Path build(Path from) {
+    Path here = Path.of("").toAbsolutePath(), top = null;
+    for (Path p = from; p != null; p = p.getParent()) {
+      if (Files.exists(p.resolve("settings.gradle")) || Files.exists(p.resolve("settings.gradle.kts"))) return p;
+      if (isModule(p) && (top == null || p.startsWith(here) || top.getParent().equals(p))) top = p;
+    }
+    return top != null || !Prepare.inSet(from) ? top : from.getParent().getParent().getParent();
+  }
+
+  private static boolean isModule(Path p) {
+    return Stream.of("pom.xml", "build.gradle", "build.gradle.kts").anyMatch(f -> Files.exists(p.resolve(f)));
   }
 
   /**
@@ -52,43 +88,49 @@ final class Project {
       all.filter(f -> f.toString().endsWith(".class")).map(f -> folder.relativize(f).toString().replace(File.separatorChar, '/')).forEach(f -> todo.add(f.substring(0, f.length() - 6)));
     }
     Set<String> seen = new HashSet<>(todo);
-    try (var loader = loader(classpath); var both = loader(tests)) {
-      while (!todo.isEmpty()) {
-        String name = todo.remove();
-        Path file = folder.resolve(name + ".class");
-        boolean own = Files.exists(file);
-        boolean theirs = name.startsWith("java/") || before.getResource(name + ".class") != null;
-        // The prover gets some more classes with such names.
-        boolean kept = !theirs && (name.startsWith("holdsup/") || name.startsWith("org/cprover/")) && (own || loader.getResource(name + ".class") != null);
-        if (theirs || kept) {
-          if (own || kept) throw new Prepare.Wrong(1, "`" + name.replace('/', '.') + "` has the name of a class that Java or holdsup itself brings, so the JVM would never use it. Rename it");
-          continue;
-        }
-        byte[] bytes;
-        if (own) bytes = Files.readAllBytes(file);
-        else
-          try (InputStream in = loader.getResourceAsStream(name + ".class")) {
-            if (in == null) continue;
-            bytes = in.readAllBytes();
-            compiled.add(place(loader.getResource(name + ".class"), name).toString());
-          }
-        Classes c = new Classes(bytes);
-        if (!own) {
-          Files.createDirectories(file.getParent());
-          Files.write(file, bytes);
-        }
-        same(name, c.source, own ? file : null, loader, both, newer);
-        for (String m : c.mentions) if (seen.add(m)) todo.add(m);
+    while (!todo.isEmpty()) {
+      String name = todo.remove();
+      Path file = folder.resolve(name + ".class");
+      URLClassLoader loader = isBuilt(name) ? real : named;
+      boolean own = Files.exists(file);
+      boolean theirs = name.startsWith("java/") || before.getResource(name + ".class") != null;
+      // The prover gets some more classes with such names.
+      boolean kept = !theirs && (name.startsWith("holdsup/") || name.startsWith("org/cprover/")) && (own || loader.getResource(name + ".class") != null);
+      if (theirs || kept) {
+        if (own || kept) throw new Prepare.Wrong(1, "`" + name.replace('/', '.') + "` has the name of a class that Java or holdsup itself brings, so the JVM would never use it. Rename it");
+        continue;
       }
-      // Constants are copied into the code that uses them, and then nothing in there names their class.
-      for (String name : loaded(log))
-        if (seen.add(name)) {
+      byte[] bytes;
+      if (own) bytes = Files.readAllBytes(file);
+      else
+        try (InputStream in = loader.getResourceAsStream(name + ".class")) {
+          if (in == null) continue;
+          bytes = in.readAllBytes();
           compiled.add(place(loader.getResource(name + ".class"), name).toString());
-          same(name, null, null, loader, both, newer);
         }
+      Classes c = new Classes(bytes);
+      if (!own) {
+        Files.createDirectories(file.getParent());
+        Files.write(file, bytes);
+      }
+      same(name, c.source, own ? file : null, newer);
+      for (String m : c.mentions) if (seen.add(m)) todo.add(m);
+    }
+    // Constants are copied into the code that uses them, and then nothing in there names their class.
+    for (String name : loaded(log)) {
+      URL url = (isBuilt(name) ? real : named).getResource(name + ".class");
+      if (url == null) continue;
+      versions(name, url);
+      if (seen.add(name)) {
+        compiled.add(place(url, name).toString());
+        same(name, null, null, newer);
+      }
     }
     return newer;
   }
+
+  /** Whether the tests run a class with this name. Then its source is not what counts. */
+  boolean isBuilt(String name) { return real.getResource(name + ".class") != null; }
 
   private static URLClassLoader loader(List<String> path) throws IOException {
     List<URL> urls = new ArrayList<>();
@@ -109,8 +151,9 @@ final class Project {
   /** The classes from the class path that javac says it loaded. */
   private Set<String> loaded(String log) {
     Set<String> all = new TreeSet<>();
+    List<String> path = Stream.concat(tests.stream(), classpath.stream()).toList();
     for (String l : log.split("\\R"))
-      for (String c : classpath)
+      for (String c : path)
         for (String start : List.of(c + "(/", c + File.separator)) {
           int from = l.indexOf(start), to = l.lastIndexOf(".class");
           if (from >= 0 && to > from + start.length()) all.add(l.substring(from + start.length(), to).replace(File.separatorChar, '/').replaceFirst("^META-INF/versions/\\d+/", ""));
@@ -118,25 +161,49 @@ final class Project {
     return all;
   }
 
+  /** Fails if a jar has other constants or methods in this class for other versions of Java. javac takes one of them, and the build can take another. */
+  private static void versions(String name, URL url) throws Exception {
+    if (!url.getProtocol().equals("jar")) return;
+    Path jar = place(url, name);
+    String first = null;
+    try (var in = new JarFile(jar.toFile())) {
+      if (!in.isMultiRelease()) return;
+      for (JarEntry e : Collections.list(in.entries())) {
+        if (!e.getName().replaceFirst("^META-INF/versions/\\d+/", "").equals(name + ".class")) continue;
+        String shown = javap(in.getInputStream(e).readAllBytes(), "-constants");
+        if (first == null) first = shown;
+        if (!first.equals(shown))
+          throw new Prepare.Wrong(1, "`" + name.replace('/', '.') + "` in `" + shown(jar.toString()) + "` has other constants or methods for each version of Java. The compiler copies them, and holdsup doesn't know "
+              + "for which version your build does that. " + IN_A_TEST);
+      }
+    }
+  }
+
   /**
    * Fails if there are two classes with this name that are not the same. {@code mine} is the one that was just compiled from {@code source}, or
-   * null. Then a file of the project that has the class goes into {@code newer}.
+   * null. If it isn't from the tests, and a file of the project has the class, that goes into {@code newer}.
    */
-  private void same(String name, String source, Path mine, URLClassLoader loader, URLClassLoader both, Set<Path> newer) throws Exception {
-    Path in = Path.of(name).getParent(), folder = in == null ? Path.of("") : in;
-    // No code can name what is in there.
-    if (mine != null && source != null && proof.getFileName().toString().equals(source) && proof.getParent().endsWith(folder)) return;
-    List<Path> files = sources(name, folder, mine == null);
-    for (Path f : files) if (!Files.readString(f, StandardCharsets.ISO_8859_1).equals(Files.readString(files.get(0), StandardCharsets.ISO_8859_1))) throw two(name, files.get(0).toString(), f.toString());
-    if (mine == null && !files.isEmpty()) {
-      newer.add(files.get(0));
-      return;
+  private void same(String name, String source, Path mine, Set<Path> newer) throws Exception {
+    String top = name.replaceFirst("(?<=[^/])\\$.*", "");
+    boolean contract = contracts.contains(top), runs = isBuilt(name);
+    List<URL> found = Collections.list((runs ? real : named).getResources(name + ".class"));
+    if (!runs) {
+      guessed |= !contract;
+      Path in = Path.of(name).getParent(), folder = in == null ? Path.of("") : in;
+      List<Path> files = sources(name, folder);
+      if (files.isEmpty()) files = sources(top, folder);
+      List<Path> all = files;
+      for (Path f : files) if (!Files.readString(f, StandardCharsets.ISO_8859_1).equals(Files.readString(files.get(0), StandardCharsets.ISO_8859_1))) throw two(name, files.get(0).toString(), f.toString());
+      if (mine == null && files.stream().anyMatch(f -> f.toString().endsWith(".java"))) {
+        newer.add(files.get(0));
+        return;
+      }
+      found.addAll(Collections.list(others.getResources(name + ".class")));
+      // What the build made from the same source earlier is no other class. It may be old.
+      if (mine != null) found.removeIf(u -> all.stream().anyMatch(f -> isOutput(place(u, name), f, folder)));
     }
-    List<URL> found = Collections.list(loader.getResources(name + ".class"));
-    found.addAll(Collections.list(both.getResources(name + ".class")));
-    // What the build made from the same sources earlier is no other class. It may be old.
-    if (mine != null) found.removeIf(u -> roots.stream().anyMatch(r -> source != null && Files.isRegularFile(Path.of(r).resolve(folder).resolve(source)) && built(place(u, name), Path.of(r))));
-    if (mine != null) found.add(0, mine.toUri().toURL());
+    boolean compare = mine != null && !contract;
+    if (compare) found.add(0, mine.toUri().toURL());
     byte[] first = null;
     String code = null, at = null;
     for (URL u : found) {
@@ -144,7 +211,7 @@ final class Project {
       try (InputStream s = u.openStream()) {
         bytes = s.readAllBytes();
       }
-      String here = mine != null && first == null ? "the sources" : place(u, name).toString();
+      String here = compare && first == null ? source == null ? "the sources" : source : place(u, name).toString();
       if (first == null) {
         first = bytes;
         at = here;
@@ -157,7 +224,7 @@ final class Project {
 
   private static Prepare.Wrong two(String name, String one, String other) {
     return new Prepare.Wrong(1, "`" + name.replace('/', '.') + "` is in `" + shown(one) + "` and in `" + shown(other) + "`, and the two are not the same. Which one Java uses depends on the order of the class path, "
-        + "so holdsup can't say anything about it. Rename one, or take it away");
+        + "so holdsup can't say anything about it. Rename one, or take it away. If one is only an old build, build it again");
   }
 
   /** As seen from the folder of the project, where holdsup started this. */
@@ -166,46 +233,89 @@ final class Project {
     return (p.startsWith(here) ? here.relativize(p).toString() : place).replace(File.separatorChar, '/');
   }
 
-  /** Whether a build puts there what it makes from these sources, as in `core/target/classes` and `core/src/main/java`. */
-  private static boolean built(Path at, Path root) {
-    for (Path p = at.toAbsolutePath(); p.getParent() != null; p = p.getParent())
-      if (List.of("target", "build", "out", "bin").contains(p.getFileName().toString()) && root.toAbsolutePath().startsWith(p.getParent())) return true;
-    return false;
+  /** Whether this is the folder where Maven or Gradle puts the classes from the source set of this file. */
+  private static boolean isOutput(Path at, Path file, Path folder) {
+    Path root = file.getParent();
+    while (root != null && !Prepare.inSet(root)) root = root.getParent();
+    boolean usual = root != null;
+    if (!usual) {
+      if (!file.getParent().endsWith(folder)) return false;
+      root = folder.toString().isEmpty() ? file.getParent() : file.getRoot().resolve(file.getParent().subpath(0, file.getParent().getNameCount() - folder.getNameCount()));
+    }
+    Path module = usual ? root.getParent().getParent().getParent() : root.getParent();
+    String set = usual ? root.getParent().getFileName().toString() : "main";
+    return module != null && Stream.of("target/" + (set.equals("main") ? "" : set + "-") + "classes", "build/classes/java/" + set).anyMatch(p -> at.equals(module.resolve(p)));
   }
 
-  /** What a class file does, without what depends on the compiler's options for debugging. */
+  static final String IN_A_TEST = "Check it from a test with `Contracts.check`, which takes the classes that your build made";
+
+  /** What a class file does, without what is only there for debugging. */
   private static String code(byte[] bytes) throws IOException {
+    String all = javap(bytes, "-p", "-v");
+    // Without this, two texts that are put together in other ways would look the same.
+    int more = all.indexOf("BootstrapMethods:");
+    return javap(bytes, "-p", "-c", "-constants") + (more < 0 ? "" : all.substring(more).replaceAll("#\\d+", "#"));
+  }
+
+  private static String javap(byte[] bytes, String... options) throws IOException {
     Path file = Files.createTempFile("holdsup", ".class");
     try {
       Files.write(file, bytes);
-      StringWriter plain = new StringWriter(), all = new StringWriter();
-      ToolProvider javap = ToolProvider.findFirst("javap").orElseThrow();
-      javap.run(new PrintWriter(plain, true), new PrintWriter(plain, true), "-p", "-c", "-constants", file.toString());
-      javap.run(new PrintWriter(all, true), new PrintWriter(all, true), "-p", "-v", file.toString());
-      // Without this, two texts that are put together in other ways would look the same.
-      int more = all.toString().indexOf("BootstrapMethods:");
-      return (plain + (more < 0 ? "" : all.toString().substring(more))).replaceAll("#\\d+", "#");
+      StringWriter out = new StringWriter();
+      List<String> all = new ArrayList<>(List.of(options));
+      all.add(file.toString());
+      ToolProvider.findFirst("javap").orElseThrow().run(new PrintWriter(out, true), new PrintWriter(out, true), all.toArray(new String[0]));
+      return out.toString().replaceAll("(?m)^(Compiled from|Classfile|SourceFile:|  Last modified|  SHA-256).*\\R", "").replaceAll("#\\d+", "#");
     } finally {
       Files.delete(file);
     }
   }
 
-  /**
-   * The source files that have the class. Not only `Rates.java`: `ShopTest.java` can have a class `Rates` as well. {@code sure} is false if
-   * one of them was compiled just now, so that a single one needs no closer look.
-   */
-  private List<Path> sources(String name, Path folder, boolean sure) throws Exception {
-    Set<Path> maybe = new LinkedHashSet<>();
+  /** The source files that have the class. Not only `Rates.java`: `ShopTest.java` can have a class `Rates` as well, and so can a test in Kotlin. */
+  private List<Path> sources(String name, Path folder) throws Exception {
+    if (others == null) look();
+    Set<Path> all = new LinkedHashSet<>();
     String simple = name.substring(name.lastIndexOf('/') + 1);
     for (String r : roots) {
       Path root = Path.of(r).toAbsolutePath().normalize();
-      // There, builds compile every file, whatever its folder.
+      // Builds compile every file in a source set, whatever its folder.
       boolean whole = Prepare.inSet(root);
-      maybe.addAll(names(whole ? root : root.resolve(folder), whole).getOrDefault(simple, Set.of()));
+      all.addAll(names(whole ? root : root.resolve(folder), whole).getOrDefault(simple, Set.of()));
     }
-    List<Path> all = new ArrayList<>(maybe);
-    if (all.size() > 1 || sure) for (Path f : maybe) if (!classes(f).contains(name)) all.remove(f);
-    return all;
+    for (Path set : sets) all.addAll(names(set, true).getOrDefault(simple, Set.of()));
+    for (Path f : List.copyOf(all)) if (!classes(f).contains(name)) all.remove(f);
+    return new ArrayList<>(all);
+  }
+
+  /** Finds the source sets and the jars of the build. */
+  private void look() throws IOException {
+    List<String> jars = new ArrayList<>();
+    if (build != null) Files.walkFileTree(build, new SimpleFileVisitor<>() {
+      @Override public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes a) {
+        String name = d.equals(build) ? "" : d.getFileName().toString();
+        if (name.startsWith(".")) return FileVisitResult.SKIP_SUBTREE;
+        if (List.of("java", "kotlin", "groovy", "scala").contains(name) && d.getNameCount() > 2 && d.getParent().getParent().endsWith("src")) {
+          sets.add(d);
+          return FileVisitResult.SKIP_SUBTREE;
+        }
+        return FileVisitResult.CONTINUE;
+      }
+
+      @Override public FileVisitResult visitFile(Path f, BasicFileAttributes a) {
+        if (f.toString().endsWith(".jar") && !isMade(f)) jars.add(f.toString());
+        return FileVisitResult.CONTINUE;
+      }
+
+      @Override public FileVisitResult visitFileFailed(Path f, IOException e) { return FileVisitResult.CONTINUE; }
+    });
+    others = loader(jars);
+  }
+
+  /** Whether a build made this jar, as in `core/build/libs`. It may be old, and the source sets that it came from are read anyway. */
+  private boolean isMade(Path jar) {
+    for (Path p = jar.getParent(); !p.equals(build); p = p.getParent())
+      if ((p.endsWith("target") || p.endsWith("build")) && (isModule(p.getParent()) || Files.isDirectory(p.resolveSibling("src")))) return true;
+    return false;
   }
 
   private Map<String, Set<Path>> names(Path folder, boolean whole) throws IOException {
@@ -214,7 +324,7 @@ final class Project {
     read.put(folder, names = new HashMap<>());
     if (!Files.isDirectory(folder)) return names;
     try (var all = Files.walk(folder, whole ? Integer.MAX_VALUE : 1)) {
-      for (Path f : all.filter(f -> f.toString().endsWith(".java") && Files.isRegularFile(f)).sorted().toList()) {
+      for (Path f : all.filter(f -> SOURCE.matcher(f.toString()).find() && Files.isRegularFile(f)).sorted().toList()) {
         String text = ESCAPE.matcher(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).replaceAll(m -> Matcher.quoteReplacement("" + (char) Integer.parseInt(m.group(1), 16)));
         Matcher m = DECLARED.matcher(text);
         while (m.find()) names.computeIfAbsent(m.group(1), n -> new LinkedHashSet<>()).add(f);
@@ -228,6 +338,14 @@ final class Project {
     Set<String> all = declared.get(file);
     if (all != null) return all;
     declared.put(file, all = new HashSet<>());
+    if (!file.toString().endsWith(".java")) {
+      // Only the names are read here, also those of classes inside of others.
+      String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+      Matcher p = PACKAGE.matcher(text), c = DECLARED.matcher(text);
+      String in = p.find() ? p.group(1).replace("`", "").replace('.', '/') + "/" : "";
+      while (c.find()) all.add(in + c.group(1));
+      return all;
+    }
     var files = Prepare.JAVAC.getStandardFileManager(d -> {}, null, StandardCharsets.UTF_8);
     for (CompilationUnitTree unit : ((JavacTask) Prepare.JAVAC.getTask(new StringWriter(), files, d -> {}, null, null, files.getJavaFileObjects(file))).parse())
       for (Tree t : unit.getTypeDecls())

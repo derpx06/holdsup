@@ -5,6 +5,7 @@
 //! names the program that is running, the command was the right one, and Cargo's list says how each package was built.
 
 use serde_json::Value as Json;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -39,6 +40,10 @@ pub struct Built {
     pub notes: PathBuf,
     /// The library.
     pub made: PathBuf,
+    /// The other libraries that it was built with, by the names that it uses for them. `None` if that isn't known.
+    pub uses: Option<BTreeMap<String, PathBuf>>,
+    /// The folders with all libraries of this build. A newer Cargo has one for each.
+    pub folders: Vec<PathBuf>,
 }
 
 impl Built {
@@ -50,26 +55,46 @@ impl Built {
         use std::os::unix::fs::MetadataExt;
         let library = std::fs::read(&self.made).unwrap_or_default();
         let built = self.notes.metadata().map_or((0, 0), |m| (m.mtime(), m.mtime_nsec()));
-        // Nobody can set this date.
-        let is_older = |f: &Path| f.metadata().is_ok_and(|m| (m.ctime(), m.ctime_nsec()) <= built);
+        // Nobody can set this date. A link can lead to other files that are old too, so each one on the way counts.
+        let is_older = |f: &Path| {
+            let mut todo = vec![f.to_owned()];
+            let mut left = 100;
+            while let Some(p) = todo.pop() {
+                for a in p.ancestors().filter(|a| !a.as_os_str().is_empty()) {
+                    let Ok(m) = a.symlink_metadata() else { return false };
+                    let counts = m.is_symlink() || a == f || a.starts_with(&self.home) && a != self.home;
+                    left -= 1;
+                    if left == 0 || counts && (m.ctime(), m.ctime_nsec()) > built {
+                        return false;
+                    }
+                    if m.is_symlink() {
+                        let Ok(to) = std::fs::read_link(a) else { return false };
+                        todo.push(a.with_file_name(to));
+                    }
+                }
+            }
+            f.metadata().is_ok_and(|m| (m.ctime(), m.ctime_nsec()) <= built)
+        };
         let text = std::fs::read_to_string(&self.notes).unwrap_or_default();
         let mut list = seen.as_os_str().to_owned();
         list.push(hex(&md5(&library)));
         let (before, mut new) = (std::fs::read_to_string(&list).unwrap_or_default(), String::new());
-        let changed = text.lines().filter_map(listed).map(|f| self.dir.join(f)).find(|f| {
-            // The library has a hash of each file with code that it was made from. It has none of files that are empty or not Rust, and only
-            // the date of these and of the folders on the way there can tell. Other rights or a new file next to it change that too, so
-            // it is enough if this was fine once.
-            let Ok(hash) = std::fs::read(f).map(|t| md5(&t)) else { return true };
+        let real = self.dir.canonicalize().unwrap_or_default();
+        let changed = text.lines().filter_map(listed).find_map(|name| {
+            let f = self.dir.join(&name);
+            // The library has a hash of each file with code that it was made from, right behind its name. It has none of files that are empty
+            // or not Rust, and only the date of these and of the folders on the way there can tell. Other rights or a new file next to
+            // it change that too, so it is enough if this was fine once.
+            let Ok(hash) = std::fs::read(&f).map(|t| md5(&t)) else { return Some(f) };
             let line = format!("{} {}", hex(&hash), f.display());
-            if library.windows(16).any(|w| w == hash) || before.lines().any(|l| l == line) {
-                return false;
+            if has(&library, &hash, &[&f, &real.join(&name)]) || before.lines().any(|l| l == line) {
+                return None;
             }
-            let is_same = is_older(f) && f.ancestors().skip(1).take_while(|d| d.starts_with(&self.home) && *d != self.home).all(is_older);
-            if is_same {
-                new += &(line + "\n");
+            if !is_older(&f) {
+                return Some(f);
             }
-            !is_same
+            new += &(line + "\n");
+            None
         });
         if !new.is_empty() {
             let _ = std::fs::write(list, before + &new);
@@ -81,6 +106,57 @@ impl Built {
     pub fn changed(&self, _: &Path) -> Option<PathBuf> {
         None
     }
+
+    /// Whether macros and the like still make the same code as when this was built. A macro can read a file without telling Cargo.
+    /// `code` is what they make now. `reads` says whether a macro here reads anything, for a library that this can't be known of.
+    pub fn is_same(&self, code: &str, seen: &Path, reads: &dyn Fn() -> bool) -> bool {
+        let library = std::fs::read(&self.made).unwrap_or_default();
+        let mut list = seen.as_os_str().to_owned();
+        list.push(hex(&md5(&library)));
+        let before = std::fs::read_to_string(&list).unwrap_or_default();
+        let key = format!("code {} ", hex(&md5(format!("{:?}", (&self.settings, &self.flags, &self.vars)).as_bytes())));
+        let now = hex(&md5(code.as_bytes()));
+        if let Some(then) = before.lines().find_map(|l| l.strip_prefix(&key)) {
+            return then == now;
+        }
+        // Then this Cargo has just built it.
+        let is_new = || Some(self.made.metadata().ok()?.modified().ok()? >= started()?);
+        let is_same = is_new().unwrap_or(false) || !reads();
+        if is_same {
+            let _ = std::fs::write(list, format!("{before}{key}{now}\n"));
+        }
+        is_same
+    }
+}
+
+/// When the Cargo that runs the tests was started.
+fn started() -> Option<std::time::SystemTime> {
+    let id = std::env::var("HOLDSUP_RUST_PARENT").ok()?;
+    let ago = if cfg!(target_os = "linux") {
+        let read = |f: &str| std::fs::read_to_string(Path::new("/proc").join(f)).ok();
+        let stat = read(&format!("{id}/stat"))?;
+        // `4711 (cargo) S ...`, where the 22nd is the time after the start of the computer, in hundredths of a second.
+        let (name, rest) = stat.split_once('(')?.1.rsplit_once(')')?;
+        let at: f64 = rest.split_whitespace().nth(19).filter(|_| name.starts_with("cargo"))?.parse().ok()?;
+        read("uptime")?.split_whitespace().next()?.parse::<f64>().ok()? - at / 100.0
+    } else {
+        let o = Command::new("ps").args(["-o", "etime=", "-o", "comm=", "-p", &id]).output().ok()?;
+        let text = String::from_utf8(o.stdout).ok()?;
+        // `1-02:03:04 /usr/bin/cargo`
+        let (time, name) = text.trim().split_once(' ')?;
+        Path::new(name.trim()).file_name().filter(|n| n.to_string_lossy().starts_with("cargo"))?;
+        let (days, time) = time.split_once('-').unwrap_or(("0", time));
+        let seconds = time.split(':').try_fold(0.0, |s, p| Some(s * 60.0 + p.parse::<f64>().ok()?))?;
+        days.parse::<f64>().ok()? * 86_400.0 + seconds + 1.0
+    };
+    std::time::SystemTime::now().checked_sub(std::time::Duration::try_from_secs_f64(ago).ok()?)
+}
+
+/// Whether a library names one of these files and then this hash. The compiler writes three bytes in between.
+#[cfg(unix)]
+fn has(library: &[u8], hash: &[u8; 16], names: &[&Path]) -> bool {
+    let ends = |i: usize| (i.saturating_sub(8)..=i).any(|e| names.iter().any(|n| library[..e].ends_with(n.as_os_str().as_encoded_bytes())));
+    library.windows(16).enumerate().any(|(i, w)| w == hash && ends(i))
 }
 
 /// `src/a file.rs` in the line `src/a\ file.rs:`, which the compiler writes for each file that it read.
@@ -154,12 +230,35 @@ pub fn find(target: &Path) -> Result<Option<Tested>, String> {
         let real = |p: &Path| p.canonicalize().ok();
         let is_it = |m: &Json| m["executable"].as_str().is_some_and(|e| real(Path::new(e)).is_some_and(|e| Some(e) == real(&program)));
         if o.status.success() && made.clone().any(is_it) && made.all(|m| m["fresh"] == true) {
-            let packages = packages(&list, &from_config(&own, &vars)).ok_or(UNSEEN)?;
+            // Only these notes have the `RUSTFLAGS`. Cargo's own list doesn't, and nothing else that Cargo promises does.
+            let mut packages = packages(&list, &from_config(&own, &vars)).ok_or_else(|| unknown(&cargo))?;
+            // A package can also be built for macros and build scripts, with other settings. What the tests don't use says nothing about them.
+            let id = |b: &Built| Some(b.made.file_stem()?.to_str()?.rsplit_once('-')?.1.to_owned());
+            let macros: Vec<String> = packages.iter().filter(|b| b.is_macro).filter_map(id).collect();
+            let mut folders: Vec<PathBuf> = packages.iter().filter_map(|b| Some(b.made.parent()?.to_owned())).collect();
+            folders.sort();
+            folders.dedup();
+            packages.iter_mut().for_each(|b| b.folders = folders.clone());
+            if let Some(used) = used(&program, &macros) {
+                let is_used = |b: &Built| id(b).is_some_and(|i| used.contains_key(&i));
+                let homes: Vec<PathBuf> = packages.iter().filter(|b| is_used(b)).map(|b| b.home.clone()).collect();
+                packages.retain(|b| b.is_macro || is_used(b) || !homes.contains(&b.home));
+                let made: HashMap<String, PathBuf> = packages.iter().filter_map(|b| Some((id(b)?, b.made.clone()))).collect();
+                for b in &mut packages {
+                    b.uses = id(b).and_then(|i| used.get(&i)).and_then(|u| u.iter().map(|(name, id)| Some((name.clone(), made.get(id)?.clone()))).collect());
+                }
+            }
             let unit = list.iter().filter(|m| is_it(m)).any(|m| m["target"]["kind"].as_array().is_some_and(|k| k.iter().any(|k| k != "test")));
             return Ok(Some(Tested { packages, vars, unit }));
         }
     }
     Err(UNSEEN.into())
+}
+
+/// The command was the right one, but Cargo's notes aren't where the versions that holdsup knows have them.
+fn unknown(cargo: &OsStr) -> String {
+    let version = Command::new(cargo).arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
+    format!("holdsup can't read the notes of this Cargo (`{version}`) about how it built these tests, so a proof could be about other code. holdsup is tested with Cargo 1.93 and 1.100. Use one of these, or `holdsup check`, which works without the notes")
 }
 
 pub fn can_run(file: &Path) -> std::io::Result<()> {
@@ -179,7 +278,7 @@ fn ways(package: &Path, program: &Path, own: &Vars) -> Vec<(PathBuf, Vars, Vec<O
     // Elsewhere, or if something else than Cargo started the program, the usual commands. A wrong one does no harm, see `find`.
     let guess = || -> Option<Vec<OsString>> {
         // `target/debug/deps/contracts-0123456789abcdef`, or `target/x86_64-unknown-linux-gnu/debug/deps/...`
-        let made = program.parent()?.parent()?;
+        let made = profile(program)?;
         let mut target = made.parent()?;
         let mut args: Vec<OsString> = vec!["test".into()];
         if !target.join("CACHEDIR.TAG").is_file() {
@@ -248,13 +347,66 @@ fn from_config(own: &Vars, cargo: &Vars) -> Vec<(String, String)> {
     new.filter(|(k, _)| !is_from_cargo(k)).collect()
 }
 
-/// Cargo's own note about something that it built: `debug/.fingerprint/shop-0123456789abcdef/lib-shop.json` for `debug/deps/libshop-0123456789abcdef.rlib`.
+/// Whether this is `debug/build/shop/0123456789abcdef/out/libshop-0123456789abcdef.rlib`, as newer versions of Cargo have it.
+fn has_own_folder(made: &Path) -> bool {
+    let id = made.file_stem().and_then(|n| n.to_str()?.rsplit_once('-')).map(|(_, id)| id);
+    made.parent().is_some_and(|d| d.ends_with("out") && id.is_some() && d.parent().and_then(|d| d.file_name()?.to_str()) == id)
+}
+
+/// The folder `debug` that this was built in. In older versions of Cargo it is `debug/deps/libshop-0123456789abcdef.rlib`.
+fn profile(made: &Path) -> Option<&Path> {
+    made.ancestors().nth(if has_own_folder(made) { 5 } else { 2 })
+}
+
+/// All folders with Cargo's own notes about what it built together with this, each with its `0123456789abcdef`:
+/// `debug/.fingerprint/shop-0123456789abcdef`, or `debug/build/shop/0123456789abcdef/fingerprint`.
+fn notes(made: &Path) -> Option<Vec<(String, PathBuf)>> {
+    let list = |d: &Path| Some(std::fs::read_dir(d).ok()?.flatten().map(|f| f.path()).collect::<Vec<_>>());
+    let name = |d: &Path| Some(d.file_name()?.to_str()?.to_owned());
+    if has_own_folder(made) {
+        let all = list(&profile(made)?.join("build"))?.into_iter().filter_map(|d| list(&d)).flatten();
+        return Some(all.filter_map(|d| Some((name(&d)?, d.join("fingerprint")))).filter(|(_, d)| d.is_dir()).collect());
+    }
+    Some(list(&profile(made)?.join(".fingerprint"))?.into_iter().filter_map(|d| Some((name(&d)?.rsplit_once('-')?.1.to_owned(), d))).collect())
+}
+
+/// The note about something that Cargo built, `lib-shop.json` in its folder.
 fn note(made: &Path) -> Option<Json> {
     let (_, hash) = made.file_stem()?.to_str()?.rsplit_once('-')?;
-    let notes = std::fs::read_dir(made.parent()?.with_file_name(".fingerprint")).ok()?;
-    let mine = notes.flatten().find(|d| d.file_name().to_string_lossy().ends_with(&format!("-{hash}")))?;
-    let note = std::fs::read_dir(mine.path()).ok()?.flatten().map(|f| f.path()).find(|f| f.extension().is_some_and(|e| e == "json"))?;
+    let (_, mine) = notes(made)?.into_iter().find(|(id, _)| id == hash)?;
+    let note = std::fs::read_dir(mine).ok()?.flatten().map(|f| f.path()).find(|f| f.extension().is_some_and(|e| e == "json"))?;
     serde_json::from_slice(&std::fs::read(note).ok()?).ok()
+}
+
+/// The `0123456789abcdef` of every library that is part of this program, each with the names and the `0123456789abcdef` of what it uses, from
+/// Cargo's notes. `None` if they can't be read. In these, each build names the others by a number that stands in a file next to their
+/// notes, as in `4e233ad3dbdd796d`.
+fn used(program: &Path, macros: &[String]) -> Option<BTreeMap<String, Vec<(String, String)>>> {
+    let mut all: HashMap<u64, (String, Json)> = HashMap::new();
+    for (id, d) in notes(program)? {
+        for f in std::fs::read_dir(d).ok()?.flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|e| e == "json")) {
+            let number = std::fs::read_to_string(f.with_extension("")).ok().and_then(|t| u64::from_str_radix(&t, 16).ok());
+            let note = std::fs::read(&f).ok().and_then(|t| serde_json::from_slice(&t).ok());
+            if let (Some(n), Some(note)) = (number, note) {
+                all.insert(n.swap_bytes(), (id.clone(), note));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    let mut todo = vec![(program.file_stem()?.to_str()?.rsplit_once('-')?.1.to_owned(), note(program)?)];
+    while let Some((id, n)) = todo.pop() {
+        let mut uses = vec![];
+        for d in n["deps"].as_array()?.iter().filter(|d| d[1] != "build_script_build") {
+            // With `--target`, macros are in another folder.
+            let (id, note) = all.get(&d[3].as_u64()?).map_or_else(Default::default, |(id, note)| (id.clone(), note.clone()));
+            uses.push((d[1].as_str()?.to_owned(), id.clone()));
+            if !id.is_empty() && !macros.contains(&id) && !out.contains_key(&id) {
+                todo.push((id, note));
+            }
+        }
+        out.insert(id, uses);
+    }
+    Some(out)
 }
 
 fn packages(list: &[Json], config: &[(String, String)]) -> Option<Vec<Built>> {
@@ -266,7 +418,7 @@ fn packages(list: &[Json], config: &[(String, String)]) -> Option<Vec<Built>> {
         if !is_macro && !kinds.iter().any(|k| k.ends_with("lib")) {
             continue;
         }
-        let made = texts(&m["filenames"])?.into_iter().map(PathBuf::from).find(|f| f.parent().is_some_and(|d| d.ends_with("deps")))?;
+        let made = texts(&m["filenames"])?.into_iter().map(PathBuf::from).find(|f| f.parent().is_some_and(|d| d.ends_with("deps")) || has_own_folder(f))?;
         let note = note(&made)?;
         let source = Path::new(m["target"]["src_path"].as_str()?);
         // `deps/shop-0123456789abcdef.d`, where the compiler names files as Cargo named the first one.
@@ -297,6 +449,8 @@ fn packages(list: &[Json], config: &[(String, String)]) -> Option<Vec<Built>> {
                 source: first.clone(),
                 notes: notes.clone(),
                 made: made.clone(),
+                uses: None,
+                folders: vec![],
             };
             if !out.contains(&b) {
                 out.push(b);
@@ -315,6 +469,14 @@ mod tests {
         let of = |t: &str| hex(&md5(t.as_bytes()));
         assert_eq!((&*of(""), &*of("message digest")), ("d41d8cd98f00b204e9800998ecf8427e", "f96b697d7cb7938d525a2f31aaf161d0"));
         assert_eq!(of(&"1234567890".repeat(8)), "57edf4a22be3c955ac49da2e2107b67a");
+    }
+
+    #[test]
+    fn knows_where_cargo_keeps_things() {
+        let of = |p: &str| (has_own_folder(Path::new(p)), profile(Path::new(p)).map(|p| p.display().to_string()));
+        assert_eq!(of("t/debug/deps/libshop-0123456789abcdef.rlib"), (false, Some("t/debug".into())));
+        assert_eq!(of("t/debug/build/shop/0123456789abcdef/out/libshop-0123456789abcdef.rlib"), (true, Some("t/debug".into())));
+        assert!(!has_own_folder(Path::new("t/debug/libshop.rlib")) && !has_own_folder(Path::new("t/debug/build/shop/fedcba9876543210/out/libshop-0123456789abcdef.rlib")));
     }
 
     #[test]

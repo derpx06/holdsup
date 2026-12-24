@@ -12,6 +12,27 @@ cp -r "$root/frontends/elixir" "$dir/source"
 
 tests() { mix test --trace; }
 cases "3 tests, 0 failures" "BROKEN: Broken.Shop.discounted(price: 0, off: 1) returned -1" "bad/shop_proof.exs:"
+
+# With every rule fine: proof files that were left out, and what the engine says about those that it didn't check.
+fake left '{"schema": 1, "errors": [], "left_out": 2, "results": [{"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "proof files that were left out fail" fail "holdsup left out 2 proof files" PROOFS=good HOLDSUP_BIN="$dir/left$exe"
+if [ -z "$exe" ]; then
+  mkdir "$dir/outside" "$dir/project/links"
+  cp "$dir/project/good/"* "$dir/project/links/"
+  for f in "$dir/project/good/"*roof*; do cp "$f" "$dir/outside/"; done
+  ln -s "$dir/outside" "$dir/project/links/linked"
+  expect "a proof file that is not checked is named" pass "is not checked, because that is a link out of the project" PROOFS=links
+fi
+
+. "$here/../../kotlin/library/windows.sh"
+cat > "$dir/engine.exs" <<'END'
+for line <- String.split(System.fetch_env!("WINDOWS"), "\n") do
+  [set, path] = String.split(line, "|")
+  engine = try do Holdsup.Testing.windows_engine(set, path) rescue e in RuntimeError -> e.message end
+  IO.puts("engine: #{engine}")
+end
+END
+(tests() { windows env MIX_ENV=test mix run "$dir/engine.exs"; }; expect "on Windows, only holdsup.exe would be started" pass "" PROOFS=good)
 expect "each rule is named" pass "good/shop_proof.exs#Good.Shop.discounted/never-negative" PROOFS=good
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
@@ -19,6 +40,28 @@ expect "unless it is accepted" pass "2 tests, 0 failures" PROOFS=unknown ACCEPT=
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
 expect "two rules with the same id" fail "2 tests, 1 failure" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
 expect "the usual layout passes" pass "3 tests, 0 failures" PROOFS=test
+
+# `check_contracts` defines tests. Where ExUnit wouldn't run them, it has to fail.
+printf '#!/bin/sh\necho too deep >&2\nkill -ABRT $$\n' > "$dir/dies"
+chmod +x "$dir/dies"
+[ -n "$exe" ] || expect "an engine that crashes fails" fail "holdsup stopped without a result" PROOFS=good HOLDSUP_BIN="$dir/dies"
+printf 'defmodule OtherTest do\n  use ExUnit.Case\n  test "other", do: assert true\nend\n' > "$dir/project/test/other_test.exs"
+mv "$dir/project/test/contracts_test.exs" "$dir/"
+call='check_contracts([System.fetch_env!("PROOFS")])'
+plain() {
+  printf '%s\n' "defmodule PlainTest do" "$2" "import Holdsup.Testing" "$3" "end" > "$dir/project/test/plain_test.exs"
+  expect "$1: a broken rule fails" fail "$4" PROOFS=broken
+}
+case_="use ExUnit.Case"
+plain "in a describe block" "$case_" "describe \"contracts\" do $call end" "BROKEN: "
+plain "inside a test" "$case_" "test \"contracts\" do $call end" "cannot invoke def/2 inside function/macro"
+plain "inside setup_all" "$case_" "setup_all do $call; :ok end; test \"other\", do: assert true" "cannot invoke def/2 inside function/macro"
+plain "inside a function" "$case_" "def contracts, do: $call; test \"other\", do: assert true" "cannot invoke def/2 inside function/macro"
+plain "in a module that is no test" "" "$call" "undefined function test/2"
+plain "in a module that only imports ExUnit" "import ExUnit.Case" "$call" "cannot define test"
+rm "$dir/project/test/plain_test.exs" "$dir/project/test/other_test.exs"
+mv "$dir/contracts_test.exs" "$dir/project/test/"
+
 sed 's/max(0, price - off)/price - off/' "$here/project/lib/shop.ex" > "$dir/project/lib/shop.ex"
 expect "changed code is checked again" fail "BROKEN: " PROOFS=test
 for d in good broken; do

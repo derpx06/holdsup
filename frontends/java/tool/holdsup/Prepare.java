@@ -29,6 +29,7 @@ final class Prepare {
 
   static final JavaCompiler JAVAC = ToolProvider.getSystemJavaCompiler();
   static Path proof, out;
+  static Project project;
   static final List<String> classpath = new ArrayList<>(), sourcepath = new ArrayList<>();
 
   /** Arguments: the proof file, the output folder, the folder with holdsup's own classes, and the one with the sources for JBMC. */
@@ -72,10 +73,14 @@ final class Prepare {
     Files.createDirectories(copy.getParent());
     Files.writeString(copy, numbered);
     Path classes = out.resolve("classes");
-    List<String> cp = new ArrayList<>(classpath);
-    cp.add(lib);
+    // If the library in there is another version, it's still this one that the prover gets.
+    List<String> cp = new ArrayList<>(List.of(lib));
+    cp.addAll(tests);
+    cp.addAll(classpath);
     Set<Path> units = new LinkedHashSet<>(List.of(copy));
-    Project project = new Project(proof, sourcepath, classpath, tests);
+    Set<String> contracts = new HashSet<>();
+    for (Found f : found) contracts.add(f.className.replace('.', '/').replaceFirst("(?<=[^/])\\$.*", ""));
+    project = new Project(proof, sourcepath, classpath, tests, contracts);
     String log;
     do {
       clear(classes);
@@ -138,7 +143,7 @@ final class Prepare {
     json.append(String.join(",", project.compiled.stream().map(Json::text).toList()));
     json.append("],\"sources\":[");
     json.append(String.join(",", sourcepath.stream().map(Json::text).toList()));
-    return json.append("],\"java\":").append(Runtime.version().feature()).append("}").toString();
+    return json.append("],\"guessed\":").append(project.guessed).append(",\"java\":").append(Runtime.version().feature()).append("}").toString();
   }
 
   /** Whether this is a folder like `src/test/java` or `src/integrationTest/java`, as Maven and Gradle have them. Never as text: Windows writes `src\test\java`. */
@@ -169,7 +174,7 @@ final class Prepare {
         try (URLClassLoader jar = new URLClassLoader(new URL[] {p.toUri().toURL()}, null)) {
           if (to == classpath && jar.getResource("META-INF/services/javax.annotation.processing.Processor") != null)
             throw new Wrong(1, "`" + w[i + 1] + "` has an annotation processor. That can change the code while your build compiles it, and holdsup compiles without it, so it would check other code. "
-                + "Take the jar out of the holdsup comment, and name a folder with compiled classes there if the code needs it");
+                + "Take the jar out of the holdsup comment. " + Project.IN_A_TEST);
         } catch (java.io.IOException e) {
           throw new Wrong(1, "can't read `" + w[i + 1] + "`: " + e.getMessage());
         }
@@ -255,7 +260,7 @@ final class Prepare {
         ExpressionTree e = c.getArguments().get(1);
         long name = at.getStartPosition(unit, l), start = at.getStartPosition(unit, e), end = at.getEndPosition(unit, e);
         edits.put(name, new Edit(start, text.substring((int) name, (int) start).replaceAll("[^\\r\\n]", "")));
-        edits.put(end, new Edit(end, ", " + number + Json.text(s)));
+        edits.put(end, new Edit(end, ", " + number + literal(s)));
         String source = text.substring((int) start, (int) end);
         to.add(new String[] {s, source.replaceAll("\\s+", " ")});
       }
@@ -264,6 +269,16 @@ final class Prepare {
     StringBuilder b = new StringBuilder(text);
     edits.forEach((from, e) -> b.replace(from.intValue(), (int) e.end, e.text));
     return b.toString();
+  }
+
+  /** A text for Java. There, \\u000a is a line break and not a sign for one, unlike in JSON. */
+  static String literal(String s) {
+    StringBuilder b = new StringBuilder("\"");
+    for (char c : s.toCharArray()) {
+      String t = Json.text("" + c);
+      b.append(c < 32 ? String.format("\\%03o", (int) c) : t.substring(1, t.length() - 1));
+    }
+    return b.append('"').toString();
   }
 
   static String compile(Path to, List<String> cp, String sources, Path... units) throws Exception {
@@ -280,9 +295,32 @@ final class Prepare {
       @Override public JavaFileObject getJavaFileForInput(Location at, String name, JavaFileObject.Kind kind) throws java.io.IOException {
         return name.equals("module-info") ? null : super.getJavaFileForInput(at, name, kind);
       }
+
+      // The class that the tests run counts, and not its source.
+      @Override public Iterable<JavaFileObject> list(Location at, String pkg, Set<JavaFileObject.Kind> kinds, boolean recurse) throws java.io.IOException {
+        List<JavaFileObject> all = new ArrayList<>();
+        for (JavaFileObject f : super.list(at, pkg, kinds, recurse)) if (at != StandardLocation.SOURCE_PATH || !project.isBuilt(inferBinaryName(at, f).replace('.', '/'))) all.add(f);
+        return all;
+      }
     };
     StringWriter log = new StringWriter();
-    JAVAC.getTask(log, plain, problems, o, null, files.getJavaFileObjects(units)).call();
+    JavacTask task = (JavacTask) JAVAC.getTask(log, plain, problems, o, null, files.getJavaFileObjects(units));
+    Wrong[] changed = {null};
+    task.addTaskListener(new TaskListener() {
+      @Override public void finished(TaskEvent e) {
+        if (e.getKind() != TaskEvent.Kind.PARSE) return;
+        new TreeScanner<Void, Void>() {
+          @Override public Void visitMemberSelect(MemberSelectTree t, Void v) {
+            if (t.toString().matches("(lombok|manifold|org\\.aspectj)\\..*"))
+              changed[0] = new Wrong(1, "`" + Path.of(e.getSourceFile().toUri()).getFileName() + "` uses `" + t + "`. Lombok and tools like it change the code while your build compiles it, and holdsup compiles without them, "
+                  + "so it would check other code. " + Project.IN_A_TEST);
+            return super.visitMemberSelect(t, v);
+          }
+        }.scan(e.getCompilationUnit(), null);
+      }
+    });
+    task.call();
+    if (changed[0] != null) throw changed[0];
     check(problems);
     return log.toString();
   }

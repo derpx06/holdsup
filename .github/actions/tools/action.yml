@@ -24,10 +24,27 @@ runs:
         use-cache: false
     - uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3.9.1
       continue-on-error: true
+      if: runner.os != 'macOS' || runner.arch != 'X64'
       with:
         ocaml-compiler: "5.3"
-        # It compiles the compiler, which takes long on Windows and on Macs with Intel.
+        # It compiles the compiler, which takes long on Windows.
         cache: true
+    - name: OCaml, for Macs with Intel
+      # setup-ocaml first installs darcs and mercurial with `brew`. Homebrew has nothing ready-made for these Macs any more, so that compiled
+      # Haskell's compiler for darcs, for most of an hour, and failed. This only compiles OCaml itself.
+      continue-on-error: true
+      if: runner.os == 'macOS' && runner.arch == 'X64'
+      shell: bash .github/run.sh {0}
+      run: |
+        get=$PWD/.github/get.sh
+        mkdir "$RUNNER_TEMP/opam" && cd "$RUNNER_TEMP/opam"
+        # The checksum of the file that opam's own key 92C526AE50DF39470EB2911BED4CF1CA67CBAA92 signed.
+        bash "$get" https://github.com/ocaml/opam/releases/download/2.6.1/opam-2.6.1-x86_64-macos c5bb19c813ae9a4317b5ff2845ba52a51c96648c08faa0ecc14900fb61b198c7
+        mv opam-2.6.1-x86_64-macos opam
+        chmod +x opam
+        echo "$PWD" >> "$GITHUB_PATH"
+        ./opam init --yes --bare --no-setup
+        ./opam switch create --yes holdsup ocaml-base-compiler.5.3.0
     - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2.13.1
       continue-on-error: true
       if: runner.os == 'macOS' || runner.arch == 'ARM64'
@@ -76,7 +93,8 @@ runs:
       run: |
         case $RUNNER_OS in
           Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends r-base-core r-cran-testthat r-cran-renv ;;
-          macOS) command -v composer || brew install php composer ;;
+          # Macs with Intel have both. Without them, `brew` would compile PHP there, so the tests say that they are missing.
+          macOS) command -v composer || [ "$RUNNER_ARCH" = X64 ] || brew install php composer ;;
         esac
         # Everything as it was on that day, and already built.
         [ "$RUNNER_OS" = Linux ] || Rscript -e 'install.packages(c("testthat", "renv"), repos = "https://packagemanager.posit.co/cran/2026-12-01", type = "binary")'

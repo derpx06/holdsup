@@ -13,8 +13,29 @@ import types
 
 # What a class has for people and for tools. No code that holdsup can read looks at it, and Python fills some of it in later.
 ASIDE = {"__doc__", "__annotations__", "__annotate__", "__annotate_func__", "__annotations_cache__", "__dataclass_fields__", "__dataclass_params__"}
-# The last one is a module that `typing` only imports when it needs it.
-ASIDE |= {"__orig_bases__", "__parameters__", "__type_params__", "__static_attributes__", "__firstlineno__", "_lazy_annotationlib"}
+# The last two are a module of `typing` and a pattern of `dataclasses` that are only made when they are needed.
+ASIDE |= {"__orig_bases__", "__parameters__", "__type_params__", "__static_attributes__", "__firstlineno__", "_lazy_annotationlib", "_MODULE_IDENTIFIER_RE"}
+
+# Since 3.15, what stands in a module for something that is only imported when it is first used.
+LAZY = getattr(types, "LazyImportType", None)
+
+
+def settled(m):
+    """What is in a module, with everything imported that it only imports when it is first used."""
+    for n, x in list(vars(m).items()) if LAZY else ():
+        if type(x) is LAZY:
+            getattr(m, n)
+    return vars(m)
+
+
+def settle(names, loaded):
+    """The same for each name that holdsup looked at. One import can bring the next."""
+    for _ in names if LAZY else ():
+        found = [(m, n) for module, _, n, *_ in names if type(m := loaded(module)) is types.ModuleType and type(vars(m).get(n)) is LAZY]
+        for m, n in found:
+            getattr(m, n)
+        if not found:
+            break
 
 
 def about(x, inside=True):
@@ -30,6 +51,9 @@ def about(x, inside=True):
         return ["class", x.__module__, x.__qualname__, t.__qualname__, {n: about(v, False) for n, v in vars(x).items() if n not in ASIDE} if inside else None]
     if t in (staticmethod, classmethod):
         return [t.__name__, about(x.__func__, False)]
+    if t is types.ModuleType:
+        name = x.__dict__.get("__name__")
+        return ["module", repr(name), type(name) is str and sys.modules.get(name) is x]
     if t is property:
         return ["property", *(about(f, False) for f in (x.fget, x.fset, x.fdel))]
     if t is tuple:
@@ -46,7 +70,7 @@ def describe(wanted):
     out = {}
     for module, names in wanted.items():
         m = sys.modules.get(module)
-        space = vars(m) if type(m) is types.ModuleType else {}
+        space = settled(m) if type(m) is types.ModuleType else {}
         out[module] = {n: about(space[n]) for n in (names or space) if n in space and (names or n[:2] != "__") and n not in ASIDE}
     return json.loads(json.dumps(out, default=repr))
 

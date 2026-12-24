@@ -41,11 +41,13 @@ To reach private functions of `src/price.rs`, put it at the end of that file ins
 - A proof takes 5 to 20 seconds. If a loop needs more than 16 rounds, the answer is `BOUNDED`: raise `unwind`
 - Code has to be in a library, not in `src/main.rs`
 - Every rule gets the result itself, so the function runs once for each rule. It doesn't have to be `Clone`
-- `UNKNOWN` for good reason: floats with `%`, `sqrt` or `powi`, `<` between two `bool`s, `{:?}` of text, threads, files, `cfg(kani)`, unions, and code that looks at addresses in memory
+- `UNKNOWN` for good reason: floats with `%`, `sqrt` or `powi`, `<` between two `bool`s, `{:?}` of text, `is_alphabetic` or `to_uppercase` with Rust 1.100 (use the ones with `ascii`), threads, files, `cfg(kani)`, unions, a struct whose last field is a `dyn Trait`, and code that looks at addresses in memory
 - `sort`, `HashMap` and `BTreeMap` are usually too much for Kani, so it ends with `UNKNOWN`. Prove the code around them
 - Every `contract!` has to be compiled, and in a `*_proof.rs`. One behind `#[cfg(...)]`, inside of `macro_rules!` or in another file is an `ERROR`
 - `holdsup::check` proves the code that the tests are built with, so `cargo test --features fast` checks that feature. `holdsup check` checks what `cargo build` makes, with the default features
 - "built from another version of" a file: Cargo missed a change because the file has an old date. `touch` it and run the tests again
+- "a macro in `shop` reads a file": the same, for a file that only a macro knows. `touch src/lib.rs`
+- "is other code when the whole workspace is built" or "in the build of these tests": something there switches on more features of a crate. Ask for the same ones under `[dependencies]`
 - If `holdsup::check` gets a folder, a contract of this package outside of it is an `ERROR`, so name the folder that has all of them
 
 ```rust

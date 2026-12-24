@@ -159,6 +159,8 @@ q = &xs\[
 assert\(
 \{ [\w ]+ v = .*; [\w ]+ k = v; r \+= k; \}
 memmove\(
+mem(cpy\(more, xs|move\(more \+ 1, more|set\(more, 255), \(\(.*\) & 3\) \* sizeof
+o->xs\[\(.*\) & 1\] = 
 strcpy\(.*strcat\(
 strncpy\(
 strncmp\(

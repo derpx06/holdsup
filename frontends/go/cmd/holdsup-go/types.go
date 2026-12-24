@@ -17,11 +17,13 @@ const (
 	kInt
 	kFloat
 	kString // one of the strings that the program or a contract writes down
+	kText   // any other string, as the list of its bytes, see texts.go
 	kError  // nil or not nil, and nothing more
 	kSlice
 	kArray
 	kStruct
 	kTuple // several results
+	kFunc  // one of several functions, see funcs.go. `fields` are its parameters, `of` its result, and n is 1 if it takes any number of them
 )
 
 // T is a Go type that can be translated exactly.
@@ -44,6 +46,7 @@ var (
 	tBool   = &T{k: kBool}
 	tFloat  = &T{k: kFloat}
 	tString = &T{k: kString}
+	tText   = &T{k: kText}
 	tError  = &T{k: kError}
 	tGoInt  = &T{k: kInt, bits: 64, signed: true}
 )
@@ -60,10 +63,13 @@ const (
 func same(a, b *T) bool { return reflect.DeepEqual(a, b) }
 
 func (t *T) has(k kind) bool {
+	if t.k == kFunc {
+		return k == kFunc || k == kSlice // which it could have taken with it
+	}
 	return t.k == k || t.of != nil && t.of.has(k) || slices.ContainsFunc(t.fields, func(f field) bool { return f.t.has(k) })
 }
 
-// strings collects every string that a value can be. There are no others, because building a string is refused.
+// strings collects every string that a value can be, in contracts that are read without texts. There are no others, because building one is refused.
 // It is only complete when all code has been translated, and it is written out after that.
 type stringSet struct{ names []string }
 
@@ -96,8 +102,12 @@ func (lw *lowerer) vir(t *T) any {
 		return "f64"
 	case kString:
 		return E{"union": lw.strings}
+	case kText:
+		return E{"array": E{"elem": "int", "max": textMost}}
 	case kError:
 		return E{"union": units([]string{"nil", "error"})}
+	case kFunc:
+		return E{"union": lw.funcsOf(t)}
 	case kSlice:
 		return E{"array": E{"elem": lw.vir(t.of), "max": capacity}}
 	case kArray:
@@ -122,8 +132,12 @@ func (lw *lowerer) zero(t *T) E {
 		return num(0)
 	case kString:
 		return lw.str("")
+	case kText:
+		return lw.written("")
 	case kError:
 		return lw.err("nil")
+	case kFunc:
+		return E{"variant": "nil", "value": E{"unit": true}, "type": lw.vir(t)}
 	case kSlice:
 		return lw.array(t)
 	case kArray:
@@ -153,7 +167,7 @@ func (t *T) size() int {
 	switch t.k {
 	case kSlice:
 		return 24
-	case kString, kError:
+	case kString, kText, kError:
 		return 16
 	case kInt:
 		return t.bits / 8
@@ -184,6 +198,9 @@ func (b *body) conv(t types.Type, at ast.Node, depth int) *T {
 	if types.Identical(t, types.Universe.Lookup("error").Type()) {
 		return tError
 	}
+	if types.TypeString(t, nil) == "strings.Builder" {
+		b.refuse(at, onlyBuilder)
+	}
 	if depth > 10 {
 		b.refuse(at, "types that contain themselves are not supported yet")
 	}
@@ -206,6 +223,9 @@ func (b *body) conv(t types.Type, at ast.Node, depth int) *T {
 		case u.Kind() == types.Float32:
 			b.refuse(at, "`float32` is not supported yet. Use `float64`")
 		case info&types.IsString != 0:
+			if b.texts {
+				return tText
+			}
 			return tString
 		}
 	case *types.Slice:
@@ -247,7 +267,7 @@ func (b *body) conv(t types.Type, at ast.Node, depth int) *T {
 	case *types.Chan:
 		b.refuse(at, "channels are not supported")
 	case *types.Signature:
-		b.refuse(at, "a function used as a value is not supported yet")
+		return b.funcType(u, at, depth)
 	case *types.Interface:
 		b.refuse(at, "interfaces are not supported yet, except `error`")
 	}

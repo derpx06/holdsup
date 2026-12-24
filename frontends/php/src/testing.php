@@ -5,19 +5,18 @@ declare(strict_types=1);
 namespace Holdsup;
 
 /**
- * Checks the proof files in these files and folders, or in the whole project. As a data provider of PHPUnit, it makes each rule
- * a test of its own:
+ * Checks the proof files in these files and folders, or in the whole project. It throws, and says what is wrong with every rule that
+ * doesn't pass. So a test of PHPUnit only has to call it:
  *
- *     public static function contracts(): iterable
+ *     public function testContracts(): void
  *     {
- *         return \Holdsup\checkContracts('src');
+ *         self::assertNotEmpty(\Holdsup\checkContracts('src'));
  *     }
+ *
+ * It returns the rules, so it can also be a data provider, which shows each rule as a test of its own:
  *
  *     #[DataProvider('contracts')]
  *     public function testContract(bool $ok, string $message): void
- *     {
- *         self::assertTrue($ok, $message);
- *     }
  *
  * A test that passes is no proof. holdsup can only run PHP code on many inputs, which it calls TESTED. `$accept` says which
  * verdicts besides PROVEN pass: BOUNDED, TESTED or UNKNOWN.
@@ -31,7 +30,9 @@ namespace Holdsup;
  */
 function checkContracts(string|array $paths = [], array $accept = ['TESTED']): array
 {
-    $command = [getenv('HOLDSUP_BIN') ?: 'holdsup', 'check', '--json', '--language', 'php'];
+    $set = getenv('HOLDSUP_BIN') ?: '';
+    $bin = PHP_OS_FAMILY === 'Windows' ? windowsEngine($set, getenv('PATH') ?: '') : ($set ?: 'holdsup');
+    $command = [$bin, 'check', '--json', '--language', 'php'];
     foreach ($accept as $verdict) {
         array_push($command, '--accept', $verdict);
     }
@@ -63,13 +64,47 @@ function checkContracts(string|array $paths = [], array $accept = ['TESTED']): a
     if ($report['errors']) {
         throw new \RuntimeException(implode("\n", array_map(fn($e) => "$e[file]:$e[line]: $e[message]", $report['errors'])));
     }
+    if ($left = $report['left_out'] ?? 0) {
+        throw new \RuntimeException("holdsup left out $left proof files, so this would pass without them");
+    }
     if (!$report['results']) {
         throw new \RuntimeException('holdsup found no contracts');
+    }
+    // What holdsup says about files that it didn't check.
+    if ($err !== '') {
+        file_put_contents('php://stderr', "$err\n");
+    }
+    // Here and not when somebody looks at the result, because nobody has to.
+    $wrong = array_filter($report['results'], fn($r) => $r['ok'] !== true);
+    if ($wrong) {
+        throw new \RuntimeException(implode("\n", array_map(fn($r) => "$r[id]: $r[message]", $wrong)));
     }
     $rules = [];
     foreach ($report['results'] as $r) {
         for ($id = $r['id']; isset($rules[$id]); $id .= "'"); // Two rules can have the same id.
-        $rules[$id] = ['ok' => $r['ok'] === true, 'message' => $r['message']];
+        $rules[$id] = ['ok' => true, 'message' => $r['message']];
     }
     return $rules;
+}
+
+/**
+ * The full path of the engine on Windows. A script would be run by cmd.exe, which also runs what comes after an `&` in a path.
+ *
+ * @internal
+ */
+function windowsEngine(string $set, string $path): string
+{
+    if (preg_match('/\.(cmd|bat)[. ]*\z/i', $set)) {
+        throw new \RuntimeException('HOLDSUP_BIN has to be holdsup.exe itself, not a script');
+    }
+    $name = $set === '' ? 'holdsup' : $set;
+    $folders = preg_grep('~^([a-z]:)?[/\\\\]~i', explode(';', $path));
+    foreach (strpbrk($name, '/\\:') ? [''] : array_map(fn($f) => "$f/", $folders) as $folder) {
+        foreach (["$folder$name", "$folder$name.exe"] as $file) {
+            if (preg_match('/\.exe\z/i', $file) && is_file($file)) {
+                return realpath($file);
+            }
+        }
+    }
+    throw new \RuntimeException("holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.");
 }

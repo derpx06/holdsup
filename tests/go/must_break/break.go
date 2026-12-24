@@ -60,7 +60,7 @@ func offByOne(xs []int) bool {
 	return false
 }
 
-func ratio(a, b float64) float64 { return a / b }
+func ratio(a, b float64) float64 { return quotient(a, b) }
 
 func cents(price float64) int { return int(price * 100) }
 

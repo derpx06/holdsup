@@ -17,10 +17,9 @@ UV_CACHE_DIR=$(uv cache dir --color never | tr -d '\r'); export UV_CACHE_DIR  # 
 export XDG_CACHE_HOME="$dir/cache"
 cd "$dir"
 uv venv --quiet venv
-bin=venv/bin
-
-[ ! -d venv/Scripts ] || bin=venv/Scripts  # Windows
-uv pip install --quiet --python "$bin/python" "$wheel" pytest
+bin=venv/bin exe=
+[ ! -d venv/Scripts ] || bin=venv/Scripts exe=.exe  # Windows
+uv pip install --quiet --python "$bin/python$exe" "$wheel" pytest
 python=$dir/$bin/python
 mkdir src
 PYTHONPATH=$dir/src; export PYTHONPATH

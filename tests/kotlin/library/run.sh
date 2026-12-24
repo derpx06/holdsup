@@ -10,7 +10,9 @@ need java kotlinc gradle
 
 REPO=$dir/repo
 GRADLE_USER_HOME=${GRADLE_USER_HOME:-$HOME/.gradle}
-export REPO GRADLE_USER_HOME
+# Only for what Gradle prints: build.gradle.kts sets another encoding for the tests.
+GRADLE_OPTS="${GRADLE_OPTS:-} -Dfile.encoding=UTF-8"
+export REPO GRADLE_USER_HOME GRADLE_OPTS
 run_gradle() {
   gradle --no-daemon --max-workers=2 --console=plain -Dorg.gradle.jvmargs="-Xmx768m -XX:MaxMetaspaceSize=512m" -Pkotlin.compiler.execution.strategy=in-process "$@"
 }
@@ -37,11 +39,65 @@ cp "$here/project/good/Shop.proof.kt" "$dir/project/needs/"
 
 tests() { alone build.gradle.kts settings.gradle.kts libs src && run_gradle --offline test; }
 cases "good/Shop.proof.kt#discounted/never-negative" "BROKEN: discounted(price: 0, off: 1) returned -1" "bad/Shop.proof.kt:1:"
+
+# With every rule fine: proof files that were left out, and what the engine says about those that it didn't check.
+fake left '{"schema": 1, "errors": [], "left_out": 2, "results": [{"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "proof files that were left out fail" fail "holdsup left out 2 proof files" PROOFS=good HOLDSUP_BIN="$dir/left$exe"
+if [ -z "$exe" ]; then
+  mkdir "$dir/outside" "$dir/project/links"
+  cp "$dir/project/good/"* "$dir/project/links/"
+  for f in "$dir/project/good/"*roof*; do cp "$f" "$dir/outside/"; done
+  ln -s "$dir/outside" "$dir/project/links/linked"
+  expect "a proof file that is not checked is named" pass "is not checked, because that is a link out of the project" PROOFS=links
+fi
+
+. "$here/../../kotlin/library/windows.sh"
+kt=$dir/project/src/test/kotlin
+cat > "$kt/EngineTest.kt" <<'END'
+import org.junit.jupiter.api.Test
+
+class EngineTest {
+    // It is internal to the library.
+    private val ask = Class.forName("holdsup.ContractsKt").methods.single { it.name.startsWith("windowsEngine") }
+
+    @Test
+    fun engines() = System.getenv("WINDOWS").lines().forEach {
+        val (set, path) = it.split("|")
+        val fail = { message: String -> throw AssertionError(message) }
+        println("engine: " + try { ask(null, set, path, fail) } catch (e: java.lang.reflect.InvocationTargetException) { e.cause!!.message })
+    }
+}
+END
+engines() { alone build.gradle.kts settings.gradle.kts libs src && run_gradle --offline test --tests EngineTest; }
+(tests() { windows engines; }; expect "on Windows, only holdsup.exe would be started" pass "" PROOFS=good)
+rm "$kt/EngineTest.kt"
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "unknown/Shop.proof.kt#discounted/never-negative" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
-expect "two rules with the same id" fail "2 tests completed, 1 failed" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
+expect "one broken rule of two with the same id fails" fail "a#b/x-0: one" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
+
+# Tests that never look at a result. JUnit leaves out a test that returns something.
+printf '#!/bin/sh\necho too deep >&2\nkill -ABRT $$\n' > "$dir/dies"
+chmod +x "$dir/dies"
+kt=$dir/project/src/test/kotlin
+cp "$kt/ContractsTest.kt" "$dir/"
+plain() {
+  printf 'import holdsup.checkContracts\nimport org.junit.jupiter.api.*\nclass ContractsTest {\n%s\n}\n' "$2" > "$kt/ContractsTest.kt"
+  expect "$1: every rule passes" pass "passed: good/Shop.proof.kt#discounted/never-negative" PROOFS=good
+  expect "$1: a broken rule fails" fail "BROKEN: discounted(price: 0, off: 1) returned -1" PROOFS=broken
+  [ -n "$exe" ] || expect "$1: an engine that crashes fails" fail "holdsup stopped without a result: too deep" PROOFS=good HOLDSUP_BIN="$dir/dies"
+}
+rules='checkContracts(System.getenv("PROOFS"))'
+plain "a function with a body" "@Test fun contracts() { $rules }"
+plain "a function without one" "@Test fun contracts() = $rules"
+plain "assertDoesNotThrow" "@Test fun contracts() = assertDoesNotThrow { $rules }"
+plain "in @BeforeAll" "companion object { @JvmStatic @BeforeAll fun all() = $rules }; @Test fun other() {}"
+plain "in @AfterAll" "companion object { @JvmStatic @AfterAll fun all() = $rules }; @Test fun other() {}"
+printf 'import holdsup.checkContracts\nimport java.util.concurrent.*\nclass ContractsTest {\n@org.junit.jupiter.api.Test fun contracts() { Executors.newSingleThreadExecutor().run { submit { %s }; shutdown(); awaitTermination(5, TimeUnit.MINUTES) } }\n}\n' "$rules" > "$kt/ContractsTest.kt"
+expect "a task whose exception nobody reads says what is broken" pass "BROKEN: discounted(price: 0, off: 1) returned -1" PROOFS=broken
+cp "$dir/ContractsTest.kt" "$kt/"
+
 for p in a b; do
   mkdir -p "$dir/project/both/$p"
   for f in Shop.kt Shop.proof.kt; do { echo "package $p"; cat "$here/project/good/$f"; } > "$dir/project/both/$p/$f"; done
@@ -52,7 +108,7 @@ cp "$dir/project/broken/Shop.kt" "$dir/project/good/Shop.kt"
 expect "changed code is checked again" fail "BROKEN: " PROOFS=good
 # Without the setting that the documentation of `checkContracts` asks for.
 main=src/main/kotlin/shop/Shop.kt
-expect "the usual layout passes" pass "never-negative PASSED" PROOFS=src/test/kotlin REMEMBER=1
+expect "the usual layout passes" pass "passed: src/test/kotlin/" PROOFS=src/test/kotlin REMEMBER=1
 expect "Gradle remembers it" pass "> Task :test UP-TO-DATE" PROOFS=src/test/kotlin REMEMBER=1
 sed 's/maxOf(0, price - off)/price - off/' "$here/project/$main" > "$dir/project/$main"
 expect "changed code in the usual layout is checked again, even so" fail "BROKEN: " PROOFS=src/test/kotlin REMEMBER=1
@@ -72,7 +128,7 @@ cp -r "$here/project/src/main/kotlin" "$dir/maven/src/main/"
 cp -r "$here/project/src/test/kotlin" "$dir/maven/src/test/"
 sed 's/maxOf(0,/maxOf(prices.lowest(),/' "$here/project/$main" > "$dir/maven/$main"
 tests() { cd "$dir/maven" && mvn -B -Dstyle.color=never -Dmaven.repo.local="$dir/m2" test; }
-expect "Maven: code that needs a library passes" pass "Tests run: 3, Failures: 0" PROOFS=src/test/kotlin
+expect "Maven: code that needs a library passes" pass "Tests run: 2, Failures: 0" PROOFS=src/test/kotlin
 sed 's/maxOf(prices.lowest(), price - off)/price - off/' "$dir/maven/$main" > "$dir/Shop.kt"
 cp "$dir/Shop.kt" "$dir/maven/$main"
 expect "Maven: changed code is checked again" fail "BROKEN: " PROOFS=src/test/kotlin

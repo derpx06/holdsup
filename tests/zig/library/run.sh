@@ -14,11 +14,45 @@ tests() { zig build test --summary all --color off; }
 
 # There is one test for all rules, so the text is about the one that fails.
 cases "1/1 tests passed" "BROKEN: discounted(price: 0, off: 1) returned -1" "bad/shop.proof.zig"
+
+# With every rule fine: proof files that were left out, and what the engine says about those that it didn't check.
+fake left '{"schema": 1, "errors": [], "left_out": 2, "results": [{"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "proof files that were left out fail" fail "holdsup left out 2 proof files" PROOFS=good HOLDSUP_BIN="$dir/left$exe"
+if [ -z "$exe" ]; then
+  mkdir "$dir/outside" "$dir/project/links"
+  cp "$dir/project/good/"* "$dir/project/links/"
+  for f in "$dir/project/good/"*roof*; do cp "$f" "$dir/outside/"; done
+  ln -s "$dir/outside" "$dir/project/links/linked"
+  expect "a proof file that is not checked is named" pass "is not checked, because that is a link out of the project" PROOFS=links
+fi
+
+. "$here/../../kotlin/library/windows.sh"
+# `wrong` prints what the errors say.
+sed 's/print("\\n" ++ format/print("engine: " ++ format/' "$root/frontends/zig/holdsup.zig" > "$dir/engine.zig"
+cat >> "$dir/engine.zig" <<'END'
+
+test "engine" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var lines = std.mem.splitScalar(u8, try std.testing.environ.getAlloc(arena.allocator(), "WINDOWS"), '\n');
+    while (lines.next()) |line| {
+        const at = std.mem.indexOfScalar(u8, line, '|').?;
+        std.debug.print("engine: {s}\n", .{windowsEngine(arena.allocator(), line[0..at], line[at + 1 ..]) catch continue});
+    }
+}
+END
+(tests() { windows zig test "$dir/engine.zig"; }; expect "on Windows, only holdsup.exe would be started" pass "" PROOFS=good)
 expect "the rule is named" fail "broken/shop.proof.zig#discounted/never-negative" PROOFS=broken
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "1/1 tests passed" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
+printf '#!/bin/sh\necho too deep >&2\nkill -ABRT $$\n' > "$dir/dies"
+chmod +x "$dir/dies"
+[ -n "$exe" ] || expect "an engine that crashes fails" fail "holdsup stopped without a result: too deep" PROOFS=good HOLDSUP_BIN="$dir/dies"
+sed 's/ try holdsup.checkContracts/ _ = holdsup.checkContracts/' "$here/project/src/shop.zig" > "$dir/project/src/shop.zig"
+expect "a test that ignores the result can't be compiled" fail "is discarded" PROOFS=broken
+cp "$here/project/src/shop.zig" "$dir/project/src/shop.zig"
 fake failed '{"schema": 1, "errors": [], "results": [{"id": "a#b/x", "ok": false, "message": "the first"}, {"id": "a#b/x", "ok": false, "message": "the second"}]}'
 expect "of two rules with the same id, the first is shown" fail "the first" PROOFS=good HOLDSUP_BIN="$dir/failed$exe"
 expect "and the second" fail "the second" PROOFS=good HOLDSUP_BIN="$dir/failed$exe"

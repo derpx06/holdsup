@@ -3,11 +3,12 @@
 //! `HOLDSUP_LANG` limits it to one language. `HOLDSUP_EXPECT` names the ones that must not be skipped.
 
 use serde_json::Value as Json;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn check(dir: &Path) -> Result<Json, String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).args(["check", "--json"]).current_dir(dir).output().unwrap();
+fn check(dir: &Path, more: &[&str]) -> Result<Json, String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).args(["check", "--json"]).args(more).current_dir(dir).output().unwrap();
     serde_json::from_slice(&out.stdout).map_err(|_| format!("{}: {}", dir.display(), String::from_utf8_lossy(&out.stderr)))
 }
 
@@ -29,6 +30,34 @@ fn wrong(suite: &str, r: &Json, has_rules: bool) -> bool {
         _ => unreachable!("unknown suite"),
     };
     !good || !confirmed || r.get("tool_bug").is_some()
+}
+
+/// All that is wrong with these results, and whether a slow machine can be the reason.
+fn faults<'a>(suite: &str, results: &'a [Json]) -> Vec<(&'a Json, bool)> {
+    let contract = |r: &'a Json| r["id"].as_str().unwrap().rsplit_once('/').unwrap().0;
+    let bad_rule = |o: &Json| {
+        let n = o["rule"].as_str().unwrap();
+        !n.starts_with("ok:") && !n.starts_with("empty:") && n != engine::check::NEVER_FAILS && n != engine::check::FAILS_AS_ALLOWED
+    };
+    let has_rules = |r: &'a Json| results.iter().any(|o| contract(o) == contract(r) && bad_rule(o));
+    results.iter().filter(|r| wrong(suite, r, has_rules(r))).map(|r| (r, late(suite, r, has_rules(r)))).collect()
+}
+
+/// `BOUNDED` counts only where `PROVEN` is right: then there was no time to find out that no loop runs that often. Where a rule is
+/// wrong, it can be a mistake of holdsup, as any other verdict.
+fn late(suite: &str, r: &Json, has_rules: bool) -> bool {
+    let mut proven = r.clone();
+    proven["verdict"] = "PROVEN".into();
+    r.get("tool_bug").is_none()
+        && match r["verdict"].as_str().unwrap() {
+            "BOUNDED" => !wrong(suite, &proven, has_rules),
+            "UNKNOWN" => r["reason"].as_str().is_some_and(|w| w.contains("time limit")),
+            _ => false,
+        }
+}
+
+fn shown(name: &str, r: &Json) -> String {
+    format!("{name}: {} is {} {} {}", r["id"], r["verdict"], r["input"], r["reason"])
 }
 
 /// The first program named in `needs`, a file in the language's folder, that isn't on `PATH` or where our scripts put it.
@@ -68,7 +97,7 @@ fn suites() {
                 continue;
             }
             // One that fails doesn't hide what is wrong with the others.
-            let j = match check(&dir) {
+            let j = match check(&dir, &[]) {
                 Ok(j) => j,
                 Err(e) => {
                     bad.push(e);
@@ -81,17 +110,26 @@ fn suites() {
             if results.is_empty() {
                 bad.push(format!("{name} is empty"));
             }
-            for r in results {
-                seen += 1;
-                let contract = |r: &Json| r["id"].as_str().unwrap().rsplit_once('/').unwrap().0.to_owned();
-                let bad_rule = |o: &Json| {
-                    let n = o["rule"].as_str().unwrap();
-                    !n.starts_with("ok:") && !n.starts_with("empty:") && n != engine::check::NEVER_FAILS && n != engine::check::FAILS_AS_ALLOWED
+            seen += results.len();
+            let (slow, rest): (Vec<_>, Vec<_>) = faults(suite, results).into_iter().partition(|f| f.1);
+            bad.extend(rest.iter().map(|(r, _)| shown(&name, r)));
+            // Each file once more, alone and with more time. Then everything in it has to be right.
+            let files: BTreeSet<&str> = slow.iter().map(|(r, _)| r["id"].as_str().unwrap().split_once('#').unwrap().0).collect();
+            for file in files {
+                let mine: Vec<&Json> = slow.iter().map(|f| f.0).filter(|r| r["id"].as_str().unwrap().split_once('#').unwrap().0 == file).collect();
+                println!("once more with a time limit of 60 seconds, because time ran out:");
+                mine.iter().for_each(|r| println!("  {}", shown(&name, r)));
+                let j = match check(&dir, &["--timeout", "60", file]) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        bad.push(e);
+                        continue;
+                    }
                 };
-                let has_rules = results.iter().any(|o| contract(o) == contract(r) && bad_rule(o));
-                if wrong(suite, r, has_rules) {
-                    bad.push(format!("{name}: {} is {} {} {}", r["id"], r["verdict"], r["input"], r["reason"]));
-                }
+                let results = j["results"].as_array().unwrap();
+                bad.extend(j["errors"].as_array().unwrap().iter().map(|e| format!("{name}: {e}")));
+                bad.extend(mine.iter().filter(|r| !results.iter().any(|o| o["id"] == r["id"])).map(|r| format!("{name}: {} is gone", r["id"])));
+                bad.extend(faults(suite, results).iter().map(|(r, _)| format!("{}, also with more time", shown(&name, r))));
             }
         }
     }
@@ -99,12 +137,25 @@ fn suites() {
     assert!(bad.is_empty(), "{} wrong:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// A second try is only for what a slow machine can cause.
+#[test]
+fn only_time_gets_a_second_try() {
+    let late = |suite: &str, rule: &str, verdict: &str, reason: &str| late(suite, &serde_json::json!({"id": "a#f/r", "rule": rule, "verdict": verdict, "reason": reason}), true);
+    assert!(late("must_prove", "r", "UNKNOWN", "the solver could not decide this (time limit)"));
+    assert!(late("must_prove", "r", "BOUNDED", "") && late("must_break", "ok: r", "BOUNDED", "") && late("must_break", engine::check::NEVER_FAILS, "BOUNDED", ""));
+    assert!(!late("must_break", "r", "BOUNDED", "") && !late("must_refuse", "r", "BOUNDED", ""));
+    assert!(!late("must_prove", "r", "UNKNOWN", "holdsup does not know this"));
+    for verdict in ["PROVEN", "BROKEN", "TESTED", "VACUOUS", "ERROR"] {
+        assert!(!late("must_break", "r", verdict, "time limit"));
+    }
+}
+
 /// Kani, which does the proofs for Rust, has no version for Windows. The real code still runs there.
 #[test]
 #[cfg_attr(not(windows), ignore = "only for Windows")]
 fn rust_without_kani() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/rust");
-    let verdicts = |suite: &str| -> Vec<String> { check(&dir.join(suite)).unwrap()["results"].as_array().unwrap().iter().map(|r| r["verdict"].as_str().unwrap().to_owned()).collect() };
+    let verdicts = |suite: &str| -> Vec<String> { check(&dir.join(suite), &[]).unwrap()["results"].as_array().unwrap().iter().map(|r| r["verdict"].as_str().unwrap().to_owned()).collect() };
     let (good, bad) = (verdicts("must_prove"), verdicts("must_break"));
     assert!(good.iter().any(|v| v == "TESTED") && good.iter().all(|v| v == "TESTED" || v == "UNKNOWN"), "{good:?}");
     assert!(bad.iter().any(|v| v == "BROKEN") && bad.iter().all(|v| v != "PROVEN"), "{bad:?}");

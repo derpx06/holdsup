@@ -1,12 +1,13 @@
 // Finds the contracts in proof files and writes a VIR module for them.
 
 import ts from "typescript";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { existsSync, realpathSync } from "node:fs";
-import { GENERIC, Lowerer, ambient, isCommonJs } from "./lower.js";
-import { isImport, isRequire, Modules } from "./modules.js";
+import { bug, GENERIC, Lowerer, ambient, isCommonJs } from "./lower.js";
+import { isImport, isRequire, isWritten, Modules, WRITES } from "./modules.js";
 import { nameOf } from "./names.js";
 import { searcher } from "./search.js";
 import { BOOL, F64, INT, Refuse, fromTs, isType, only, option, parts, sameType, show, toVir, union } from "./types.js";
@@ -233,8 +234,14 @@ export function translate(root, files) {
       reader.errors.push({ file: name(f), line: 1, message: "the file can't be read" });
       continue;
     }
-    const ids = reader.file(source);
-    if (ids) manifest[f] = ids;
+    const before = reader.contracts.length;
+    try {
+      const ids = reader.file(source);
+      if (ids) manifest[f] = ids;
+    } catch (e) {
+      reader.contracts.length = before;
+      reader.error(source, bug(e));
+    }
   }
   // A proof file can load others, and what they declare is in none of the results.
   const proofs = new Set(files.map((f) => program.getSourceFile(f)));
@@ -290,6 +297,19 @@ function tokens(node) {
 }
 const code = (node) => tokens(node).reduce((all, t, i, ts) => all + (/^[)\],;.]$/.test(t) || /^[[(.]$/.test(ts[i - 1]) || (t === "(" && /[\w$]$/.test(all)) ? "" : " ") + t);
 
+/** A long text as its fingerprint. The gate only has to see whether it is the same. */
+const brief = (text) => (text.length > 5000 ? `sha256 ${createHash("sha256").update(text.replace(/\r\n?/g, "\n")).digest("hex")}` : text);
+
+/** Whether something changes the value that `n` names, or what is in it. */
+function changes(n) {
+  let e = n;
+  while (ts.isPropertyAccessExpression(e.parent) || (ts.isElementAccessExpression(e.parent) && e.parent.expression === e) || ts.isParenthesizedExpression(e.parent) || ts.isAsExpression(e.parent) || ts.isNonNullExpression(e.parent)) e = e.parent;
+  const p = e.parent;
+  if (isWritten(e)) return true;
+  if (!ts.isCallExpression(p)) return false;
+  return p.expression === e ? /\.(push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set|add|delete|clear)$/.test(e.getText()) : p.arguments[0] === e && WRITES.test(p.expression.getText());
+}
+
 const CUT = "nothing in the project replaces a built-in, but only a part of it was searched for that, because it is large";
 
 class Reader {
@@ -308,6 +328,7 @@ class Reader {
     this.exact = !!program.getCompilerOptions().exactOptionalPropertyTypes;
     // Every rule with its code.
     this.rules = [];
+    this.known = {};
     this.errors = [];
     this.ids = new Map();
   }
@@ -394,8 +415,7 @@ class Reader {
   types(call) {
     try {
       return [...this.fields(this.fields(call.arguments[1]).get("inputs")).values()].map((d) => this.domain(d).t);
-    } catch (e) {
-      if (!(e instanceof Mistake) && !(e instanceof TypeError)) throw e;
+    } catch {
       return [];
     }
   }
@@ -441,8 +461,7 @@ class Reader {
       try {
         this.contracts.push(this.contract(call, id));
       } catch (e) {
-        if (!(e instanceof Mistake)) throw e;
-        this.error(e.node, e.message);
+        this.error(e.node ?? call, e instanceof Mistake || e instanceof Refuse ? e.message : bug(e));
       }
     }
     // An import that fails leaves every type in the file unknown.
@@ -572,7 +591,7 @@ class Reader {
     const folder = (c) => dirname(resolve(root, c.file));
     const search = searcher([...new Set(this.contracts.map(folder))], this.program.getSourceFiles().map((f) => f.fileName));
     const calls = (e) => (typeof e !== "object" || e === null ? [] : [...(typeof e.call === "string" ? [e.call] : []), ...Object.values(e).flatMap(calls)]);
-    for (const c of this.contracts) {
+    const about = (c) => {
       const reached = new Set([c.id, c.function, ...[...c.requires, ...c.ensures, c.may_fail].filter(Boolean).map((r) => r.function)]);
       for (const f of reached) for (const g of calls(functions.get(f))) reached.add(g);
       const noted = (kind) => new Set([...reached].flatMap((f) => [...(this.lw.notes.get(f)?.[kind] ?? [])]).sort());
@@ -610,6 +629,13 @@ class Reader {
       if (cut) all.add(CUT);
       // All of this is about the code and not about the contract, so a person doesn't have to approve it again when a helper changes.
       if (all.size) c.here = [...all].sort();
+    };
+    for (const c of this.contracts) {
+      try {
+        about(c);
+      } catch (e) {
+        this.errors.push({ file: c.file, line: c.line, message: bug(e) });
+      }
     }
   }
 
@@ -622,60 +648,125 @@ class Reader {
     const missing = (name) => !names.has(name) && (names.add(name), !functions.has(name) || open(functions.get(name)));
     for (const [rule, node] of this.rules) {
       names.clear();
-      if (missing(rule.function)) rule.source = this.source(node);
+      try {
+        if (missing(rule.function)) rule.source = this.source(node);
+      } catch (e) {
+        this.error(node, bug(e));
+      }
     }
   }
 
   /** The code of a rule and of everything in the project that it reaches by name. */
   source(rule) {
-    const { checker } = this.lw;
+    const { checker, modules } = this.lw;
     const out = [code(rule)];
     const seen = new Set([rule]);
+    const say = (text) => seen.has(text) || (seen.add(text), out.push(text));
     const add = (node, name) => {
       if (seen.has(node)) return false;
       seen.add(node);
-      out.push(`${this.lw.relative(node.getSourceFile().fileName)} ${name}: ${code(node)}`);
+      out.push(`${this.lw.relative(node.getSourceFile().fileName)} ${name}: ${this.once("code", node, () => brief(code(node)))}`);
       return true;
     };
-    const whole = (node) => add(node.getSourceFile(), "(all of it)");
-    const reach = (d, id) => {
-      if (ts.findAncestor(d, (n) => seen.has(n) && !ts.isSourceFile(n)) || ts.findAncestor(d, isType)) return;
-      // A field of what some function returns, which can be the one under test, or of an object that is reached by its own name.
-      if (ts.isObjectLiteralExpression(d.parent ?? d) || ts.findAncestor(d.parent, ts.isFunctionLike)) return;
+    // What is in a file can depend on everything that it names, and on what it loads.
+    const whole = (node) => {
+      const file = node.getSourceFile();
+      if (add(file, "(all of it)")) this.once("leads", file, () => this.leads(file, new Map())).forEach(follow);
+    };
+    // Packages are not part of the project, but which one it is matters. Those of a workspace are part of it, and TypeScript gives them by their real path.
+    const packaged = (path) => /[\\/]node_modules[\\/]/.test(path);
+    const load = (specifier) => {
+      const path = modules.resolve(specifier.getSourceFile().fileName, specifier.text);
+      if (!path || packaged(path)) return;
+      const file = this.program.getSourceFile(path);
+      if (file) whole(file);
+      else raw(path);
+    };
+    // A file that TypeScript doesn't read.
+    const raw = (path) => {
+      const text = ts.sys.readFile(path);
+      if (text === undefined) return;
+      this.sources.add(path);
+      say(`${this.lw.relative(path)} (all of it): ${brief(text)}`);
+    };
+    // `by` is the place that brings the name into its file, if it is from another one.
+    const reach = (d, id, symbol, by) => {
       const file = d.getSourceFile();
       if (this.program.isSourceFileDefaultLibrary(file) || file.fileName === LIBRARY) return;
+      const from = () => `${id.text} is ${packaged(file.fileName) ? file.fileName.replace(/^.*[\\/]node_modules[\\/]/, "") : this.lw.relative(file.fileName)}${ts.isSourceFile(d) ? "" : ` ${symbol.name}`}`;
+      if (packaged(file.fileName)) return void (by && say(from()));
+      const inside = ts.findAncestor(d, (n) => seen.has(n) && !ts.isSourceFile(n));
+      // Under another name, or if it is here already, nothing else would show which one it is.
+      if (by && !ts.isSourceFile(d) && (inside || symbol.name !== id.text)) say(from());
+      if (inside || ts.findAncestor(d, isType)) return;
       if (ts.isSourceFile(d)) {
-        // The name of a module leads nowhere by itself, but its parts do.
-        if (!ts.isPropertyAccessExpression(id.parent)) whole(d);
+        // The name of a module leads nowhere by itself, but its parts do. JSON, and `module.exports = ...`, are a value.
+        if (!ts.isPropertyAccessExpression(id.parent) || symbol.exports?.has("export=") || file.fileName.endsWith(".json")) whole(d);
         return;
       }
-      if (this.program.isSourceFileFromExternalLibrary(file)) {
-        // Not part of the project, but which package it is matters.
-        const by = checker.getSymbolAtLocation(id)?.declarations?.[0];
-        const from = by && ts.findAncestor(by, ts.isImportDeclaration);
-        if (from) add(from, id.text);
-        return;
-      }
+      // A field of what some function returns, which can be the one under test, or of an object that is reached by its own name.
+      if (ts.isObjectLiteralExpression(d.parent ?? d) || ts.findAncestor(d.parent, ts.isFunctionLike)) return void (by && whole(d));
+      const all = seen.has(file);
       let top = d;
       while (!ts.isSourceFile(top.parent)) top = top.parent;
       const fixed = !ts.isVariableDeclaration(d) || (d.parent.flags & ts.NodeFlags.Const && d.initializer && (ts.isFunctionLike(ts.skipParentheses(d.initializer)) || !(checker.getTypeAtLocation(d).flags & (ts.TypeFlags.Object | ts.TypeFlags.Any | ts.TypeFlags.Unknown))));
       // Other code in its file can change it.
       if (!fixed || ambient(d) || this.lw.replaced(file).has(d)) whole(d);
-      if (add(top, id.text)) visit(top);
+      // The code that such types are about.
+      if (file.isDeclarationFile) raw(file.fileName.replace(/\.d\.([cm]?)ts$/, ".$1js"));
+      if (d.name && ts.isIdentifier(d.name)) this.once("changes", d, () => modules.names(d).filter(changes)).forEach(whole);
+      if (all) seen.add(d);
+      else if (add(top, id.text)) this.leads(top).forEach(follow);
     };
+    const follow = (n) => {
+      if (!ts.isIdentifier(n)) return load(ts.isCallExpression(n) ? n.arguments[0] : n.moduleSpecifier);
+      let symbol = this.named(n);
+      const by = symbol && symbol.flags & ts.SymbolFlags.Alias && symbol.declarations?.[0];
+      if (by) symbol = checker.getAliasedSymbol(symbol);
+      if (symbol?.declarations?.length) symbol.declarations.forEach((d) => reach(d, n, symbol, by));
+      else if (n.text !== "undefined") {
+        whole(n);
+        const from = by && ts.findAncestor(by, (p) => ts.isImportDeclaration(p) || ts.isExportDeclaration(p))?.moduleSpecifier;
+        if (from) load(from);
+      }
+    };
+    this.leads(rule).forEach(follow);
+    // Git can give a file other ends of lines on Windows.
+    return out.join("\n").replace(/\r\n?/g, "\n");
+  }
+
+  /** Works something out once, because many rules can reach the same code. */
+  once(what, node, make) {
+    const all = (this.known[what] ??= new Map());
+    if (!all.has(node)) all.set(node, make());
+    return all.get(node);
+  }
+
+  named(id) {
+    const { checker } = this.lw;
+    return (ts.isShorthandPropertyAssignment(id.parent) && checker.getShorthandAssignmentValueSymbol(id.parent)) || checker.getSymbolAtLocation(id);
+  }
+
+  /** The names in some code, and the places that load a file without one. With `seen`, every name comes only once. */
+  leads(node, seen) {
+    const out = [];
     const visit = (n) => {
       if (isType(n)) return;
-      if (ts.isIdentifier(n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n)) name(n);
+      // What an import names counts where it is used.
+      if (ts.isImportDeclaration(n)) return void (n.importClause || out.push(n));
+      if (ts.isExportDeclaration(n) && !n.exportClause && !n.isTypeOnly) out.push(n);
+      if ((isRequire(n) || isImport(n)) && ts.isStringLiteralLike(n.arguments[0]) && !((ts.isVariableDeclaration(n.parent) || ts.isPropertyAccessExpression(n.parent)) && this.lw.checker.getSymbolAtLocation(n.arguments[0]))) out.push(n);
+      if (ts.isIdentifier(n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n)) {
+        // The name of a module can also stand for all of it.
+        const how = ts.isPropertyAccessExpression(n.parent);
+        const symbol = seen && this.named(n);
+        if (!symbol || !seen.get(symbol)?.has(how)) out.push(n);
+        if (symbol) seen.set(symbol, (seen.get(symbol) ?? new Set()).add(how));
+      }
       ts.forEachChild(n, visit);
     };
-    const name = (id) => {
-      let symbol = (ts.isShorthandPropertyAssignment(id.parent) && checker.getShorthandAssignmentValueSymbol(id.parent)) || checker.getSymbolAtLocation(id);
-      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-      if (symbol?.declarations?.length) symbol.declarations.forEach((d) => reach(d, id));
-      else if (id.text !== "undefined") whole(id);
-    };
-    visit(rule);
-    return out.join("\n");
+    visit(node);
+    return out;
   }
 
   /** The type of what a function returns, if TypeScript knows it. A rule can be read with that, even where the function can't. */

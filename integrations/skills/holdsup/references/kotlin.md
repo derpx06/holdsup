@@ -31,12 +31,11 @@ For the tests, add `testImplementation("dev.holdsup:holdsup-kotlin:0.1.0")` and 
 
 ```kotlin
 import holdsup.checkContracts
-import org.junit.jupiter.api.DynamicTest.dynamicTest
-import org.junit.jupiter.api.TestFactory
+import org.junit.jupiter.api.Test
 
 class ContractsTest {
-    @TestFactory
-    fun contracts() = checkContracts("src/test/kotlin").map { dynamicTest(it.id, it::verify) }
+    @Test
+    fun contracts() = checkContracts("src/test/kotlin") // throws unless every rule passes
 }
 ```
 

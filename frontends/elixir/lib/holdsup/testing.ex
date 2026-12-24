@@ -35,12 +35,14 @@ defmodule Holdsup.Testing do
   def run(paths, options) do
     accept = Keyword.validate!(options, accept: ["TESTED"])[:accept]
     set = System.get_env("HOLDSUP_BIN", "")
+    windows = match?({:win32, _}, :os.type())
+    bin = if windows, do: windows_engine(set, System.get_env("PATH", "")), else: if(set == "", do: "holdsup", else: set)
     paths = for p <- paths, do: if(String.starts_with?(p, "-"), do: "./" <> p, else: p)
     arguments = ["check", "--json", "--language", "elixir"] ++ Enum.flat_map(accept, &["--accept", &1]) ++ paths
 
     output =
       try do
-        elem(System.cmd(if(set == "", do: "holdsup", else: set), arguments), 0)
+        elem(System.cmd(bin, arguments), 0)
       rescue
         e in ErlangError ->
           raise "holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.\n#{inspect(e.original)}"
@@ -48,11 +50,28 @@ defmodule Holdsup.Testing do
 
     # Elixir can't catch standard error, so that is already on the screen.
     case JSON.decode(output) do
+      {:ok, %{"schema" => 1, "errors" => [], "left_out" => left}} when left != 0 ->
+        raise "holdsup left out #{left} proof files, so this would pass without them"
+
       {:ok, %{"schema" => 1, "errors" => [], "results" => []}} -> raise "holdsup found no contracts"
       {:ok, %{"schema" => 1, "errors" => [], "results" => rules}} -> rules |> Enum.map_reduce(MapSet.new(), &named/2) |> elem(0)
       {:ok, %{"schema" => 1, "errors" => errors}} -> raise Enum.map_join(errors, "\n", &"#{&1["file"]}:#{&1["line"]}: #{&1["message"]}")
       {:ok, %{}} -> raise "this version of holdsup prints results that this package can't read"
       _ -> raise "holdsup stopped without a result. The reason is above"
+    end
+  end
+
+  @doc false
+  # The full path of the engine on Windows. A script would be run by cmd.exe, which also runs what comes after an `&` in a path.
+  def windows_engine(set, path) do
+    if set =~ ~r/\.(cmd|bat)[. ]*\z/i, do: raise("HOLDSUP_BIN has to be holdsup.exe itself, not a script")
+    name = if set == "", do: "holdsup", else: set
+    folders = if name =~ ~r{[/\\:]}, do: [""], else: for(f <- String.split(path, ";"), Path.type(f) == :absolute, do: f <> "/")
+    files = for f <- folders, end_ <- ["", ".exe"], do: f <> name <> end_
+
+    case Enum.find(files, &(&1 =~ ~r/\.exe\z/i and File.regular?(&1))) do
+      nil -> raise "holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is."
+      file -> Path.expand(file)
     end
   end
 

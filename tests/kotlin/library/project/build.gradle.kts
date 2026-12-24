@@ -16,7 +16,9 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
-    testLogging { events("passed", "failed"); exceptionFormat = TestExceptionFormat.FULL }
+    // As on Windows. The library has to read what the engine says as UTF-8 by itself.
+    defaultCharacterEncoding = "ISO-8859-1"
+    testLogging { events("passed", "failed", "standardOut", "standardError"); exceptionFormat = TestExceptionFormat.FULL }
     if (System.getenv("REMEMBER") == null) {
         outputs.upToDateWhen { false }
         outputs.cacheIf { false }

@@ -76,6 +76,26 @@ fn undecided_is_not_strong() {
     // Nothing was measured, which is no good news either.
     write("broken_proof.py", &most("\"wrong\": lambda result: result > 0"));
     assert_eq!(answers("broken_proof.py"), (2, vec!["SKIPPED".into()]));
+    // A mistake in a proof file is an error, as for `check`.
+    write("empty_proof.py", &most(""));
+    assert_eq!(answers("empty_proof.py"), (3, vec![]));
+    let (code, text) = run(&["empty_proof.py"]);
+    assert!(code == 3 && text.contains("empty_proof.py") && text.contains("nothing to promise"), "{code} {text}");
     write("fee.proof.pl", "");
     assert_eq!(answers("fee.proof.pl"), (2, vec!["SKIPPED".into()]));
+}
+
+/// There are more than 200 changes to try here, and the contract leaves out one of forty zones. That has to be found. Trying every fifth change misses it.
+#[test]
+fn a_hole_in_a_long_function_is_found() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strength-long");
+    std::fs::create_dir_all(&dir).unwrap();
+    let zones: String = (1..=40).map(|z| format!("    if zone == {z}:\n        return w * {} + {}\n", z + 2, z * 5)).collect();
+    std::fs::write(dir.join("tab.py"), format!("def fee(zone: int, w: int) -> int:\n{zones}    return w\n")).unwrap();
+    std::fs::write(dir.join("tab_proof.py"), "from holdsup import contract, ints\nfrom tab import fee\n\ncontract(fee, inputs={\"zone\": ints(1, 40), \"w\": ints(0, 100)}, ensures={\"exact\": lambda result, zone, w: zone == 35 or result == w * (zone + 2) + zone * 5})\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&dir).args(["strength", "--json"]).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let r = &j["results"][0];
+    assert_ne!(r["answer"], "STRONG", "{r}");
+    assert!(r["untried"].as_u64().unwrap() > 0 || !r["missed"].as_array().unwrap().is_empty(), "{r}");
 }

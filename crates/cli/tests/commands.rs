@@ -355,6 +355,32 @@ fn a_proof_file_without_a_contract_is_an_error() {
     assert_eq!(code, 1, "{out}{err}");
 }
 
+/// People can hide a file on purpose. Nobody should think that it was checked.
+#[test]
+fn contracts_that_are_not_checked_are_named() {
+    let d = project("unchecked");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&d).args(args).output().unwrap().status.success());
+    git(&["init", "-q"]);
+    let proof = std::fs::read_to_string(d.join("price_proof.py")).unwrap();
+    std::fs::write(d.join(".cap_proof.py"), &proof).unwrap();
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 1 && !err.contains(".cap_proof.py"), "{out}{err}");
+    // Now it is a file of the project, and not something that a tool left there.
+    git(&["add", ".cap_proof.py"]);
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 1 && err.contains(".cap_proof.py") && err.contains("not checked") && err.contains("hidden"), "{out}{err}");
+    // Contracts in a loop. A helper of proof files can look the same, so this is no error.
+    std::fs::write(d.join("price_rules.py"), "from holdsup import contract, ints\nfrom price import off\nfor most in [5]:\n    contract(off, inputs={}, ensures={})\n").unwrap();
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 1 && err.contains("price_rules.py") && err.contains("not checked"), "{out}{err}");
+    std::fs::write(d.join("price_proof.py"), format!("# with price_rules\n{proof}")).unwrap();
+    let (_, _, err) = holdsup(&d, &["check"]);
+    assert!(!err.contains("price_rules.py"), "{err}");
+    std::fs::write(d.join("fee.h"), "#include <holdsup.h>\nCONTRACT(fee) {\n}\n").unwrap();
+    let (_, _, err) = holdsup(&d, &["check"]);
+    assert!(err.contains("fee.h") && err.contains("not checked"), "{err}");
+}
+
 /// `price_proofs.py` next to `price_proof.py`: nobody would notice that nothing in it is checked.
 #[test]
 fn a_proof_file_with_a_wrong_name_is_an_error() {
@@ -491,6 +517,26 @@ fn a_link_to_a_proof_file_that_is_gone_is_an_error() {
     symlink("me@computer.1234:5678", d.join(".#price.proof.ts")).unwrap();
     symlink("nowhere", d.join("notes")).unwrap();
     assert_eq!(holdsup(&d, &["check"]).0, 1);
+}
+
+/// The result for one of them would be shown under the name of the other.
+#[test]
+fn two_lua_functions_on_one_line_need_a_name() {
+    if sys::find("lua").is_none() {
+        assert!(!std::env::var("HOLDSUP_EXPECT").unwrap_or_default().contains("lua"), "Lua has to be here");
+        return;
+    }
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("commands-one-line");
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("fee.lua"), "local m = {}\nfunction m.fee(n) return n end function m.debt(n) return -n end\nreturn m\n").unwrap();
+    let proof = "local h = require \"holdsup\"\nlocal m = require \"fee\"\nh.contract(m.debt, { NAME inputs = { n = h.int(1, 9) },\n  ensures = { low = function(r) return r > 0 end } })\n";
+    std::fs::write(d.join("fee_proof.lua"), proof.replace("NAME", "")).unwrap();
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 3 && err.contains("`fee`, `debt`"), "{code} {out}{err}");
+    std::fs::write(d.join("fee_proof.lua"), proof.replace("NAME", "name = \"debt\",")).unwrap();
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 1 && out.contains("debt(n: 1) returned -1"), "{code} {out}{err}");
 }
 
 /// Two rules with one name: the verdict of one would stand for both, or one of them would not even be tried.

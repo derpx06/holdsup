@@ -27,6 +27,9 @@ var _ = holdsup.Contract(applyDiscount, holdsup.Spec{
 - Rules can call functions and constants of the package, and helper functions in the proof file
 - A method is named as `Account.Withdraw`, and its receiver is the first input. That also works if `Account` has it from an embedded struct
 - `go test` also builds the other test files. If one declares a name such as `max`, or a method for a type of the package, functions that use it are `UNKNOWN`
+- Functions that make texts work, with `fmt.Sprintf`, `strconv.Itoa`, `+`, `strings.Builder` and the usual parts of `strings`, for whole numbers, strings and booleans, and rules can use the same: `strings.HasSuffix(result, "%")`,
+  `result == strconv.Itoa(n)+" items"`. Floats aren't written into texts, so work in whole cents. String inputs are `OneOf` with a few known ones. The solver needs seconds for texts, and less with a smaller range
+- Functions can be values, as in `map[string]func(int) int{...}`, but the function under contract can't take or give one. Write the contract for a function that calls it
 - Write ranges and rules in place. A variable with one is fine, as long as only contracts use it
 
 For the tests, `go.mod` needs `require holdsup` (and a `replace` that says where it is, as long as it isn't published). The proof files alone don't.

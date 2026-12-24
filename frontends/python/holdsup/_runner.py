@@ -71,7 +71,7 @@ try:
 except ImportError:
     EXTENSIONS = []
 
-from holdsup._fresh import ASIDE
+from holdsup._fresh import ASIDE, settle, settled
 from holdsup._types import Unexpected, encode, names_of
 
 PROOF = "holdsup_proof"
@@ -83,7 +83,7 @@ contracts = {}
 
 def state(module):
     """Everything about one of Python's own modules that other code could replace: what is in it, and what is in that."""
-    out = {n: x for n, x in vars(module).items() if n not in ASIDE}
+    out = {n: x for n, x in settled(module).items() if n not in ASIDE}
     for n, x in vars(module).items():
         inside = {k: getattr(x, k) for k in ("__code__", "__defaults__", "__kwdefaults__")} if type(x) is types.FunctionType else vars(x) if isinstance(x, type) else {}
         out.update({(n, k): v for k, v in inside.items() if k not in ASIDE})
@@ -395,6 +395,7 @@ def load(manifest):
         wrong = None
         try:
             spec.loader.exec_module(module)
+            settle([n for about in f["contracts"] for n in about.get("names", [])], sys.modules.get)
         except BaseException as e:  # also `sys.exit()`
             wrong = f"{f['file']} can't be loaded: {told(e)}"
         finally:
@@ -435,7 +436,7 @@ def check(names, proof, library, tests, session):
         m = loaded(module, proof)
         expect(m is not None, f"`{module}` was not imported")
         # Any other type of module could give something else than what is in it.
-        expect(type(m) is types.ModuleType and m.__file__ and os.path.samefile(m.__file__, file), f"`{module}` is not {file} when it runs")
+        expect(type(m) is types.ModuleType and getattr(m, "__file__", None) and os.path.samefile(m.__file__, file), f"`{module}` is not {file} when it runs, but {getattr(m, '__file__', None) or 'a part of Python itself'}. Give the file another name")
         if module in tests:
             theirs = tests[module]
             expect(theirs and os.path.exists(theirs) and os.path.samefile(theirs, file), f"the tests use {theirs or 'something without a file'} for `{module}`, but holdsup read {file}")

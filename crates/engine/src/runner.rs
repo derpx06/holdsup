@@ -103,8 +103,10 @@ fn no_memory(said: &str) -> bool {
 /// The same for an error that the program caught. Only the kind of error counts, or the whole message where the language has no kinds: a message
 /// of the user's can be about the memory of something else.
 fn caught_no_memory(threw: &str) -> bool {
-    let kind = threw.split(':').next().unwrap_or_default().trim();
-    ["MemoryError", "OutOfMemoryException", "Out_of_memory"].iter().any(|w| kind.ends_with(w))
+    // The whole name, because `shop.NoMemoryError` is an error of the user's.
+    let kind = threw.split([':', '(', ' ']).next().unwrap_or_default();
+    let kind = kind.strip_prefix("java.lang.").or(kind.strip_prefix("System.")).unwrap_or(kind);
+    ["MemoryError", "NoMemoryError", "OutOfMemoryError", "OutOfMemoryException", "Out_of_memory"].contains(&kind)
         || ["not enough memory", "Out of Memory"].contains(&threw.trim())
         || threw.contains("rror: cannot allocate vector of size ")
 }

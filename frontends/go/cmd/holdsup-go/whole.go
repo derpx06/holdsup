@@ -129,7 +129,9 @@ func (b *body) arrange(code []E) {
 				all(e["args"].([]E))
 				c, ok := e["go"].(goCall)
 				if !ok {
-					risks++ // one of our own functions
+					if !sure {
+						risks++ // one of our own functions
+					}
 					return
 				}
 				delete(e, "go")

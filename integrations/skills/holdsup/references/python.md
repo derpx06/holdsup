@@ -65,7 +65,8 @@ Passing a module, a class or a list of the project to code that nobody can read,
 pytest only takes tests with its usual names: `contracts = check_contracts(...)` stops the run with an error, because it would never be checked. Call it `test_contracts`,
 at the top level of the file. Inside a test or a fixture, `check_contracts(...)` checks right there and raises. `check(...)` returns the results, for tests that
 look at them one by one. One that is not fine raises when it is used as true or false, and the run fails in the end unless `accept` names its verdict or the test compares it:
-`assert r.verdict == "UNKNOWN"`. A lookup such as `ICONS[r.verdict]` doesn't count as that. `options` can't have `--changed`, `--base` or `--language`.
+`assert r.verdict == "UNKNOWN"`. Nothing else counts as that: not `!=`, `if r.verdict == ...` or `ICONS[r.verdict]`. With pytest-xdist, use `accept`. In a
+`ProcessPoolExecutor`, look at the result of each call, because an error there is lost otherwise. `options` can't have `--changed`, `--base` or `--language`.
 
 "this looks like a contract, but ...", "`contract` must be called at the top level": call `contract(...)` itself, once for each function, with no loop, helper, `if` or
 second name around it. A contract that holdsup can't see would never be checked, so this is an error.

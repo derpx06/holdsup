@@ -77,6 +77,13 @@ type 'r call
 (** States what a function must do. The string is what reports call it. *)
 val contract : string -> (inputs -> 'r call) -> unit
 
+(**/**)
+
+(** Only for holdsup, which calls it at the start of every file. *)
+val start_of : string -> unit
+
+(**/**)
+
 (** Runs the function. *)
 val call : inputs -> 'r Show.t -> (unit -> 'r) -> 'r call
 
@@ -91,8 +98,15 @@ val may_fail : inputs -> (unit -> bool) -> unit
 
 (** {1 Tests} *)
 
-(** Checks the proof files in these files and folders, or in the whole project if there are none. It returns the name of each rule, and a
-    function that raises [Failure] if the rule does not hold. With alcotest, each rule becomes a test of its own:
+(** What is wrong with the contracts. *)
+exception Contracts_failed of string
+
+(** Checks the proof files in these files and folders, or in the whole project if there are none. It raises {!Contracts_failed}, and says
+    what is wrong with every rule that doesn't pass. So a test program only has to call it:
+
+    {[ let _ = Holdsup.check_contracts [ "test" ] ]}
+
+    It returns the name of each rule that it checked, and a function for a test of its own, for example with alcotest:
 
     {[
       let rules = Holdsup.check_contracts [ "test" ]

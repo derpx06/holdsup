@@ -327,16 +327,18 @@ fn lines(xs: impl IntoIterator<Item = String>) -> String {
     xs.into_iter().flat_map(|x| [x, "\n".into()]).collect()
 }
 
-/// A path as MSBuild reads it in a project file.
-fn escaped(path: &str) -> String {
+/// A path as MSBuild reads it in an argument.
+fn percent(path: &str) -> String {
     let one = |c: char| match c {
         '%' | '$' | '@' | '\'' | '(' | ')' | ';' | '*' | '?' => format!("%{:02X}", c as u32),
-        '&' => "&amp;".into(),
-        '<' => "&lt;".into(),
-        '"' => "&quot;".into(),
         _ => c.to_string(),
     };
     path.chars().map(one).collect()
+}
+
+/// A path as MSBuild reads it in a project file.
+fn escaped(path: &str) -> String {
+    percent(path).replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
 
 fn csharp(j: &Job) -> Result<(), String> {
@@ -378,9 +380,21 @@ fn csharp(j: &Job) -> Result<(), String> {
         lines(j.files.iter().map(|f| format!("<Compile Include=\"{}\" />", escaped(f)))),
     );
     write(&j.out.join("Runner.csproj"), &text)?;
+    // Folders of our own for what lies between, also for the projects that this one needs: a build of the user or another check can use theirs.
+    let own = r#"<Project>
+  <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**</DefaultItemExcludes>
+    <DefaultItemExcludes Condition="'$(BaseIntermediateOutputPath)' != ''">$(DefaultItemExcludes);$(BaseIntermediateOutputPath)/**</DefaultItemExcludes>
+    <UseArtifactsOutput>false</UseArtifactsOutput>
+    <BaseIntermediateOutputPath>$([MSBuild]::Escape($(MSBuildThisFileDirectory)))obj/$(MSBuildProjectName)-$([MSBuild]::StableStringHash($(MSBuildProjectFullPath)))/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>
+"#;
+    write(&j.out.join("Own.props"), own)?;
+    let own = format!("-p:CustomAfterDirectoryBuildProps={}", percent(&j.made("Own.props")));
     // Otherwise it goes by the times of files. Warnings would hide the error: there is one for each use of a type that the project's tests have
     // from holdsup's package.
-    let args = ["build", &j.made("Runner.csproj"), "--no-incremental", "-v", "quiet", "-clp:ErrorsOnly;NoSummary", "-nodeReuse:false", "-p:UseSharedCompilation=false", "-o", &j.made("bin")];
+    let args = ["build", &j.made("Runner.csproj"), "--no-incremental", "-v", "quiet", "-clp:ErrorsOnly;NoSummary", "-nodeReuse:false", "-p:UseSharedCompilation=false", &own, "-o", &percent(&j.made("bin"))];
     j.run("dotnet", &args, j.root, &[("DOTNET_CLI_TELEMETRY_OPTOUT", "1"), ("DOTNET_NOLOGO", "1")])
 }
 
@@ -409,6 +423,11 @@ fn haskell(j: &Job) -> Result<(), String> {
         places.push(f.strip_suffix(&inside).unwrap_or(f).to_owned());
         imports += &format!("import qualified {module}\n");
         proofs.push(format!("({}, {module}.contracts)", quoted(f)));
+    }
+    // GHC would look in two folders.
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    if let Some(p) = places.iter().find(|p| p.contains(sep)) {
+        return Err(format!("GHC can't look for modules in a folder with `{sep}` in its name: {p}"));
     }
     let main = j.out.join("Main.hs");
     write(&main, &format!("module Main where\nimport qualified Holdsup\n{imports}main :: IO ()\nmain = Holdsup.run [{}]\n", proofs.join(", ")))?;
@@ -507,6 +526,10 @@ fn ocaml(j: &Job) -> Result<(), String> {
         // Messages and positions are about the original.
         // Such a line can't have a double quote in the name: holdsup.ml turns \x01 back into one.
         let mut text = format!("# 1 \"{}\"\n", f.replace('"', "\x01")).into_bytes();
+        // So that contracts know which file they are in.
+        if name.ends_with(".ml") && *f != own[0] {
+            text.splice(..0, format!("let () = Holdsup.start_of \"{}\";;\n", f.replace('\\', "\\\\").replace('"', "\\\"")).into_bytes());
+        }
         text.extend(std::fs::read(f).map_err(|e| format!("can't read {f}: {e}"))?);
         std::fs::write(src.join(name), text).map_err(|e| e.to_string())?;
     }

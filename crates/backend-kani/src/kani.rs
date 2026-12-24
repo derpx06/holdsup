@@ -12,7 +12,7 @@ use vir::{Domain, mask};
 use vir_interp::{Value, in_domain};
 
 /// Its JSON output has no fixed form, so only this version will do.
-const VERSION: &str = "0.68.0";
+pub const VERSION: &str = "0.68.0";
 
 /// Inputs that get to the conditions in the code, how many conditions there are, and how many of them have no input.
 pub type Places = Result<(Vec<Vec<Vec<u8>>>, usize, usize), String>;
@@ -234,7 +234,7 @@ impl Kani {
             return Err(format!("the code has a function for the linker called `{name}`, and so has the platform. The real program can use the one and Kani the other"));
         }
         let found = |kind, text| Check { kind, status: Status::Unknown, text, file: String::new(), line: 0 };
-        checks.extend(misread(&program, &crates.exports).or_else(|| finds_out(&program, &mir)).map(|m| found(Kind::Unsupported, m)));
+        checks.extend(misread(&program, &crates.exports).or_else(|| finds_out(&program, &mir, crates.aligned)).or_else(|| p.other_letters(&program)).map(|m| found(Kind::Unsupported, m)));
         if program.contains("floatbv[") {
             checks.push(found(Kind::Floats { divides: program.contains(" / ") }, String::new()));
         }
@@ -251,7 +251,7 @@ fn misread(program: &str, own: &[String]) -> Option<String> {
     // The functions of C that are exact there. Others are not: its `sqrt(3.0)` is 1.7320508075688774 instead of 1.7320508075688772,
     // and `powi`, `sin` or `exp` are further off.
     const EXACT: &[&str] = &[
-        "malloc", "calloc", "free", "memcpy", "memmove", "memset", "memcmp", "abort", "__errno_location", "trunc", "truncf", "floor",
+        "malloc", "calloc", "free", "memcpy", "memmove", "memset", "memcmp", "__errno_location", "trunc", "truncf", "floor",
         "floorf", "ceil", "ceilf", "round", "roundf", "roundeven", "roundevenf", "rint", "rintf", "nearbyint", "nearbyintf", "fabs", "fabsf",
         "copysign", "copysignf",
     ];
@@ -261,7 +261,7 @@ fn misread(program: &str, own: &[String]) -> Option<String> {
     if program.contains("imum_number_nsz_f") {
         return Some("this way to get to `min` or `max` of floats: it doesn't look at both zeros".into());
     }
-    // Compared for all characters: of the functions for letters, only this one was changed after Rust 1.93.
+    // Compared for all characters, see tests/rust/library/same.rs. For newer versions of Rust, there is `other_letters` too.
     if program.contains("16escape_debug_ext") {
         return Some("showing text with `{:?}` or `escape_debug`: it escapes other characters than your Rust".into());
     }

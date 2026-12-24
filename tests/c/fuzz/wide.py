@@ -173,6 +173,9 @@ class Program:
             lambda: f'assert({self.b(1)} || r == r);',
             lambda: f'{{ {one(INTS)} v = {i()}; {one(INTS)} k = v; r += k; }}', # Not at once, because `k = k` reads the new one
             lambda: 'memmove(more + 1, more, 2 * sizeof more[0]); r += more[2];',
+            # Lengths and places that are only known while the code runs.
+            lambda: f'{one(["memcpy(more, xs", "memmove(more + 1, more", "memset(more, 255"])}, (({i()}) & 3) * sizeof more[0]); r += more[{one("0123")}];',
+            lambda: f'{{ struct Outer *o = &t; o->xs[({i()}) & 1] = {i()}; r += o->xs[({i()}) & 1]; }}',
             lambda: f'{{ char w[12]; strcpy(w, {one(TEXTS)}); strcat(w, WORDS[({self.i(1)}) & 3]); r += (uint32_t)strlen(w) + (uint32_t)w[1]; }}',
             lambda: f'{{ char w[6] = {{0}}; strncpy(w, WORDS[({self.i(1)}) & 3], 4); r += (uint32_t)w[2] + (strncmp(w, {one(TEXTS)}, 2) < 0); }}',
             lambda: f'{{ int o; r += __builtin_{one(["add", "sub", "mul"])}_overflow((int)({self.i(1)}), (int)({self.i(1)}), &o); r ^= (uint32_t)o; }}',

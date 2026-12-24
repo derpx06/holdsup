@@ -34,7 +34,7 @@ func share(part, whole float64) (float64, error) {
 	if whole == 0 {
 		return 0, fmt.Errorf("no share of %v", whole)
 	}
-	return part / whole, nil
+	return quotient(part, whole), nil
 }
 
 var ErrNegative = errors.New("negative")

@@ -42,7 +42,8 @@ type project struct {
 	sizes   types.Sizes
 	fset    *token.FileSet
 	overlay map[string]string
-	library string // what Go calls our package, if that isn't `holdsup`
+	given   map[string]string // names that Go has for proof files and their module if they go through a link, and ours
+	library string            // what Go calls our package, if that isn't `holdsup`
 	listed  map[string]*listed
 	pkgs    map[string]*pkg
 	std     types.Importer
@@ -125,9 +126,23 @@ next:
 	return out, lost
 }
 
+// inWorkspace is the name that Go has for the module's folder.
+func (p *project) inWorkspace() (string, error) {
+	out, err := p.run("list", "-m", "-f", "{{.Dir}}")
+	name := p.dir
+	for line := range strings.Lines(string(out)) {
+		if d := strings.TrimSpace(line); d == p.dir {
+			return d, nil
+		} else if sameDir(d, p.dir) {
+			name = d
+		}
+	}
+	return name, err
+}
+
 // load reads the packages of the proof files, and all that they import. The names of proofs start counting at `first`.
 func load(library, dir string, files []string, fset *token.FileSet, first int) (*project, []string, error) {
-	p := &project{dir: dir, fset: fset, overlay: map[string]string{}, listed: map[string]*listed{}, pkgs: map[string]*pkg{}, proofs: map[string]*proof{}, fixed: map[*types.Var]bool{}, tables: map[*types.Var]*table{}}
+	p := &project{dir: dir, fset: fset, given: map[string]string{}, overlay: map[string]string{}, listed: map[string]*listed{}, pkgs: map[string]*pkg{}, proofs: map[string]*proof{}, fixed: map[*types.Var]bool{}, tables: map[*types.Var]*table{}}
 	out, err := p.run("env", "-json", "GOARCH", "GOAMD64", "GOROOT", "GOFLAGS", "GOVERSION", "GOOS", "GOWORK", "GOEXPERIMENT", "CGO_ENABLED", "GOMODCACHE", "GOARM64", "GOMIPS64", "GOPPC64", "GORISCV64")
 	if err != nil {
 		return nil, nil, err
@@ -137,6 +152,24 @@ func load(library, dir string, files []string, fset *token.FileSet, first int) (
 	}
 	if err := flagsAllowed(p.env.GOFLAGS); err != nil {
 		return nil, nil, err
+	}
+	if p.env.GOWORK != "" && p.env.GOWORK != "off" {
+		// A go.work can name this folder through a link, and Go only compares the names.
+		if name, err := p.inWorkspace(); err != nil {
+			return nil, nil, err
+		} else if name != dir {
+			files = slices.Clone(files)
+			for i, f := range files {
+				rel, err := filepath.Rel(dir, f)
+				if err != nil {
+					return nil, nil, err
+				}
+				files[i] = filepath.Join(name, rel)
+				p.given[files[i]] = f
+			}
+			p.given[name] = dir
+			dir, p.dir = name, name
+		}
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -461,7 +494,7 @@ func (t *testProgram) compare(library, root string) error {
 	if err != nil {
 		return fmt.Errorf("holdsup can't build the test `%s` again, to see if it was built from the code that holdsup reads. %w", t.Package, err)
 	}
-	return fmt.Errorf("the test `%s` was built from other code, or with other settings, than what holdsup reads. Run `go test` with packages, not files, and without -overlay and -toolexec. Flags such as -modfile, -coverpkg and -ldflags have to be in GOFLAGS", t.Package)
+	return fmt.Errorf("the test `%s` was built from other code, or with other settings, than what holdsup reads. Run `go test` with packages, not files, and without -overlay, -toolexec and a second -gcflags. Flags such as -modfile, -coverpkg and -ldflags have to be in GOFLAGS", t.Package)
 }
 
 // packages lists some packages and all that they need.

@@ -120,8 +120,10 @@ pub struct Visit<'a> {
     pub file: String,
     /// The visit that this one is a part of.
     pub within: Option<usize>,
-    /// Each with its line.
+    /// Each with its line. Signs that touch are one, such as the `++` in `a++ + b`.
     pub tokens: Vec<(u32, &'a str)>,
+    /// Whether it starts in the middle of something, such as a list of numbers.
+    pub middle: bool,
 }
 
 impl Visit<'_> {
@@ -136,10 +138,29 @@ pub fn visits<'a>(text: &'a str, own: &Path) -> Vec<Visit<'a>> {
     // The visits around the current line. `None` for a file of the system or of holdsup.
     let mut around: Vec<Option<usize>> = Vec::new();
     let mut line = 0;
+    // The open brackets, each with whether it only belongs to an `extern "C"`.
+    let (mut open, mut last): (Vec<bool>, &str) = (vec![], ";");
     for t in text.lines() {
         let Some(m) = marker(t) else {
+            let sign = |t: &str| t.len() == 1 && "+-*/%<>=!&|^:.#".contains(t);
+            let mut all: Vec<(usize, &str)> = Vec::new();
+            for (at, w) in tokens(t) {
+                match w {
+                    _ if t.starts_with('#') => {}
+                    "(" | "[" | "{" => open.push(last.starts_with('"')),
+                    ")" | "]" | "}" => _ = open.pop(),
+                    _ => {}
+                }
+                if !t.starts_with('#') {
+                    last = w;
+                }
+                match all.last_mut() {
+                    Some(l) if sign(w) && l.0 + l.1.len() == at && l.1.chars().all(|c| sign(&c.to_string())) => l.1 = &t[l.0..=at],
+                    _ => all.push((at, w)),
+                }
+            }
             if let Some(Some(v)) = around.last() {
-                out[*v].tokens.extend(tokens(t).into_iter().map(|t| (line, t.1)));
+                out[*v].tokens.extend(all.into_iter().map(|t| (line, t.1)));
             }
             line += 1;
             continue;
@@ -152,7 +173,7 @@ pub fn visits<'a>(text: &'a str, own: &Path) -> Vec<Visit<'a>> {
             let within = around.iter().rev().find_map(|v| *v);
             around.push((!ours).then_some(out.len()));
             if !ours {
-                out.push(Visit { file: m.file, within, tokens: vec![] });
+                out.push(Visit { file: m.file, within, tokens: vec![], middle: open.contains(&false) || ![";", "}"].contains(&last) && open.is_empty() });
             }
         }
     }
@@ -299,7 +320,8 @@ pub fn plain_literal(s: &str, kind: &str) -> bool {
         }
         "FloatingLiteral" => {
             let s = s.strip_suffix(['f', 'F']).unwrap_or(s);
-            s.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-')) && s.parse::<f64>().is_ok()
+            // CBMC doesn't read all digits of a very long one.
+            s.len() <= 60 && s.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-')) && s.parse::<f64>().is_ok()
         }
         _ => false,
     }

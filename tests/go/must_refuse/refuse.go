@@ -4,9 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
-	"strconv"
-	"strings"
 )
 
 func channel(x int) int {
@@ -179,10 +176,6 @@ func sine(x float64) float64 { return math.Sin(x) }
 
 func fused(x float64) float64 { return math.FMA(x, x, 1) }
 
-func joined(x int) bool { return "a"+strconv.Itoa(x) != "" }
-
-func library(x int) bool { return strings.Contains("abc", "b") && slices.Contains([]int{1, x}, x) }
-
 var ErrA = errors.New("a")
 
 func whichError(x int) error { return ErrA }
@@ -192,11 +185,6 @@ func comparesErrors(x int) bool { return whichError(x) == ErrA }
 func unwraps(x int) bool { return errors.Is(fmt.Errorf("b: %w", ErrA), ErrA) }
 
 func address(x int) int { return int(uintptr(x)) }
-
-func functionValue(x int) int {
-	f := closure
-	return f(x)
-}
 
 func sequence(yield func(int) bool) { yield(1) }
 
@@ -273,15 +261,6 @@ func selects(x int) int {
 }
 
 func hugeRoom(n int) int { return len(make([]int, 0, n)) }
-
-func bytesOf(on bool) int { return len([]byte("abc")) }
-
-func overString(x int) int {
-	for range "abc" {
-		x++
-	}
-	return x
-}
 
 func cleared(x int) int {
 	xs := []int{x}

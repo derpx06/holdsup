@@ -12,12 +12,14 @@
 //! That shows in the MIR too.
 
 use crate::cargo::{Package, real};
+use crate::kani::VERSION;
 use crate::tested::{Built, Vars};
-use crate::mir::{OWN, address, asks_about_overflow, changes, differences, is_basic, is_plain, orders_bools, parameters, reached, with_std, words};
-use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap};
+use crate::mir::{OWN, address, asks_about_overflow, behind_dyn, changes, compares_memory, differences, is_basic, is_plain, mentions, orders_bools, orders_types, parameters, reached, with_std, without_new, words};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 const ADDRESS: &str = "looks at an address in memory, and those are different in Kani";
 const DIFFERENT: &str = "so the code that runs later may not be the code that was checked";
@@ -115,12 +117,15 @@ impl Call {
 
     /// The same call as Cargo made it for the user's tests.
     fn as_tested(&self, b: &Built, vars: &Vars) -> Option<Self> {
-        let source = self.args.iter().filter(|a| !a.is_setting()).map(|a| if a.is_source() { Arg { key: b.source.clone(), value: String::new() } } else { a.clone() });
+        let links = |a: &Arg| b.uses.is_some() && (a.key == "--extern" || a.key == "-L");
+        let source = self.args.iter().filter(|a| !a.is_setting() && !links(a)).map(|a| if a.is_source() { Arg { key: b.source.clone(), value: String::new() } } else { a.clone() });
         let settings = args(b.settings.iter().chain(&b.flags).cloned())?;
+        let folders = b.folders.iter().filter(|_| b.uses.is_some()).map(|d| Arg { key: "-L".into(), value: format!("dependency={}", d.display()) });
+        let uses = b.uses.iter().flatten().map(|(name, path)| Arg { key: "--extern".into(), value: format!("{name}={}", path.display()) });
         // Cargo tells the compiler about the package. The rest is what Cargo itself got.
         let package = self.env.iter().filter(|(k, _)| k.starts_with("CARGO_PKG_") || k.starts_with("CARGO_MANIFEST_") || k.starts_with("CARGO_CRATE_")).cloned();
         let given = vars.iter().filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())));
-        Some(Call { dir: b.dir.clone(), program: self.program.clone(), args: source.chain(settings).collect(), env: given.chain(package).chain(b.vars.iter().cloned()).collect(), notes: b.notes.clone() })
+        Some(Call { dir: b.dir.clone(), program: self.program.clone(), args: source.chain(settings).chain(folders).chain(uses).collect(), env: given.chain(package).chain(b.vars.iter().cloned()).collect(), notes: b.notes.clone() })
     }
 
     /// The same call with more features.
@@ -182,8 +187,19 @@ impl Call {
         (self.source(), ["CARGO_PKG_NAME", "CARGO_PKG_VERSION", "CARGO_MANIFEST_DIR"].iter().filter_map(|v| self.var(v)).collect(), features)
     }
 
-    /// What the compiler that was called makes of the crate, in MIR.
-    fn mir(&self, scratch: &Path) -> Option<String> {
+    /// What the compiler that was called makes of the crate: `mir`, or `expanded` code.
+    fn read(&self, how: &str, scratch: &Path) -> Option<String> {
+        self.run(&format!("-Zunpretty={how}"), scratch)
+    }
+
+    /// Compiles the crate as far as others need it, into this folder.
+    fn library(&self, to: &Path) -> Option<PathBuf> {
+        self.run("--emit=metadata", to)?;
+        let more = self.values("-C").find_map(|v| v.strip_prefix("extra-filename="));
+        Some(to.join(format!("lib{}{}.rmeta", self.name(), more.unwrap_or("")))).filter(|f| f.is_file())
+    }
+
+    fn run(&self, what: &str, scratch: &Path) -> Option<String> {
         const OUTPUT: &[&str] = &["--emit", "--out-dir", "--json", "--error-format"];
         let mut c = Command::new(&self.program);
         for a in self.args.iter().filter(|a| !OUTPUT.contains(&&*a.key) && !a.value.starts_with("incremental=")) {
@@ -194,7 +210,7 @@ impl Call {
         }
         // Like Kani: without the code that cleans up after a panic, and with full names. The compiler's own checks of addresses are not
         // the user's.
-        c.args(["-Zunpretty=mir", "-Zmir-opt-level=0", "-Cpanic=abort", "-Ztrim-diagnostic-paths=no", "-Zmir-enable-passes=-RemoveStorageMarkers,-CheckAlignment,-CheckNull,-CheckEnums"]);
+        c.args([what, "-Zmir-opt-level=0", "-Cpanic=abort", "-Ztrim-diagnostic-paths=no", "-Zmir-enable-passes=-RemoveStorageMarkers,-CheckAlignment,-CheckNull,-CheckEnums"]);
         c.arg("--out-dir").arg(scratch).env_clear().envs(self.env.iter().map(|(k, v)| (k, v))).env("RUSTC_BOOTSTRAP", "1");
         let o = c.current_dir(&self.dir).output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -239,14 +255,43 @@ struct Seen {
     local: bool,
     kani: Call,
     normal: Call,
-    /// Other ways in which the user builds it, each with its name. Every function that a proof gets to has to be the same there.
-    others: Vec<(String, Call)>,
+    /// The library that the normal build made of it.
+    made: PathBuf,
+    /// Other ways in which the user builds it. Every function that a proof gets to has to be the same there.
+    others: Vec<Other>,
+    /// The call and the library in builds that were really made, by `way`, also where nothing is different.
+    exact: HashMap<usize, (Call, PathBuf)>,
     /// Why a proof about it says nothing about the real code.
     differs: Option<String>,
     tells: OnceCell<Vec<Tell>>,
+    /// The same for the other builds, where another crate can also be the reason.
+    moves: OnceCell<Vec<Tell>>,
+    /// Whether something of it that needs no code in the program is different for Kani.
+    values: OnceCell<bool>,
     /// Functions that print something. Kani leaves that out.
     prints: OnceCell<Vec<String>>,
 }
+
+struct Other {
+    how: String,
+    /// The same number for crates that are built together.
+    way: usize,
+    call: Call,
+    built: Option<Built>,
+}
+
+/// What another build of some crates changes in one of them.
+struct Rebuilt {
+    call: Call,
+    /// See `bound`, before and after.
+    names: [Bound; 2],
+    types: [BTreeMap<String, String>; 2],
+    added: BTreeSet<String>,
+}
+
+type Library = Result<Option<PathBuf>, ()>;
+/// By the place of the crate in `Crates::all`.
+type All = BTreeMap<usize, Rebuilt>;
 
 /// A function that does something that comes out differently in Kani.
 #[derive(Debug)]
@@ -270,12 +315,18 @@ pub struct Crates {
     pub exports: Vec<String>,
     /// Paths of the modules that contracts made.
     contracts: Vec<String>,
+    /// Some type may start only at multiples of more than 16.
+    pub aligned: bool,
     /// The code asks whether this is a debug build.
     pub debug: bool,
     /// Crates that only run while others are compiled, with features that Kani's build doesn't have.
     pub more_features: Vec<String>,
+    /// The libraries of the other builds, by crate and `way`: `None` if it is the same as in the normal build.
+    libraries: RefCell<HashMap<(usize, usize), Library>>,
+    others: RefCell<HashMap<usize, Option<Rc<All>>>>,
 }
 
+const WHOLE: &str = "when the whole workspace is built, because another part of it asks for ";
 const TESTS: &str = "in the build of these tests";
 const PLAIN: &str = "in a build with `cargo build`";
 
@@ -284,8 +335,9 @@ impl Crates {
     /// for tests. Then what Cargo built for them counts.
     pub fn compare(p: &Package, kani: &Path, normal: &Path, release: &Path, plain: Option<PathBuf>) -> Result<Self, String> {
         let mut c = Crates {
-            all: vec![], scratch: p.target.join("scratch"), unions: vec![], names: vec![], aliases: vec![], everywhere: None, exports: vec![], contracts: p.contracts.clone(), debug: false, more_features: vec![],
+            all: vec![], scratch: p.target.join("scratch"), unions: vec![], names: vec![], aliases: vec![], everywhere: None, exports: vec![], contracts: p.contracts.clone(), aligned: false, debug: false, more_features: vec![], libraries: RefCell::default(), others: RefCell::default(),
         };
+        let _ = std::fs::remove_dir_all(c.scratch.join("others"));
         let _ = std::fs::create_dir_all(&c.scratch);
         // The builds without holdsup.
         let real: Vec<PathBuf> = std::iter::once(release.to_owned()).chain(plain).collect();
@@ -330,19 +382,24 @@ impl Crates {
             }
             known.push(id.clone());
             let release = calls.remove(0);
-            let mut exact: Vec<(String, Call)> = calls.into_iter().map(|c| (PLAIN.to_owned(), c)).collect();
+            let mut linked: HashMap<usize, (Call, PathBuf)> = calls.iter().zip(real.iter().skip(1)).map(|(c, f)| (0, (c.clone(), f.clone()))).collect();
+            let mut exact: Vec<Other> = calls.into_iter().map(|call| Other { how: PLAIN.into(), way: 0, call, built: None }).collect();
             if let Some(builds) = p.tested(Path::new(&home)) {
                 if builds.is_empty() {
                     return Err(format!("these tests don't use this version of the crate `{}`, {DIFFERENT}", kc.name()));
                 }
                 for b in builds {
-                    if let Some(f) = Some(b).filter(|_| local).and_then(|b| b.changed(&p.target.join("files-"))) {
+                    if let Some(f) = Some(b).filter(|_| local).and_then(|b| b.changed(&p.target.join(format!("files-{VERSION}-")))) {
                         return Err(format!("these tests were built from another version of {}, and Cargo doesn't notice because the date of the file is an old one. Run `touch` on it, and then the tests again", f.display()));
                     }
-                    exact.push((TESTS.to_owned(), nc.as_tested(b, p.vars()).ok_or("can't read the options that these tests were compiled with")?));
+                    let call = nc.as_tested(b, p.vars()).ok_or("can't read the options that these tests were compiled with")?;
+                    if b.uses.is_some() {
+                        linked.insert(1, (call.clone(), b.made.clone()));
+                    }
+                    exact.push(Other { how: TESTS.into(), way: 1, call, built: Some(b.clone()) });
                 }
             }
-            for call in exact.iter().map(|e| &e.1).chain([&nc, &release]) {
+            for call in exact.iter().map(|e| &e.call).chain([&nc, &release]) {
                 if let Some(o) = call.unknown_option() {
                     return Err(format!("`{}` is compiled with `{o}`, and holdsup doesn't know what that does", kc.name()));
                 }
@@ -357,7 +414,7 @@ impl Crates {
                     return Err(why);
                 }
                 let choices = |c: &Call| c.choices().into_iter().filter(|(_, v)| *v != "debug-assertions").map(|(k, v)| (k.to_owned(), v.to_owned())).collect::<Vec<_>>();
-                for (how, e) in exact.iter().filter(|(_, e)| choices(e) != choices(&nc)) {
+                for Other { how, call: e, .. } in exact.iter().filter(|e| choices(&e.call) != choices(&nc)) {
                     if local || kc.values("--crate-type").any(|t| t == "proc-macro") {
                         return Err(format!("the macros in `{}` have other settings {how}, {DIFFERENT}", kc.name()));
                     }
@@ -367,19 +424,59 @@ impl Crates {
                 }
                 continue;
             }
-            let mut seen = Seen { name: kc.name().to_owned(), local, others: vec![], differs: c.differs(&kc, &nc), tells: OnceCell::new(), prints: OnceCell::new(), kani: kc, normal: nc };
-            c.against(&mut seen, &release, exact);
+            let differs = c.differs(&kc, &nc);
+            let (exact, linked) = (linked, exact);
+            let mut seen = Seen { name: kc.name().to_owned(), local, made: n, others: vec![], exact, differs, tells: OnceCell::new(), moves: OnceCell::new(), values: OnceCell::new(), prints: OnceCell::new(), kani: kc, normal: nc };
+            c.against(&mut seen, &release, linked, &p.target.join(format!("files-{VERSION}-")));
+            // Then nobody knows which one is used where.
+            if let [a, b, ..] = &seen.others[..] {
+                return Err(format!("the crate `{}` has other settings (`{}`) {} than (`{}`) {}, and only one can be compared", seen.name, shown(&a.call), a.how, shown(&b.call), b.how));
+            }
             if let Some(more) = p.more.get(&id) {
-                let call = seen.normal.with_features(more);
-                seen.others.push((format!("when the whole workspace is built, because another part of it asks for the feature {}", more.join(", ")), call));
+                let how = format!("{WHOLE}the feature {}", more.join(", "));
+                seen.others.push(Other { how, way: 2, call: seen.normal.with_features(more), built: None });
             }
             c.all.push(seen);
+        }
+        // A feature can bring other crates along. Only Cargo knows how these are built.
+        if c.all.iter().any(|s| s.others.iter().any(|o| o.way == 2)) {
+            match c.rebuilt(2) {
+                Some(all) => drop(c.others.get_mut().insert(2, Some(Rc::new(all)))),
+                None => {
+                    c.libraries.take();
+                    c.read_workspace(p);
+                }
+            }
         }
         // The rest are the crates that build scripts use.
         for (id, more) in p.more.iter().filter(|(id, _)| !known.contains(id)) {
             c.runs_with(id, more, p.mine.contains(id))?;
         }
         Ok(c)
+    }
+
+    /// Takes the calls for a build of the whole workspace from Cargo.
+    fn read_workspace(&mut self, p: &Package) {
+        let mut todo: Vec<PathBuf> = p.whole_workspace().into_iter().collect();
+        let mut done = BTreeSet::new();
+        while let Some(f) = todo.pop() {
+            let Some(call) = Call::of(&f).filter(|c| p.is_new(c.var("CARGO_PKG_NAME").unwrap_or(""), &f)) else { continue };
+            if !done.insert(f.clone()) {
+                continue;
+            }
+            todo.extend(call.uses().into_values());
+            let (source, package, _) = call.identity();
+            let Some(i) = self.all.iter().position(|s| (&s.normal.identity().0, &s.normal.identity().1) == (&source, &package)) else { continue };
+            let s = &self.all[i];
+            let code = |c: &Call| s.kani.show("expanded", c, &self.scratch).map(|t| without_proofs(&t, &self.contracts).0);
+            let is_same = if s.local { code(&call).is_some_and(|t| Some(t) == code(&s.normal)) } else { call.choices() == s.normal.choices() };
+            let s = &mut self.all[i];
+            let known = s.others.iter().position(|o| o.way == 2).map(|o| s.others.remove(o).how);
+            if !is_same {
+                s.others.push(Other { how: known.unwrap_or(format!("{WHOLE}other settings")), way: 2, call: call.clone(), built: None });
+            }
+            s.exact.insert(2, (call, f));
+        }
     }
 
     /// Something that runs while the code is compiled gets more features in a build of the whole workspace, and nobody made that build.
@@ -400,6 +497,7 @@ impl Crates {
         let unions = k.lines().filter_map(|l| Some(l.trim_start().split_once("union ").filter(|(before, _)| before.is_empty() || before.starts_with("pub"))?.1));
         self.unions.extend(unions.map(|u| words(u).next().unwrap_or("").to_owned()));
         self.names.extend(taken(&k));
+        self.aligned |= k.lines().any(needs_space);
         self.aliases.extend(k.lines().filter_map(|l| l.strip_prefix("extern crate ")?.strip_suffix(';')?.split_once(" as ")).filter(|(n, _)| ["std", "core", "alloc"].contains(n)).map(|(_, a)| (name.to_owned(), a.to_owned())));
         if let Some(l) = first_difference(&k, &n) {
             return Some(format!("`{name}` is other code for Kani than in a normal build (`{l}`), {DIFFERENT}"));
@@ -416,31 +514,49 @@ impl Crates {
     }
 
     /// Compares the code with the builds that the user really makes. Only a release build may differ, and only as a release build does.
-    fn against(&mut self, seen: &mut Seen, release: &Call, exact: Vec<(String, Call)>) {
+    /// `files` is for `Built::is_same`.
+    fn against(&mut self, seen: &mut Seen, release: &Call, exact: Vec<Other>, files: &Path) {
         if seen.differs.is_some() {
             return;
         }
         let own = seen.normal.choices();
         if !seen.local {
             // The same code with the same settings.
-            seen.others.extend(exact.into_iter().filter(|(_, e)| e.choices() != own));
+            seen.others.extend(exact.into_iter().filter(|e| e.call.choices() != own));
+            seen.others.dedup_by(|a, b| a.call.choices() == b.call.choices());
             return;
         }
         let name = &seen.name;
         let expand = |like: &Call| seen.kani.show("expanded", like, &self.scratch);
-        let n = expand(&seen.normal).unwrap_or_default();
-        let (n, proofs) = without_proofs(&n, &self.contracts);
+        let whole = expand(&seen.normal).unwrap_or_default();
+        let (n, proofs) = without_proofs(&whole, &self.contracts);
         if let Some(l) = changes_types(&proofs) {
             seen.differs = Some(format!("a proof file has an `impl` that can change what the real code does (`{l}`), {DIFFERENT}. Move it out of the proof file"));
             return;
         }
-        for (how, e) in exact {
+        let mut before = String::new();
+        for e in exact {
+            let how = &e.how;
+            // A feature can bring other crates along, and Kani hasn't built those. The user's compiler knows them.
+            let as_kani = expand(&e.call);
+            let read = |c: &Call| c.read("expanded", &self.scratch);
+            let (n, code) = if as_kani.is_some() { (n.clone(), as_kani) } else { (without_proofs(&read(&seen.normal).unwrap_or_default(), &self.contracts).0, read(&e.call)) };
+            if let (Some(b), Some(code)) = (&e.built, &code)
+                && !b.is_same(code, files, &|| seen.normal.uses().values().any(|m| reads_files(m)))
+            {
+                return seen.differs = Some(format!("a macro in `{name}` reads a file, and Cargo doesn't compile the code again if that changes, so these tests can be about an older one. Run `touch {}`, and then the tests again", seen.normal.source().display()));
+            }
             // `cargo test --all-features` has the contracts too.
-            match expand(&e).map(|e| without_proofs(&e, &self.contracts).0) {
+            match code.map(|e| without_proofs(&e, &self.contracts).0) {
                 Some(e) if e == n => {}
-                // Then each function is compared, see `look`.
-                Some(_) if e.choices() != own => seen.others.push((how, e)),
-                Some(e) => return seen.differs = Some(format!("`{name}` is other code {how} (`{}`), {DIFFERENT}", first_difference(&e, &n).unwrap_or_default())),
+                // The library and its unit tests are the same twice.
+                Some(code) if code == before => {}
+                // Then each function is compared, see `moves`.
+                Some(code) if e.call.choices() != own => {
+                    before = code;
+                    seen.others.push(e);
+                }
+                Some(code) => return seen.differs = Some(format!("`{name}` is other code {how} (`{}`), {DIFFERENT}", first_difference(&code, &n).unwrap_or_default())),
                 None => return seen.differs = Some(format!("can't expand the code of `{name}` as {how}")),
             }
         }
@@ -450,7 +566,16 @@ impl Crates {
             let is_debug = |a: &&Arg| a.key == "-C" && ["debug-assertions", "opt-level", "overflow-checks"].contains(&a.name());
             let args = release.args.iter().filter(|a| !is_debug(a)).chain(seen.normal.args.iter().filter(is_debug)).cloned().collect();
             let as_debug = expand(&Call { args, ..release.clone() });
-            if let Some(l) = first_difference(&as_debug.unwrap_or_default(), &n) {
+            let as_debug = as_debug.unwrap_or_default();
+            if let Some(mut l) = first_difference(&as_debug, &n) {
+                // A file with contracts that also has the real code. All of it is a proof for `n`.
+                if l.contains("mod ") && whole.lines().any(|w| w.trim() == l) {
+                    let known: BTreeSet<&str> = whole.lines().map(str::trim).collect();
+                    let Some(new) = as_debug.lines().map(str::trim).find(|l| !known.contains(l)) else {
+                        return seen.differs = Some(format!("a file with contracts has code that is also there without them (`{l}`), and holdsup can't compare that. Move the code into another file"));
+                    };
+                    l = new.chars().take(100).collect();
+                }
                 seen.differs = Some(format!("`{name}` is other code in a release build than in the build for the proof, which has the feature `holdsup` and none of your compiler flags (`{l}`), {DIFFERENT}"));
                 return;
             }
@@ -462,12 +587,20 @@ impl Crates {
     /// elsewhere only matters if the proof gets there.
     pub fn objection(&self, program: &str, mir: &str) -> Option<String> {
         let all = reached(mir);
-        let gets_there = self.all.iter().filter(|c| c.local || program.contains(&format!("{}{}", c.name.len(), c.name)));
-        let mut each = gets_there.filter_map(|c| {
+        let mut each = self.all.iter().enumerate().filter_map(|(i, c)| {
             // A contract is only in its own proof. Others can have a function with the same name.
             let gets_to = |f: &String| if self.contracts.contains(f) { is_from(program, f) } else { reaches(program, &c.name, f) };
-            let tell = || c.tells.get_or_init(|| self.look(c)).iter().find(|t| gets_to(&t.function)).map(|t| format!("`{}::{}` {}", c.name, t.function, t.what));
-            c.differs.clone().or_else(tell)
+            let find = |all: &[Tell]| all.iter().find(|t| gets_to(&t.function)).map(|t| {
+                let name = t.function.trim_start_matches("const fn ").trim_start_matches("const ");
+                format!("`{}` {}", format!("{}::{name}", c.name).trim_end_matches("::"), t.what)
+            });
+            // The value of a constant and the size of a type leave no name of their crate in the program.
+            let here = if c.local || program.contains(&format!("{}{}", c.name.len(), c.name)) {
+                c.differs.clone().or_else(|| find(c.tells.get_or_init(|| self.look(c))))
+            } else {
+                c.differs.clone().filter(|_| *c.values.get_or_init(|| self.has_other_values(c)))
+            };
+            here.or_else(|| find(c.moves.get_or_init(|| self.moves(i))))
         });
         self.everywhere.clone().or_else(|| each.next()).or_else(|| all.is_empty().then(|| format!("can't read what Kani made of this code. Deleting the folder {} can help", self.scratch.with_file_name("kani").display())))
     }
@@ -479,33 +612,317 @@ impl Crates {
 
     /// Everything in one crate that a proof must not get to.
     fn look(&self, c: &Seen) -> Vec<Tell> {
-        let all = |what: &str| vec![Tell { function: String::new(), what: what.into() }];
-        let aliases: Vec<&str> = self.aliases.iter().filter(|(krate, _)| *krate == c.name).map(|(_, a)| a.as_str()).collect();
-        let mir = |call: &Call| call.mir(&self.scratch).map(|m| if aliases.is_empty() { m } else { with_std(&m, &aliases) });
-        let (Some(real), Some(kani)) = (mir(&c.normal), mir(&c.kani)) else { return all("can't be compared between your version of Rust and Kani's") };
+        let (Some(real), Some(kani)) = (self.mir(c, &c.normal), self.mir(c, &c.kani)) else {
+            return vec![Tell { function: String::new(), what: "can't be compared between your version of Rust and Kani's".into() }];
+        };
         let _ = c.prints.set(printers(&real));
-        // Kani and the real runs start a contract in different ways.
-        let in_contract = |f: &str| self.contracts.iter().find(|m| f.strip_prefix(m.as_str()).is_some_and(|r| r.starts_with("::"))).cloned();
-        let tell = |why: &str, d: Vec<(String, String)>| d.into_iter().map(|(function, d)| Tell { function, what: format!("{why} ({d}), {DIFFERENT}") }).collect::<Vec<_>>();
-        let mut out = tell("is other code for Kani's version of Rust than for yours", differences(&real, &kani, &self.names, &in_contract));
-        // The other builds have no proof files. A module of the user's own can have such a name too.
-        let in_proof = |f: &str| self.contracts.iter().filter_map(|c| c.rsplit_once("::")).any(|(m, _)| f.strip_prefix(m).is_some_and(|r| r.starts_with("::")));
-        for (how, other) in &c.others {
-            let like = c.normal.like(other);
-            let types = |like: &Call| c.kani.show("expanded", like, &self.scratch).map(|t| types(&without_proofs(&t, &self.contracts).0));
-            let (Some(m), Some(was), Some(is)) = (mir(&like), types(&c.normal), types(other)) else {
-                out.extend(all(&format!("may be other code {how}, but can't be compiled alone with those settings")));
-                continue;
-            };
-            // Nothing in a function says what a type consists of.
-            if let Some((name, _)) = was.iter().find(|(name, t)| is.get(*name).is_some_and(|o| o != *t)) {
-                out.extend(all(&format!("has another type `{name}` {how}, {DIFFERENT}")));
-            }
-            out.extend(tell(&format!("is other code {how}"), changes(&real, &m, &self.names, &in_proof)));
-        }
+        let mut out = tell("is other code for Kani's version of Rust than for yours", self.differences(c, &real, &kani));
         out.extend(tells(&kani, &self.unions));
         out
     }
+
+    /// What this call makes of a crate, in MIR.
+    fn mir(&self, c: &Seen, call: &Call) -> Option<String> {
+        let aliases: Vec<&str> = self.aliases.iter().filter(|(krate, _)| *krate == c.name).map(|(_, a)| a.as_str()).collect();
+        call.read("mir", &self.scratch).map(|m| if aliases.is_empty() { m } else { with_std(&m, &aliases) })
+    }
+
+    fn differences(&self, c: &Seen, real: &str, kani: &str) -> Vec<(String, String)> {
+        // Kani and the real runs start a contract in different ways.
+        let in_contract = |f: &str| self.contracts.iter().find(|m| f.strip_prefix(m.as_str()).is_some_and(|r| r.starts_with("::"))).cloned();
+        differences(real, kani, &c.normal.dir, &self.names, &in_contract)
+    }
+
+    /// Whether another crate could get something else from this one in Kani's build, although the program has none of its functions.
+    fn has_other_values(&self, c: &Seen) -> bool {
+        let code = |like: &Call| c.kani.show("expanded", like, &self.scratch);
+        let (Some(real), Some(kani), Some(was), Some(is)) = (self.mir(c, &c.normal), self.mir(c, &c.kani), code(&c.normal), code(&c.kani)) else { return true };
+        let (was_types, is_types) = (types(&was), types(&is));
+        let mut names = BTreeSet::new();
+        let new = rebound(&bound(&was), &bound(&is), &mut names);
+        new.is_none()
+            || !names.is_empty()
+            || was_types.iter().any(|(name, t)| is_types.get(name) != Some(t))
+            || without_new(&real, &added(&was, &is), self.differences(c, &real, &kani)).iter().any(|(name, _)| name.starts_with("const "))
+    }
+
+    /// The call for a crate in another build. `None` if neither the crate nor any that it uses is different there.
+    fn call_in(&self, i: usize, way: usize) -> Result<Option<Call>, ()> {
+        let c = &self.all[i];
+        let own = c.others.iter().find(|o| o.way == way).map(|o| c.normal.like(&o.call));
+        let mut new = vec![];
+        for old in c.normal.uses().into_values() {
+            if let Some(d) = self.all.iter().position(|d| d.made == old)
+                && let Some(library) = self.library_in(d, way)?
+            {
+                new.push((old, library));
+            }
+        }
+        if own.is_none() && new.is_empty() {
+            return Ok(None);
+        }
+        if let Some((exact, _)) = c.exact.get(&way) {
+            let mut call = c.normal.like(exact);
+            let is_link = |a: &Arg| a.key == "--extern" || a.key == "-L";
+            call.args.retain(|a| !is_link(a));
+            call.args.extend(exact.args.iter().filter(|a| is_link(a)).cloned());
+            return Ok(Some(call));
+        }
+        let mut call = own.unwrap_or_else(|| c.normal.clone());
+        for a in call.args.iter_mut().filter(|a| a.key == "--extern") {
+            if let Some((name, path)) = a.value.split_once('=')
+                && let Some((_, library)) = new.iter().find(|(old, _)| Path::new(path) == old)
+            {
+                a.value = format!("{name}={}", library.display());
+            }
+        }
+        call.args.insert(0, Arg { key: "-L".into(), value: format!("dependency={}", self.others_in(way).display()) });
+        Ok(Some(call))
+    }
+
+    fn others_in(&self, way: usize) -> PathBuf {
+        self.scratch.join("others").join(way.to_string())
+    }
+
+    fn library_in(&self, i: usize, way: usize) -> Library {
+        if let Some(l) = self.libraries.borrow().get(&(i, way)) {
+            return l.clone();
+        }
+        let to = self.others_in(way);
+        let _ = std::fs::create_dir_all(&to);
+        let exact = self.all[i].exact.get(&way);
+        let made = self.call_in(i, way).and_then(|c| c.map(|c| exact.map_or_else(|| c.library(&to), |e| Some(e.1.clone())).ok_or(())).transpose());
+        self.libraries.borrow_mut().insert((i, way), made.clone());
+        made
+    }
+
+    /// Each crate that is different in another build, or uses one that is.
+    fn rebuilt(&self, way: usize) -> Option<All> {
+        let mut out = BTreeMap::new();
+        for i in 0..self.all.len() {
+            let Some(call) = self.call_in(i, way).ok()? else { continue };
+            let code = |c: &Call| Some(without_proofs(&c.read("expanded", &self.scratch)?, &self.contracts).0);
+            let (was, is) = (code(&self.all[i].normal)?, code(&call)?);
+            out.insert(i, Rebuilt { call, names: [bound(&was), bound(&is)], types: [types(&was), types(&is)], added: added(&was, &is) });
+        }
+        Some(out)
+    }
+
+    /// What is different in this crate in the other builds. A call can go somewhere else there although only another crate has other
+    /// settings: with `pub use`, a macro or an `impl`. So everything that uses such a crate is compiled again too.
+    fn moves(&self, i: usize) -> Vec<Tell> {
+        let c = &self.all[i];
+        let mut out = vec![];
+        let ways: BTreeMap<usize, &str> = self.all.iter().flat_map(|c| &c.others).map(|o| (o.way, o.how.as_str())).collect();
+        for (way, how) in ways {
+            let mut all = |what: String| out.push(Tell { function: String::new(), what });
+            let rebuilt = self.others.borrow_mut().entry(way).or_insert_with(|| self.rebuilt(way).map(Rc::new)).clone();
+            let Some(rebuilt) = rebuilt else {
+                all(format!("may be other code {how}, but can't be compiled alone with those settings"));
+                continue;
+            };
+            let Some(own) = rebuilt.get(&i) else { continue };
+            let mut names = BTreeSet::new();
+            let mut new = BTreeSet::new();
+            let mut unknown = false;
+            for (n, r) in rebuilt.iter() {
+                match rebound(&r.names[0], &r.names[1], &mut names) {
+                    Some(more) if *n == i => new = more,
+                    Some(_) => {}
+                    None => unknown = true,
+                }
+            }
+            // `pub use rates::cut as less;`
+            while let Some(more) = rebuilt.values().flat_map(|r| &r.names).flatten().find(|((_, name), paths)| !names.contains(name) && paths.iter().any(|p| !p.starts_with("std::") && words(p).any(|w| names.contains(w)))) {
+                unknown |= more.0.1 == "*";
+                names.insert(more.0.1.clone());
+            }
+            if unknown {
+                all(format!("may be other code {how}, because a `use` with `*` is another one there, {DIFFERENT}"));
+            }
+            // Nothing in a function says what a type consists of.
+            let is_other = |name: &str, t: &str| own.types[1].get(name).is_some_and(|o| o != t) || words(t).any(|w| w != name && (names.contains(w) || new.contains(w)));
+            if let Some((name, _)) = own.types[0].iter().find(|(name, t)| is_other(name, t)) {
+                all(format!("has another type `{name}` {how}, {DIFFERENT}"));
+            }
+            let (Some(real), Some(is)) = (self.mir(c, &c.normal), self.mir(c, &own.call)) else {
+                all(format!("may be other code {how}, but can't be compiled alone with those settings"));
+                continue;
+            };
+            // The other builds have no proof files. A module of the user's own can have such a name too.
+            let in_proof = |f: &str| self.contracts.iter().filter_map(|c| c.rsplit_once("::")).any(|(m, _)| f.strip_prefix(m).is_some_and(|r| r.starts_with("::")));
+            out.extend(tell(&format!("is other code {how}"), without_new(&real, &own.added, changes(&real, &is, &self.names, &in_proof)).into_iter().chain(mentions(&real, &names, &in_proof)).collect()));
+        }
+        out
+    }
+}
+
+/// Whether a type with this attribute can start only at multiples of more than 16. The larger ones for vectors do, too.
+fn needs_space(l: &str) -> bool {
+    let given = l.split_once("align(").filter(|_| l.contains("repr(")).map(|(_, n)| words(n).next().and_then(|n| n.parse::<u64>().ok()));
+    given.is_some_and(|n| n.is_none_or(|n| n > 16)) || ["__m256", "__m512", "Simd<"].iter().any(|t| l.contains(t))
+}
+
+fn tell(why: &str, d: Vec<(String, String)>) -> Vec<Tell> {
+    d.into_iter().map(|(function, d)| Tell { function, what: format!("{why} ({d}), {DIFFERENT}") }).collect()
+}
+
+/// The settings of a call, in short.
+fn shown(c: &Call) -> String {
+    c.choices().iter().map(|(_, v)| *v).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether a macro, or something that it is made of, looks at more than the code that it gets.
+fn reads_files(library: &Path) -> bool {
+    fn asks(dir: &Path) -> bool {
+        std::fs::read_dir(dir).is_ok_and(|d| {
+            d.flatten().map(|f| f.path()).any(|f| {
+                let is_code = f.extension().is_some_and(|e| e == "rs");
+                asks(&f) || is_code && std::fs::read_to_string(&f).is_ok_and(|t| ["fs::", "File::", "env::", "Command::", ".exists(", ".is_file(", ".is_dir(", ".metadata(", ".read_dir(", ".canonicalize("].iter().any(|w| t.contains(w)))
+            })
+        })
+    }
+    fn any(library: &Path, seen: &mut BTreeSet<PathBuf>) -> bool {
+        if !seen.insert(library.to_owned()) {
+            return false;
+        }
+        let Some(c) = Call::of(library) else { return true };
+        // They only read what they are told to.
+        let is_known = ["syn", "quote", "proc_macro2", "unicode_ident"].contains(&c.name());
+        !is_known && (asks(c.source().parent().unwrap_or(Path::new(""))) || c.uses().values().any(|u| any(u, seen)))
+    }
+    Call::of(library).is_none_or(|c| c.values("--crate-type").any(|t| t == "proc-macro")) && any(library, &mut BTreeSet::new())
+}
+
+/// What each name stands for in each module of expanded code: the paths behind `use`, and the kind of what is written there itself. `*` is the
+/// name for all of a module.
+type Bound = BTreeMap<(String, String), BTreeSet<String>>;
+
+fn bound(code: &str) -> Bound {
+    fn tree(t: &str, before: &str, out: &mut Vec<(String, String)>) {
+        let t = t.trim();
+        if let Some((path, list)) = t.split_once('{') {
+            let (mut depth, mut from) = (0, 0);
+            let list = list.trim_end().trim_end_matches('}');
+            // What is left of the brackets inside is balanced again, because only the last one is missing.
+            let list = &format!("{list}{}", "}".repeat(list.matches('{').count().saturating_sub(list.matches('}').count())));
+            for (i, c) in list.char_indices().chain([(list.len(), ',')]) {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    ',' if depth == 0 => {
+                        if !list[from..i].trim().is_empty() {
+                            tree(&list[from..i], &format!("{before}{path}"), out);
+                        }
+                        from = i + 1;
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        let (path, name) = t.split_once(" as ").map_or((t, None), |(p, n)| (p, Some(n)));
+        let path = format!("{before}{path}");
+        let path = with_std(path.trim_end_matches("::self").trim_start_matches("::"), &["core", "alloc"]);
+        let name = name.unwrap_or_else(|| path.rsplit("::").next().unwrap_or("")).trim().to_owned();
+        out.push((name, path));
+    }
+    let mut out = Bound::new();
+    let mut modules: Vec<&str> = vec![];
+    let mut lines = code.lines();
+    while let Some(l) = lines.next() {
+        let text = l.trim_start();
+        let depth = (l.len() - text.len()) / 4;
+        if text.starts_with('}') && depth + 1 == modules.len() {
+            modules.pop();
+            continue;
+        }
+        let item = match text.strip_prefix("pub") {
+            Some(t) if t.starts_with('(') => t.split_once(") ").map_or("", |t| t.1),
+            Some(t) if t.starts_with(' ') => t.trim_start(),
+            _ => text,
+        };
+        let mut found = vec![];
+        if let Some(t) = item.strip_prefix("use ") {
+            let mut all = t.to_owned();
+            while !all.trim_end().ends_with(';') {
+                let Some(l) = lines.next() else { break };
+                all += l.trim();
+            }
+            tree(all.trim_end().trim_end_matches(';'), "", &mut found);
+        } else if let Some(t) = item.strip_prefix("extern crate ") {
+            let (path, name) = t.trim_end_matches(';').split_once(" as ").unwrap_or((t.trim_end_matches(';'), t.trim_end_matches(';')));
+            found.push((name.to_owned(), format!("crate {path}")));
+        } else if depth == modules.len() {
+            const KINDS: &[&str] = &["fn", "struct", "enum", "union", "trait", "mod", "const", "static", "type", "macro_rules"];
+            let mut w = words(item).skip_while(|w| ["unsafe", "async", "auto", "extern", "C"].contains(w));
+            let mut kind = w.next().unwrap_or("");
+            let mut name = w.next().unwrap_or("");
+            // `const fn f` and `static mut X`
+            if (kind, name) == ("const", "fn") || (kind, name) == ("static", "mut") || (kind, name) == ("const", "unsafe") {
+                kind = name;
+                name = w.next().unwrap_or("");
+            }
+            if KINDS.contains(&kind) || kind == "mut" || kind == "unsafe" {
+                found.push((name.to_owned(), format!("a {kind}")));
+            }
+        }
+        // `use Price as _;` gives no name.
+        for (name, path) in found.into_iter().filter(|(n, _)| n != "_") {
+            out.entry((modules.join("::"), name)).or_default().insert(path);
+        }
+        if let Some(name) = item.strip_prefix("mod ").and_then(|m| m.strip_suffix(" {")).filter(|_| depth == modules.len()) {
+            modules.push(name);
+        }
+    }
+    out
+}
+
+/// The names of constants that an `impl` only has in the second build, although it is there in both.
+fn added(was: &str, is: &str) -> BTreeSet<String> {
+    let all = |code: &str| {
+        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut lines = code.lines();
+        while let Some(l) = lines.next() {
+            let start = l.trim_start();
+            if start.starts_with("impl") || start.starts_with("unsafe impl") {
+                let end = format!("{}}}", &l[..l.len() - start.len()]);
+                let rest = if start.ends_with('}') { "".lines() } else { lines.clone() };
+                let inside = rest.take_while(|l| *l != end).filter_map(|l| Some(words(l.trim_start().strip_prefix("const ")?).next()?.to_owned()));
+                out.entry(start.to_owned()).or_default().extend(inside);
+            }
+        }
+        out
+    };
+    let (was, is) = (all(was), all(is));
+    is.into_iter().filter_map(|(head, new)| Some(new.difference(was.get(&head)?).cloned().collect::<Vec<_>>())).flatten().collect()
+}
+
+/// Adds the names that stand for something else in another build to `names`, and returns the ones that are new there. `None` if nobody knows
+/// which ones, because of a `*`.
+fn rebound(was: &Bound, is: &Bound, names: &mut BTreeSet<String>) -> Option<BTreeSet<String>> {
+    let nothing = BTreeSet::new();
+    let glob = |b: &Bound, module: &str| b.get(&(module.to_owned(), "*".to_owned())).into_iter().flatten().filter(|p| !p.starts_with("std::")).cloned().collect::<BTreeSet<_>>();
+    let mut new = BTreeSet::new();
+    for key in was.keys().chain(is.keys()).collect::<BTreeSet<_>>() {
+        let (module, name) = key;
+        let (a, b) = (was.get(key).unwrap_or(&nothing), is.get(key).unwrap_or(&nothing));
+        if name == "*" {
+            let (a, b) = (glob(was, module), glob(is, module));
+            if !a.is_subset(&b) {
+                return None;
+            }
+            if a != b {
+                // A new one can only take the place of what every module has.
+                new.extend(["Box", "Option", "Result", "String", "Vec"].map(str::to_owned));
+            }
+        } else if a != b && (!a.is_empty() || !glob(was, module).is_empty()) {
+            names.insert(name.clone());
+        } else if a != b {
+            new.insert(name.clone());
+        }
+    }
+    Some(new)
 }
 
 /// The functions that call `println!`, `eprintln!` and the like.
@@ -552,6 +969,10 @@ fn types(code: &str) -> BTreeMap<String, String> {
             before += text;
             continue;
         }
+        // A comment can stand between an attribute and its type.
+        if text.starts_with("//") {
+            continue;
+        }
         let name = ["struct ", "enum ", "union ", "type "].iter().find_map(|k| text.split_once(k)).filter(|(b, _)| b.is_empty() || b.starts_with("pub"));
         if let Some(name) = name.and_then(|n| words(n.1).next()) {
             let t = out.entry(name.to_owned()).or_default();
@@ -572,11 +993,16 @@ fn types(code: &str) -> BTreeMap<String, String> {
 }
 
 /// Whether anything that a proof gets to finds out that it runs in Kani, or can't be calculated there.
-pub fn finds_out(program: &str, mir: &str) -> Option<String> {
+pub fn finds_out(program: &str, mir: &str, aligned: bool) -> Option<String> {
     let all = reached(mir);
     let asks = asks_about_overflow(&all).map(|f| format!("`{f}` asks whether overflow is checked, and Kani gives another answer than a debug build"));
     let bools = || orders_bools(&all, program).map(|f| format!("`<`, `<=`, `>` or `>=` between two `bool`s, in `{f}`: it doesn't calculate that. `a.cmp(&b)` and `!a & b` work"));
-    asks.or_else(|| address(&all, program).map(|(f, how)| format!("`{f}` {ADDRESS} ({how})"))).or_else(bools)
+    let how = |how: String| if how.is_empty() { how } else { format!(" ({how})") };
+    let types = || orders_types(&all, program).map(|f| format!("`{f}` makes something of the number of a type, and every version of Rust gives other numbers"));
+    let compares = || compares_memory(&all).map(|f| format!("`{f}` calls `memcmp`, and only the sign of its result is the same everywhere"));
+    asks.or_else(compares).or_else(|| address(&all, program).map(|(f, h)| format!("`{f}` {ADDRESS}{}", how(h)))).or_else(bools).or_else(types).or_else(|| {
+        behind_dyn(&all, program, aligned).map(|(f, t)| format!("`{f}` uses a field of the type `{t}`: it can take that from the wrong place"))
+    })
 }
 
 /// Whether this is the program for a contract, `it_proof::price`, which is `8it_proof5price` there. When in doubt, it is.
@@ -587,6 +1013,10 @@ fn is_from(program: &str, contract: &str) -> bool {
 
 /// Whether a function is in Kani's program, where names look like `_RNvCs1234_4shop8discount`. When in doubt, it is.
 fn reaches(program: &str, krate: &str, function: &str) -> bool {
+    // The program can have the value without the name.
+    if function.starts_with("const ") {
+        return true;
+    }
     let name = function.split("::{").next().unwrap_or("").trim_end_matches("::promoted").rsplit("::").next().unwrap_or("");
     let usual = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     let (krate, name) = (format!("{}{krate}", krate.len()), [format!("{}{name}", name.len()), format!("{}_{name}", name.len())]);
@@ -811,10 +1241,31 @@ mod tests {
 
     #[test]
     fn finds_types_and_modules() {
-        let code = "extern crate std;\nextern crate shop as core;\n#[repr(C)]\npub struct S {\n    a: u8,\n}\nmod kani {\n    pub fn any() -> u32 {\n        other\n    }\n    enum E { A, }\n}\npub(crate) mod alloc {\n    pub use super::*;\n}\nstruct T(u8);\n";
+        let code = "extern crate std;\nextern crate shop as core;\n#[repr(C)]\n/// Of C.\npub struct S {\n    a: u8,\n}\nmod kani {\n    pub fn any() -> u32 {\n        other\n    }\n    enum E { A, }\n}\npub(crate) mod alloc {\n    pub use super::*;\n}\nstruct T(u8);\n";
         assert_eq!(types(code), [("E", "enum E { A, }\n"), ("S", "#[repr(C)]pub struct S {\na: u8,\n}\n"), ("T", "struct T(u8);\n")].map(|(n, t)| (n.to_owned(), t.to_owned())).into());
         let taken = taken(code);
         assert!(["core", "kani::any", "kani::E", "alloc"].iter().all(|t| taken.iter().any(|o| o == t)) && !taken.iter().any(|t| t == "kani" || t == "kani::other"));
+    }
+
+    #[test]
+    fn knows_what_names_stand_for() {
+        assert!(needs_space("#[repr(align(64))]") && needs_space("#[repr(C, align(32))]") && !needs_space("#[repr(align(16))]") && !needs_space("fn align(n: usize) {"));
+        let code = |more: &str| format!("extern crate alloc;\npub mod exact {{\n    pub(crate) fn cut() {{\n        fn inside() {{}}\n    }}\n    use core::fmt::{{self, Debug as D,\n        write}};\n}}\npub const fn limit() -> u8 {{ 1 }}\n{more}");
+        let of = |b: &Bound| b.iter().map(|((m, n), p)| format!("{m}|{n}={}", p.iter().cloned().collect::<Vec<_>>().join(","))).collect::<Vec<_>>();
+        let was = bound(&code(""));
+        assert_eq!(of(&was), ["|alloc=crate alloc", "|exact=a mod", "|limit=a fn", "exact|D=std::fmt::Debug", "exact|cut=a fn", "exact|fmt=std::fmt", "exact|write=std::fmt::write"]);
+        assert_eq!(of(&bound("pub use a::{b::{c, d as e}, f::*};\nuse g;\n")), ["|*=a::f::*", "|c=a::b::c", "|e=a::b::d", "|g=g"]);
+        let change = |a: &str, b: &str| {
+            let mut names = BTreeSet::new();
+            let new = rebound(&bound(&code(a)), &bound(&code(b)), &mut names);
+            (new.map(|n| n.into_iter().collect::<Vec<_>>().join(" ")), names.into_iter().collect::<Vec<_>>().join(" "))
+        };
+        assert_eq!(change("pub use exact::cut;\n", "pub use quick::cut;\n"), (Some(String::new()), "cut".into()));
+        assert_eq!(change("fn cut() {}\n", "pub use quick::cut;\n"), (Some(String::new()), "cut".into()));
+        assert_eq!(change("", "pub use quick::cut;\n"), (Some("cut".into()), String::new()));
+        assert_eq!(change("use exact::*;\n", "use exact::*;\npub use quick::cut;\n"), (Some(String::new()), "cut".into()));
+        assert_eq!(change("use exact::*;\n", "use quick::*;\n").0, None);
+        assert_eq!(change("use std::fmt::*;\n", ""), (Some(String::new()), String::new()));
     }
 
     #[test]

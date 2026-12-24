@@ -4,7 +4,9 @@ set -eu
 lang=lua
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/../../library.sh"
-need lua luarocks busted
+# On Windows, LuaRocks makes a script for cmd.exe, and a shell only finds that with its ending.
+[ -z "$exe" ] || busted() { busted.bat "$@"; }
+need lua luarocks "busted${exe:+.bat}"
 
 (
   cp -r "$root/frontends/lua" "$dir/source"

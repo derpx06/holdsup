@@ -7,7 +7,7 @@ use backends::{Problem, Settings};
 use engine::runner::{Runner, RunnerCommand};
 use serde_json::Value as Json;
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -285,6 +285,17 @@ impl Package {
         !self.here.iter().any(|h| h == package) || start.is_some() && made >= start
     }
 
+    /// Which characters are letters, and their capitals, stands in tables that change once a year.
+    pub fn other_letters(&self, program: &str) -> Option<String> {
+        if !crate::mir::knows_letters(program) {
+            return None;
+        }
+        let source = self.target.join("letters.rs");
+        let same = std::fs::write(&source, "const _: () = assert!(matches!(char::UNICODE_VERSION, (17, 0, 0)));").is_ok()
+            && run(clean("rustc").args(["--crate-type=lib", "--emit=metadata", "--out-dir"]).arg(&self.target).arg(&source).current_dir(&self.dir)).is_ok_and(|o| o.status.success());
+        (!same).then(|| format!("letters outside of ASCII, for example in `is_alphabetic` or `to_uppercase`: it has Unicode 17, and your Rust {} has another version. The functions with `ascii` in their names work", self.rust))
+    }
+
     /// Builds the library, and a program that serves the contracts in it. `None` if it has no contracts.
     pub fn build(&mut self) -> Result<Option<RunnerCommand>, Problem> {
         let plain = |message: String| Problem { file: "Cargo.toml".into(), line: 1, message };
@@ -330,10 +341,14 @@ impl Package {
         let list: Vec<String> = (0..names.len()).map(|i| format!("c{i}()")).collect();
         let source = format!("extern crate code as _;\nunsafe extern \"Rust\" {{\n{declared}}}\nfn main() {{\n    holdsup::serve(&unsafe {{ [{}] }});\n}}\n", list.join(", "));
         std::fs::write(&main, source).map_err(|e| plain(format!("can't write {}: {e}", main.display())))?;
-        let deps = Path::new(&holdsup).parent().unwrap_or(Path::new("."));
         let mut c = clean("rustc");
         c.args(["--edition", "2021", "-o"]).arg(&out).arg(&main).args(["--extern", &format!("holdsup={holdsup}"), "--extern", &format!("code={lib}")]);
-        c.arg("-L").arg(format!("dependency={}", deps.display())).current_dir(&self.dir);
+        // Since Cargo 1.100, each library has a folder of its own.
+        let made = messages.iter().filter(|m| m["reason"] == "compiler-artifact").filter_map(|m| m["filenames"].as_array()).flatten().filter_map(Json::as_str);
+        for d in made.filter_map(|f| Path::new(f).parent()).collect::<BTreeSet<_>>() {
+            c.arg("-L").arg(format!("dependency={}", d.display()));
+        }
+        c.current_dir(&self.dir);
         // Libraries in other languages that the crate's dependencies build.
         for p in messages.iter().filter_map(|m| m["linked_paths"].as_array()).flatten().filter_map(Json::as_str) {
             c.args(["-L", p]);
@@ -494,6 +509,13 @@ impl Package {
             return Err(format!("the package doesn't compile in {how} without the feature `holdsup`, so nothing shows that it is the same code there"));
         }
         self.noted(&messages(&o)).ok_or_else(|| format!("Cargo did not say what {how} consists of"))
+    }
+
+    /// The library of this package in a build of the whole workspace. Another part of it doesn't have to compile.
+    pub fn whole_workspace(&self) -> Option<PathBuf> {
+        let mut c = self.cargo(false);
+        c.args(["check", "--workspace", "--keep-going", "--message-format", "json", "--target-dir"]).arg(self.target.join("release")).args(self.features_with(""));
+        self.noted(&messages(&run(&mut c).ok()?))
     }
 
     /// Cargo, with `rustc.sh` around the compiler, see `same.rs`. `proof` is for the builds that a proof is made from.

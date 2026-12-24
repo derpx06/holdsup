@@ -37,7 +37,7 @@ internal class JsonReader(private val s: String) {
         }
         else -> {
             val start = at
-            while (at < s.length && s[at] !in ",]} ") at++
+            while (at < s.length && s[at] !in ",]}" && !s[at].isWhitespace()) at++
             when (val word = s.substring(start, at)) {
                 "null" -> null
                 "true" -> true

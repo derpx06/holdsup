@@ -49,5 +49,5 @@ proof files next to the code, and run as ordinary tests.
 - `check [PATH]`: all contracts, without a test runner. `--changed`: only what your edits affect. `--try`: run functions that can't be read on many
   inputs. `--accept TESTED`: let those pass. In JavaScript, TypeScript and Python, each `BROKEN` rule leaves a small test in `.holdsup/repro/`, which you can copy to your tests
 - `explain ID`: more about one result
-- `strength [PATH]`: which bugs the contracts would miss. Its answers are `STRONG`, `WEAK`, `UNDECIDED` and `SKIPPED`
+- `strength [PATH]`: which bugs the contracts would miss. Its answers are `STRONG`, `WEAK`, `UNDECIDED` and `SKIPPED`. `UNDECIDED` can also mean that there was no time for all bugs
 - `doctor`: what is missing on this machine

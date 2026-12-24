@@ -48,8 +48,8 @@ A test that passes covers all 1,000,002,000,001 combinations. The whole run take
 of their own.
 
 > **Status: in development, not ready for real use yet.** holdsup is attacked again and again to find a `PROVEN` that isn't true. The last
-> complete round found some in each language that can be proven, a few of them in ordinary code. Those of Rust, C and C++ are still being
-> fixed. [docs/SOUNDNESS.md](docs/SOUNDNESS.md) lists every such mistake so far. Linux is tested the most. The tests on Windows and macOS
+> complete round found some in each language that can be proven, a few of them in ordinary code. They are fixed, except for a few rare
+> ones, and the next round is still to come. [docs/SOUNDNESS.md](docs/SOUNDNESS.md) lists every such mistake so far, also the open ones. Linux is tested the most. The tests on Windows and macOS
 > run on GitHub, and some of them still fail.
 >
 > Nothing is published on npm, PyPI or anywhere else yet. holdsup proves small, pure functions well: prices, limits, permissions,

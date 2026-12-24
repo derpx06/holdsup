@@ -1,4 +1,5 @@
-// holdsup: -std=gnu23
+// holdsup: -std=gnu2x
+// The name that older compilers have for gnu23, and newer ones too.
 #include <holdsup.h>
 
 // CBMC reads `100'000'000` as 0, in the code and in the ranges.

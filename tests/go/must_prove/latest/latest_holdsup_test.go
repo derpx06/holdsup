@@ -18,3 +18,5 @@ var _ = holdsup.Contract(Line.Plus[int8], holdsup.Spec{
 })
 
 var _ = holdsup.Contract(corner, holdsup.Spec{Inputs: holdsup.Inputs{"x": holdsup.Any()}, Ensures: holdsup.Rules{"same": func(r, x int8) bool { return r == x }}})
+
+var _ = holdsup.Contract(passed, holdsup.Spec{Inputs: holdsup.Inputs{"x": holdsup.Int(0, 9)}, Ensures: holdsup.Rules{"true in Go": func(r int, x int) bool { return r == x }}})

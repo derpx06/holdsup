@@ -119,6 +119,9 @@ function firstTwo([a = "", ...more]: string[]): string {
 function same(k: Name): Name {
   return k;
 }
+function swapped(r: Record<"a" | "b", number>): Record<"a" | "b", number> {
+  return { a: r.b, b: r.a };
+}
 function keep<T>(x: T): T {
   return x;
 }
@@ -322,6 +325,8 @@ class Writer {
       // `around` is at work twice here, with two different `x`.
       [2, () => `around((g) => around((h) => g() * 2 + h(), ${n()}), ${n()})`],
       [2, () => `[${n()}, 0, ${n()}, ${this.expr(s, "opt", d)}].filter(Boolean).length`],
+      [2, () => `[${this.expr(s, "bool", d)} && ${n()}, ${n()}, ${this.expr(s, "bool", d)} && ${this.expr(s, "opt", d)}, false].filter(Boolean).length`],
+      [2, () => `swapped({ a: ${n()}, b: ${n()} })${this.r.pick([".a", ".b", `[${this.expr(s, "bool", d)} ? "a" : "b"]`])}`],
       [2, () => `sumBy(${this.many(s, d)}${this.r.chance(0.5) ? `, ${this.callback(s, "num", ["num"], d)}` : ""})`],
       ...(items ? [[1, () => `sumBy(${items}, (x) => x.n)`], [2, () => `[...${items}].sort((a, b) => ${this.r.pick(["a.n - b.n", "Number(a.on) - Number(b.on)", "(a.on ? 1 : 0) - (b.on ? 1 : 0) || b.n - a.n"])}).reduce((sum, x) => sum * 2 + x.n, 1)`.replace(/Number\((\w\.on)\)/g, "($1 ? 1 : 0)")]] : []),
       [1, () => `((${this.expr(s, "opt", d)} as number) + 1)`],
@@ -584,6 +589,7 @@ class Writer {
       [2, () => `(${this.expr(s, "bool", d)} ? ${t()} : ${t()})`],
       [2, () => `(${this.said(s, d)} || ${this.known()})`],
       [2, () => `[${this.r.pick([() => `${w()}, 1, ${w()}`, () => `${t()}, ${t()}`, () => `maybe(${w()}), 2`])()}].join(${this.r.pick(["", '""', '"-"', '", "'])})`],
+      [2, () => `[${t()}, ${this.expr(s, "bool", d)} && ${t()}, ${this.expr(s, "bool", d)} ? ${t()} : ${this.r.pick(["null", "false", "undefined"])}${this.r.pick(["", ", false", `, ${this.expr(s, "bool", d)} && ${this.expr(s, "bool", d)} && ${t()}`])}].filter(Boolean).join(${this.r.pick(['" "', '""', '"-"'])})`],
       [1, () => `pickyList(${w()}).map(${this.r.pick(["String", '(x) => String(x).padStart(2, "0")', "(x) => x + 1"])}).join(${this.r.pick(['"-"', '", "'])})`],
       [1, () => `[1, ${w()}].reduce((all, x) => all + x, ${this.known()})`],
       [1, () => `firstTwo([${this.r.pick(["", t(), `${t()}, ${t()}, ${t()}`])}])`],
@@ -1107,6 +1113,13 @@ class Writer {
   result(s, d) {
     if (s.returns === "list" && s.own?.length && this.r.chance(0.9)) return this.r.chance(0.2) ? `${s.own[0]}.sort(${this.order(s, 1)})` : s.own[0];
     if (s.returns === "item" && s.ownItem?.length && this.r.chance(0.9)) return s.ownItem[0];
+    // The array is changed here, and something else in the same line can see that.
+    const own = ["num", "text"].includes(s.returns) && s.own?.length && this.r.chance(0.5) && this.use(s, "own");
+    if (own) {
+      const all = `${own}.${this.r.chance(0.5) ? "reverse()" : `sort(${this.order(s, 1)})`}`;
+      if (s.returns === "text") return this.r.pick([`${all}.join("-")`, `${all}.map((x) => (x > 1 ? "b" : "a")).join("")`, `${own}.join("") + ${all}.join("")`]);
+      return this.r.pick([`(${all}[0] ?? 7)`, `${all}.reduce((a, b) => a * 2 + b, 1)`, `${all}.length`, `(${own}[0] ?? 7) + (${all}[0] ?? 7)`, `(${all}[0] ?? 7) - (${own}[0] ?? 7)`]);
+    }
     return this.expr(s, s.returns, d);
   }
 }
@@ -1223,7 +1236,10 @@ function makeFunction(w, name, size, small, js) {
   for (let i = 0; i < 1 + r.below(size); i++) body.push(...w.statement(top, small ? 1 : 2));
   // Overloads that promise too much, under other names. The contract must see past them.
   const overload = params.every((p) => /^x\d\??:/.test(p) && !p.includes(" = ")) && r.chance(0.2) ? [`export function ${name}(${params.join(", ").replace(/x(\d)/g, "other$1")}): ${{ num: "0", bool: "true", name: '"a"' }[s.returns] ?? TYPES[s.returns]};`] : [];
-  const text = [...overload, `export function ${name}(${params.join(", ")}): ${TYPES[s.returns]} {`, ...w.indent(body), `  return ${w.result(top, 2)};`, "}"];
+  // Every name is new, so `var` is often the same as `let`, but not around a loop or a function.
+  const old = r.chance(0.15);
+  const lines = w.indent(body).map((l) => (old ? l.replace(/\b(let|const) (?!\w+: any\b)/g, (all) => (r.chance(0.5) ? "var " : all)) : l));
+  const text = [...overload, `export function ${name}(${params.join(", ")}): ${TYPES[s.returns]} {`, ...lines, `  return ${w.result(top, 2)};`, "}"];
   return { name, text: text.join("\n"), inputs, returns: s.returns };
 }
 

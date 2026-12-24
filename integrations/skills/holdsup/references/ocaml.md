@@ -25,13 +25,12 @@ let () =
 - If the code needs packages, name them, as in dune's `libraries`: `HOLDSUP_PACKAGES="zarith str" dune test`, and the same for `holdsup check`. It needs `ocamlfind`
 - Keep proof files out of dune's modules: in a folder of their own without a `dune` file, such as `contracts/`
 
-For the tests, add `holdsup` and `alcotest` to the dependencies, and this:
+For the tests, add `holdsup` to the dependencies, and this:
 
 ```ocaml
 (* test/contracts.ml, with this in test/dune:
-   (test (name contracts) (modules contracts) (deps (universe)) (libraries holdsup alcotest)) *)
-let rules = Holdsup.check_contracts [ "contracts" ]
-let () = Alcotest.run "contracts" [ ("rules", List.map (fun (id, verify) -> Alcotest.test_case id `Quick verify) rules) ]
+   (test (name contracts) (modules contracts) (deps (universe)) (libraries holdsup)) *)
+let _ = Holdsup.check_contracts [ "contracts" ] (* raises unless every rule passes *)
 ```
 
 Paths start at the project's folder. Run `dune test`. **Without `(deps (universe))`, dune shows an old result after the code has changed.**

@@ -33,7 +33,11 @@ export const NULL = { k: "null" };
 export const NEVER = { k: "never" };
 export const TEXT = { k: "text" };
 export const only = (value) => ({ k: "only", value });
-export const option = (of, absent, gone = false) => ({ k: "option", of, absent, ...(gone && { gone }) });
+/** `of`, or `absent`. Something that is `undefined` by itself can't be this as well: the two would be one value in JavaScript, and two here. */
+export const option = (of, absent, gone = false) => {
+  if (parts(of)[absent]) throw new Refuse(undefined, `something that is always \`${absent}\` is not supported here, because holdsup could take it for a value that is there`);
+  return { k: "option", of, absent, ...(gone && { gone }) };
+};
 /** The type that a field has for who reads it. */
 export const readType = (t) => (t.gone ? option(t.of, t.absent) : t);
 
@@ -63,7 +67,7 @@ export function sameType(a, b) {
     case "record":
       return a.fields.length === b.fields.length && a.fields.every(([n, t], i) => n === b.fields[i][0] && sameType(t, b.fields[i][1]));
     case "enum":
-      return a.values.join("\0") === b.values.join("\0");
+      return a.values.length === b.values.length && a.values.every((v, i) => v === b.values[i]);
     case "only":
       return Object.is(a.value, b.value);
     case "union":
@@ -109,7 +113,8 @@ export function union(types, node) {
     return f?.k === "only" ? String(f.value) : f?.values?.length === 1 ? f.values[0] : undefined;
   };
   const tagged = all[0].fields.map(([name]) => different(all.map((t) => tag(t, name)))).find(Boolean);
-  const names = tagged ?? (different(all.map((t) => t.fields.map((f) => f[0]).join(", "))) || all.map(show));
+  const names = tagged ?? (different(all.map((t) => t.fields.map((f) => f[0]).join(", "))) || different(all.map(show)));
+  if (!names) throw new Refuse(node, "a union of objects whose names look alike is not supported");
   return { k: "union", variants: names.map((n, i) => [n, all[i]]).sort(([a], [b]) => (a < b ? -1 : 1)) };
 }
 
@@ -126,6 +131,7 @@ export function toVir(t) {
     case "text":
       return TEXT_VIR;
     case "array":
+      if (t.of.k === "undefined") throw new Refuse(undefined, "a list of `undefined` is not supported");
       return { array: { elem: toVir(t.of), max: CAPACITY } };
     case "record":
       return { record: t.fields.map(([n, f]) => [n, toVir(f)]) };
@@ -249,7 +255,9 @@ export function fromTs(checker, type, node, given = new Map(), depth = 0) {
     const fields = checker.getPropertiesOfType(type).flatMap((p) => {
       checkName(p.name, node);
       const decls = p.getDeclarations() ?? [];
-      if (!decls.length || !decls.every((d) => plain.includes(d.kind)) || decls.some((d) => d.getSourceFile().hasNoDefaultLib)) {
+      // The fields of `Record<"a" | "b", T>` are written down nowhere.
+      const listed = !decls.length && type.objectFlags & ts.ObjectFlags.Mapped;
+      if (!(decls.length || listed) || !decls.every((d) => plain.includes(d.kind)) || decls.some((d) => d.getSourceFile().hasNoDefaultLib)) {
         refuse(`the type \`${checker.typeToString(type)}\``);
       }
       const own = checker.getTypeOfSymbolAtLocation(p, node);

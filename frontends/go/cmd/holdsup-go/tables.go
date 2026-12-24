@@ -60,12 +60,18 @@ func (q *pkg) table(obj *types.Var) *table {
 	return nil
 }
 
-// isData says whether an expression is only made of constants.
+// isData says whether an expression is only made of constants and functions.
 func isData(info *types.Info, e ast.Expr) bool {
 	if info.Types[e].Value != nil {
 		return true
 	}
 	switch e := e.(type) {
+	case *ast.FuncLit:
+		return true
+	case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr:
+		_, id := name(e)
+		_, ok := info.Uses[id].(*types.Func)
+		return ok
 	case *ast.ParenExpr:
 		return isData(info, e.X)
 	case *ast.KeyValueExpr:
@@ -180,7 +186,7 @@ func holdsLists(t types.Type) bool {
 		return true
 	}
 	switch u := t.Underlying().(type) {
-	case *types.Basic:
+	case *types.Basic, *types.Signature:
 		return false
 	case *types.Array:
 		return holdsLists(u.Elem())

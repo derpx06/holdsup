@@ -94,11 +94,15 @@ type lowerer struct {
 	root      string
 	decls     map[*types.Func]*decl
 	done      map[*types.Func][]*entry
+	given     map[string]string // of all projects
 	names     map[string]int
 	functions []E
 	refusals  []E
 	strings   *stringSet
 	helpers   map[string]string
+	funcs     map[string]*funcs
+	round     int  // counts the contracts
+	texts     bool // whether strings are texts now, see texts.go
 	count     int
 	// The compiler may turn x*y + z into one operation that rounds once.
 	fuses bool
@@ -107,16 +111,22 @@ type lowerer struct {
 
 // entry is a translated function, or one whose signature could be translated.
 type entry struct {
-	name   string
-	targs  []types.Type
-	params []param
-	result *T
+	name  string
+	targs []types.Type
+	texts bool
+	// For which contract this was, and whether that matters.
+	round    int
+	hasFuncs bool
+	params   []param
+	result   *T
 	// Why it can't even be called.
 	failed *refusal
 	// What can't be known from the code. True if it is about the size of a type.
 	notes map[string]bool
 	calls []*entry
 	loops bool
+	// Whether something in it needs strings to be texts.
+	wantsTexts bool
 	// Whether the only slice in the result is one that the function made itself.
 	own bool
 	// Calls for which Go leaves open whether something that can panic comes first.
@@ -160,6 +170,14 @@ func (lw *lowerer) place(pos token.Pos) (string, int) {
 }
 
 func (lw *lowerer) relative(file string) string {
+	rest := ""
+	for name := file; name != filepath.Dir(name); name = filepath.Dir(name) {
+		if dir := lw.given[name]; dir != "" {
+			file = dir + rest
+			break
+		}
+		rest = strings.TrimPrefix(file, filepath.Dir(name))
+	}
 	// The engine calls `../sub/a.go` that, and compares the names.
 	if rel, ok := strings.CutPrefix(file, lw.root+string(filepath.Separator)); ok {
 		file = rel
@@ -242,7 +260,7 @@ func (lw *lowerer) function(obj *types.Func, targs []types.Type, at ast.Node) *e
 		panic(refusal{at.Pos(), fmt.Sprintf("`%s` is not supported", obj.FullName())})
 	}
 	for _, en := range lw.done[obj] {
-		if slices.EqualFunc(en.targs, targs, types.Identical) {
+		if en.texts == lw.texts && (en.round == lw.round || !en.any(func(c *entry) bool { return c.hasFuncs })) && slices.EqualFunc(en.targs, targs, types.Identical) {
 			return en
 		}
 	}
@@ -255,7 +273,7 @@ func (lw *lowerer) function(obj *types.Func, targs []types.Type, at ast.Node) *e
 	if lw.names[name]++; lw.names[name] > 1 {
 		name = fmt.Sprintf("%s.%d", name, lw.names[name])
 	}
-	en := &entry{name: name, targs: targs, notes: map[string]bool{}}
+	en := &entry{name: name, targs: targs, texts: lw.texts, round: lw.round, notes: map[string]bool{}}
 	lw.done[obj] = append(lw.done[obj], en)
 	sig := obj.Signature()
 	tparams := slices.Concat(slices.Collect(sig.RecvTypeParams().TypeParams()), slices.Collect(sig.TypeParams().TypeParams()))
@@ -294,6 +312,7 @@ func (lw *lowerer) function(obj *types.Func, targs []types.Type, at ast.Node) *e
 	why := catch(d.fn, func() {
 		lw.emit(en, file, line, b.inside(sig, d.fn.Body))
 	})
+	en.wantsTexts = why.wantsTexts()
 	if inGo[obj.Pkg().Path()] {
 		en.failed = why
 		en.loops = false // Go's own functions always end
@@ -436,7 +455,7 @@ func (b *body) isNil(e ast.Expr) bool {
 // as translates e where Go wants a value of type t.
 func (b *body) as(e ast.Expr, t *T) E {
 	if b.isNil(e) {
-		if t.k != kSlice && t.k != kError {
+		if t.k != kSlice && t.k != kError && t.k != kFunc {
 			b.refuse(e, "`nil` is not supported here")
 		}
 		return b.zero(t)
@@ -464,6 +483,15 @@ func (b *body) constant(v constant.Value, t *T, at ast.Node) value {
 			b.refuse(at, notText, s)
 		}
 		return value{e: b.str(s), t: t}
+	case kText:
+		s := constant.StringVal(v)
+		if !utf8.ValidString(s) {
+			b.refuse(at, notText, s)
+		}
+		if len(s) > textMost {
+			b.refuse(at, "a string of more than %d bytes can't be put together with others yet", textMost)
+		}
+		return value{e: b.written(s), t: t}
 	}
 	b.refuse(at, "this constant is not supported")
 	return value{}
@@ -496,7 +524,7 @@ func (b *body) expr(e ast.Expr) value {
 	case *ast.CompositeLit:
 		return b.composite(e)
 	case *ast.FuncLit:
-		b.refuse(e, "a function used as a value is not supported yet")
+		return b.literal(e, b.keep(e, "func"))
 	case *ast.StarExpr:
 		b.refuse(e, "pointers are not supported yet")
 	case *ast.TypeAssertExpr:
@@ -508,20 +536,23 @@ func (b *body) expr(e ast.Expr) value {
 
 func (b *body) ident(e *ast.Ident) value {
 	obj := b.info.ObjectOf(e)
+	if builder(obj) {
+		b.refuse(e, onlyBuilder)
+	}
 	if v, ok := b.vars[obj]; ok {
 		if b.changed[obj] && v.t.k == kSlice {
 			b.checkShared(e)
 		}
 		return value{e: variable(v.name), t: v.t}
 	}
-	if b.kept[obj] != nil {
-		b.refuse(e, "a function used as a value is not supported yet")
+	if k := b.kept[obj]; k != nil {
+		return b.literal(k.lit, k)
 	}
 	switch obj := obj.(type) {
 	case *types.Var:
 		return b.packageVar(e, obj)
 	case *types.Func:
-		b.refuse(e, "a function used as a value is not supported yet")
+		return b.named(e)
 	}
 	b.refuse(e, "`%s` is not supported here", e.Name)
 	return value{}
@@ -767,12 +798,12 @@ func (b *body) binary(at ast.Node, o token.Token, x, y ast.Expr) value {
 			}
 			v := b.expr(x)
 			switch v.t.k {
-			case kError:
+			case kError, kFunc:
 				e = E{"is": "nil", "of": v.e}
 			case kSlice:
 				e = cond(op("int.eq", E{"len": v.e}, integer(0)), E{"gap": "whether an empty slice is `nil` isn't known here. Use `len`", "type": "bool"}, no)
 			default:
-				b.refuse(at, "comparing with `nil` is only supported for `error` and slices")
+				b.refuse(at, "comparing with `nil` is only supported for `error`, slices and functions")
 			}
 		} else {
 			l, r := b.expr(x), b.expr(y)
@@ -809,7 +840,7 @@ func (b *body) combine(at ast.Node, o token.Token, l, r value, y ast.Expr) value
 		}
 		return value{e: op("bv."+arithmetic[o], l.e, r.e), t: l.t}
 	case kFloat:
-		if (o == token.MUL || o == token.QUO) && !b.rounded(at) {
+		if (o == token.MUL || o == token.QUO && !b.staysQuotient(at, y)) && !b.rounded(at) {
 			// Go turns x/8 into x*0.125, also if it only finds out later that it is always 8.
 			b.en.note("the program is built for amd64 below GOAMD64=v3, where Go never fuses x*y + z or x/8 + z into one operation")
 			if b.fuses {
@@ -817,11 +848,36 @@ func (b *body) combine(at ast.Node, o token.Token, l, r value, y ast.Expr) value
 			}
 		}
 		return value{e: op("f64."+arithmetic[o], l.e, r.e), t: l.t}
-	case kString:
-		b.refuse(at, "building a string is not supported")
+	case kString, kText:
+		b.wantTexts(at)
+		return asText(b.glue(at, l.e, r.e))
 	}
 	b.refuse(at, "this operator is not supported here")
 	return value{}
+}
+
+// staysQuotient says whether Go never makes a product of x / y, so that there is nothing to fuse, also where the function is inlined. It only
+// does so for a constant y of which it can write down 1/y exactly (`reciprocalExact64` in its generic.rules), and works out constant / constant.
+func (b *body) staysQuotient(at ast.Node, y ast.Expr) bool {
+	number := func(e ast.Expr) constant.Value {
+		v := b.info.About(e).Value
+		if call, ok := ast.Unparen(e).(*ast.CallExpr); ok && v == nil && len(call.Args) == 1 && b.info.About(call.Fun).IsType() {
+			v = b.info.About(call.Args[0]).Value // T(2) isn't a constant if T is a type parameter.
+		}
+		if v == nil {
+			return nil
+		}
+		return constant.ToFloat(v)
+	}
+	if whole, ok := at.(*ast.BinaryExpr); ok && number(whole.X) != nil {
+		return true
+	}
+	if v := number(y); v != nil {
+		by, _ := constant.Float64Val(v)
+		part, _ := math.Frexp(by)
+		return math.Abs(part) != 0.5
+	}
+	return false
 }
 
 // rounded says whether a conversion stands directly around the expression that rules out fusing it. One to `uint64` may subtract 2^63 first.
@@ -859,6 +915,15 @@ func (v value) int() E {
 }
 
 func (b *body) less(o token.Token, l, r value, at ast.Node) E {
+	if l.t.k == kString || l.t.k == kText {
+		b.wantTexts(at)
+		if o == token.LSS || o == token.GEQ {
+			before := b.text(at, "before", "", l.e, r.e)
+			return map[bool]E{true: before, false: not(before)}[o == token.LSS]
+		}
+		before := b.share(l.e, func(x E) E { return b.text(at, "before", "", r.e, x) })
+		return map[bool]E{true: before, false: not(before)}[o == token.GTR]
+	}
 	if l.t.k != kInt && l.t.k != kFloat || !same(l.t, r.t) {
 		b.refuse(at, "comparing the order of these values is not supported")
 	}
@@ -910,6 +975,8 @@ func (b *body) equal(l, r value, at ast.Node) E {
 			return E{"is": s, "of": r.e}
 		}
 		return E{"call": "same$string", "args": []E{l.e, r.e}}
+	case kText:
+		return b.sameText(at, l.e, r.e)
 	case kStruct, kArray:
 		return b.share(l.e, func(x E) E {
 			return b.share(r.e, func(y E) E {

@@ -171,7 +171,7 @@ function has(v, t) {
   }
 }
 
-/** A result for the engine. Its type says what can't be seen: which kind of object it is, as the engine calls it. With `shown`, it is for people, and a text stays one. */
+/** A result for the engine. Its type says what can't be seen: which kind of object it is, as the engine calls it. With `shown`, it is for people, and a text has its name. */
 function encode(v, t, shown = false) {
   if (t?.k === "option") return v === null || v === undefined ? null : encode(v, t.of, shown);
   if (t?.k === "only" && is(v, t.value)) return nameOf(v);
@@ -189,7 +189,7 @@ function encode(v, t, shown = false) {
     case "boolean":
       return v;
     case "string":
-      return t?.k !== "text" ? nameOf(v) : shown ? v.toWellFormed() : Array.from({ length: v.length }, (_, i) => v.charCodeAt(i));
+      return t?.k !== "text" || shown ? nameOf(v) : Array.from({ length: v.length }, (_, i) => v.charCodeAt(i));
     case "object":
       if (v === null) return null;
       // A hole reads as `undefined`, so visit every index.

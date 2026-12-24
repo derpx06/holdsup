@@ -33,8 +33,11 @@ type gen struct {
 	results       []string
 	named         bool // whether they have names
 	budget        int
-	lits          []string          // calls of function literals, in slices.go
+	lits          []string // calls of function literals, in slices.go
+	texts         []string // variables with a text, and a function on texts, in texts.go
+	function      string
 	shares        bool              // this function may be refused
+	joins         bool              // as this one, for a product that Go may join with a sum
 	params        map[string]string // names for types that this function takes as type parameters
 }
 
@@ -65,6 +68,8 @@ import (
 	"math"
 	"math/bits"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 var _ = math.Pi
@@ -358,6 +363,7 @@ func (g *gen) once(most int, product string) string {
 	if fuses && g.Intn(most) > 0 {
 		return fmt.Sprintf(g.of("float64(%s)", "math.Abs(float64(%s))", "-(float64(%s))"), product)
 	}
+	g.joins = fuses
 	return product
 }
 
@@ -764,12 +770,16 @@ func (g *gen) compound(t string) string {
 			return "float64(" + g.solid(g.of(ints...)) + ")"
 		case 4:
 			return g.of("math.Inf("+g.expr("int")+")", "math.NaN()", x)
-		case 5:
+		case 5, 6: // Often enough that run.sh finds each of these kinds for every seed.
 			// The compiler makes the first ones products.
 			if g.Intn(2) == 0 {
 				// Halves of the smallest number. Rounding them once or twice makes a difference for every second one.
 				tiny := func() string { return "float64(" + g.solid(g.of("int8", "uint8", "int16")) + ") / 0x1p1000 / 0x1p75" }
 				return "(" + g.once(4, tiny()) + g.of(" + ", " - ") + "float64(" + tiny() + "))"
+			}
+			if g.Intn(2) == 0 {
+				// These stay quotients, so that there is nothing to round once.
+				return "(" + g.of(x+" / 3", x+" / 0x1.0000000000001p3", "1 / "+x, "-0.5 / "+x) + g.of(" + ", " - ") + g.expr(t) + ")"
 			}
 			return "(" + g.once(4, x+g.of(" / 2", " / 8", " / -0.5", " / 0x1p-1000", " * 0.25", " * 2", " / 3")) + g.of(" + ", " - ") + g.expr(t) + ")"
 		}
@@ -1570,12 +1580,12 @@ func main() {
 		lang = strings.TrimPrefix(version.Lang(runtime.Version()), "go")
 	}
 	var proofs strings.Builder
-	proofs.WriteString("//go:build holdsup\n\npackage fuzz\n\nimport (\n\t\"holdsup\"\n\t\"errors\"\n\t\"fmt\"\n\t\"math\"\n\t\"math/bits\"\n\t\"cmp\"\n\t\"slices\"\n)\n\nvar _, _, _, _ = math.Pi, errors.New, fmt.Errorf, bits.Len\nvar _, _ = cmp.Less[int], slices.Max[[]int]\n")
+	proofs.WriteString("//go:build holdsup\n\npackage fuzz\n\nimport (\n\t\"holdsup\"\n\t\"errors\"\n\t\"fmt\"\n\t\"math\"\n\t\"math/bits\"\n\t\"cmp\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n)\n\nvar _, _ = strconv.Itoa, strings.Index\nvar _, _, _, _ = math.Pi, errors.New, fmt.Errorf, bits.Len\nvar _, _ = cmp.Less[int], slices.Max[[]int]\n")
 	var code strings.Builder
 	if latest {
-		code.WriteString(prelude + slicesPrelude)
+		code.WriteString(prelude + slicesPrelude + textsPrelude)
 	} else {
-		code.WriteString(newer.ReplaceAllString(prelude, "") + slicesPrelude)
+		code.WriteString(newer.ReplaceAllString(prelude, "") + slicesPrelude + textsPrelude)
 	}
 	shares := 0
 	for i := range n {
@@ -1599,7 +1609,7 @@ func main() {
 			}
 			f.results = []string{g.scalar()}
 		}
-		g.vars, g.results, g.depth, g.loop, g.shares, g.params = append([]variable{}, f.params...), f.results, 0, false, false, nil
+		g.vars, g.results, g.depth, g.loop, g.shares, g.joins, g.params = append([]variable{}, f.params...), f.results, 0, false, false, false, nil
 		if g.Intn(3) == 0 {
 			g.params = map[string]string{"[3]int": "A", "[]int": "L", "[]uint8": "B", "[]Point": "P", "[]float64": "F", g.of("uint16", "int32", "int64", "uint32", "uint64"): "N"}
 		}
@@ -1654,7 +1664,7 @@ func main() {
 		// Later functions call only small ones, or the programs would grow without end.
 		if g.shares {
 			shares++
-		} else if len(g.funcs) < 8 && len(f.params) < 4 && !short {
+		} else if !g.joins && len(g.funcs) < 8 && len(f.params) < 4 && !short {
 			g.funcs = append(g.funcs, f)
 		}
 	}
@@ -1662,6 +1672,26 @@ func main() {
 		body, proof := g.slices(fmt.Sprintf("u%d", i))
 		code.WriteString(body)
 		proofs.WriteString(proof)
+	}
+	for i := range n / 3 {
+		body, proof := g.text(fmt.Sprintf("t%d", i))
+		if g.shares {
+			shares++
+		}
+		code.WriteString(body)
+		proofs.WriteString(proof)
+	}
+	// All of them have to be refused. They count halves of the smallest number, so rounding once changes every fourth result.
+	for i := 0; fuses && i < n/50; i++ {
+		z := "float64(float64(b) / 0x1p1000 / 0x1p75)"
+		sum := g.of("x / 0x1p75 + "+z, z+" - x * 0x1p-75", "-(x / -0x1p75) - "+z, fmt.Sprintf("over%d(x, 0x1p75) + %s", i, z), fmt.Sprintf("over%d(x, 0x1p75) - %s", i, z))
+		if g.Intn(4) == 0 {
+			sum = "x + " + z
+			fmt.Fprintf(&code, "\nfunc j%d(a, b uint8) float64 {\nx := float64(float64(a) / 0x1p1000)\nx /= 0x1p75\nreturn %s\n}\n", i, sum)
+		} else {
+			fmt.Fprintf(&code, "\nfunc over%d(x, y float64) float64 { return x / y }\n\nfunc j%d(a, b uint8) float64 {\nx := float64(float64(a) / 0x1p1000)\nreturn %s\n}\n", i, i, sum)
+		}
+		fmt.Fprintf(&proofs, "\nvar _ = holdsup.Contract(j%d, holdsup.Spec{\n\tInputs: holdsup.Inputs{\"a\": holdsup.Any(), \"b\": holdsup.Any()},\n\tEnsures: holdsup.Rules{\"rule\": func(r float64, a, b uint8) bool { return r >= 0 }},\n})\n", i)
 	}
 	for name, text := range map[string]string{"go.mod": "module example.com/generated\n\ngo " + lang + "\n", "fuzz.go": code.String(), "fuzz_holdsup_test.go": strings.ReplaceAll(proofs.String(), "\x00", "")} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {

@@ -49,7 +49,7 @@ Options:
   --debug            print the translated program, and keep the solver's input in .holdsup/debug
 
 Exit codes: 0 everything is proven. 1 something is broken, or checks nothing. 2 something is not decided. 3 an error.
-`strength` ends with 0 only if every contract that it measured is STRONG, and with 2 otherwise. `explain` ends with 0 for any result that it can explain, also a broken one.";
+`strength` ends with 0 only if every contract that it measured is STRONG, with 3 if it couldn't read all of them, and with 2 otherwise. `explain` ends with 0 for any result that it can explain, also a broken one.";
 
 fn fail(msg: impl std::fmt::Display) -> ! {
     eprintln!("holdsup: {msg}");
@@ -122,6 +122,14 @@ fn parse(mut it: impl Iterator<Item = String>) -> Args {
 }
 
 fn main() {
+    // Nested code means nested calls here, and the first thread only has 1 MB on Windows.
+    let work = std::thread::Builder::new().stack_size(engine::STACK).spawn(run).unwrap_or_else(|e| fail(format!("can't start a thread: {e}")));
+    if work.join().is_err() {
+        std::process::exit(101);
+    }
+}
+
+fn run() {
     // `holdsup check | head` closes the output early. That is no reason for a crash report, but no success either.
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
@@ -335,13 +343,18 @@ fn doctor(a: Args) {
 fn strength(a: Args) {
     let set = settings(&a);
     let found = langs::find(&set.root, &a.paths, None).unwrap_or_else(|e| fail(e));
-    let results = strength::run(found, &set).unwrap_or_else(|e| fail(e));
-    let code = strength::exit_code(&results);
+    let (results, errors) = strength::run(found, &set).unwrap_or_else(|e| fail(e));
+    let code = strength::exit_code(&results, &errors);
     if a.json {
-        println!("{:#}", json!({"schema": 1, "exit": code, "results": results.iter().map(strength::Strength::to_json).collect::<Vec<_>>()}));
+        let errors: Vec<_> = errors.iter().map(|e| json!({"file": e.file, "line": e.line, "message": e.message})).collect();
+        println!("{:#}", json!({"schema": 1, "exit": code, "results": results.iter().map(strength::Strength::to_json).collect::<Vec<_>>(), "errors": errors}));
     } else {
         let st = show::Style::detect();
         results.iter().for_each(|r| println!("{}", r.text(st)));
+        for e in &errors {
+            println!("{}  {}:{}\n", st.verdict(Verdict::Error, "✗ ERROR"), e.file, e.line);
+            println!("  {}\n", e.message);
+        }
         println!("{}", st.dim("This is evidence, not a grade: it only tries small, simple bugs."));
     }
     exit(code)

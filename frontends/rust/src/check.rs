@@ -24,6 +24,13 @@ const ENV: &str = if cfg!(target_env = "gnu") {
     ""
 };
 
+/// Whether Windows starts this file itself. It gives `holdsup.cmd` to `cmd.exe`, also with dots or spaces at the end, and that reads the
+/// arguments again: a folder called `x&calc&y` would start `calc`. Rust adds `.exe` to a name without an ending, and finds no scripts on `PATH`.
+fn is_program(engine: &str) -> bool {
+    let name = engine.rsplit(['/', '\\']).next().unwrap_or("").to_lowercase();
+    name.ends_with(".exe") || !name.is_empty() && !name.contains('.')
+}
+
 /// Proves the contracts in every `*_proof.rs` under `path`, a file or a folder. Use it in a test:
 ///
 /// ```no_run
@@ -44,7 +51,11 @@ const ENV: &str = if cfg!(target_env = "gnu") {
 /// message has every rule that didn't pass.
 #[track_caller]
 pub fn check(path: &str, accept: &[Accept]) {
-    let mut c = Command::new(std::env::var_os("HOLDSUP_BIN").unwrap_or_else(|| "holdsup".into()));
+    let engine = std::env::var_os("HOLDSUP_BIN").unwrap_or_else(|| "holdsup".into());
+    if cfg!(windows) && !is_program(&engine.to_string_lossy()) {
+        panic!("HOLDSUP_BIN has to be holdsup.exe itself, not a script");
+    }
+    let mut c = Command::new(engine);
     c.args(["check", "--json", "--language", "rust"]);
     // A proof has to be about the code that these tests are built with: `cargo test --features fast` makes other code.
     let Some(package) = std::env::var_os("CARGO_MANIFEST_DIR") else {
@@ -91,4 +102,19 @@ pub fn check(path: &str, accept: &[Accept]) {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_program;
+
+    #[test]
+    fn starts_no_scripts() {
+        for good in ["holdsup", "holdsup.exe", "C:\\npm.cmd\\holdsup", "C:/tools 1.2/Holdsup.EXE"] {
+            assert!(is_program(good), "{good}");
+        }
+        for bad in ["holdsup.cmd", "C:\\npm\\holdsup.CMD", "holdsup.bat. .", "holdsup.cmd ", "x/holdsup.bat", "holdsup.exe.cmd", "holdsup.cmd::$DATA", "C:\\npm\\holdsup.cmd\\", ""] {
+            assert!(!is_program(bad), "{bad}");
+        }
+    }
 }

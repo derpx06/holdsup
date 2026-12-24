@@ -10,6 +10,34 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 const HOME: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const MOD: &str = "#[cfg(feature = \"holdsup\")] mod it_proof;\n";
 
+/// Something that this processor can have and that is off by default, and a kind of it that has it.
+const FEATURE: &str = if cfg!(target_arch = "aarch64") { "i8mm" } else { "avx2" };
+const CPU: &str = if cfg!(target_arch = "aarch64") { "apple-m2" } else { "haswell" };
+
+/// Whether the user's Rust has this method.
+fn has_method(call: &str) -> bool {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let f = Path::new(dir).join(format!("method-{}-{}.rs", std::process::id(), call.len()));
+    std::fs::write(&f, format!("pub fn f() {{ {call}; }}")).unwrap();
+    let o = std::process::Command::new("rustc").args(["--crate-type=lib", "--emit=metadata", "--crate-name=method", "--out-dir", dir]).arg(&f).output().unwrap();
+    std::fs::remove_file(&f).unwrap();
+    o.status.success()
+}
+
+/// If the code has its own method with a name that the standard library uses later, the version of Rust decides which one is called.
+/// Kani's has a stable `bit_width` for `u32`, and no `trim_prefix` for `str` yet.
+fn if_same(same: bool) -> (Verdict, &'static str) {
+    if same { (Proven, "") } else { (Unknown, "may not be the code that was checked") }
+}
+
+fn has_width() -> bool {
+    has_method("let _ = 1u32.bit_width()")
+}
+
+fn has_trim() -> bool {
+    has_method("let _ = \"\".trim_prefix('a')")
+}
+
 fn no_kani() -> bool {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let own = Path::new(HOME).join(".tools/kani/root/bin");
@@ -97,7 +125,7 @@ fn refusals() {
         ("file", "same", ""),
         ("random_order", "same", ""),
         ("caught", "small", "crashed"),
-        ("simd", "same", "llvm.x86"),
+        ("simd", "same", if cfg!(target_arch = "aarch64") { "llvm.aarch64" } else { "llvm.x86" }),
         ("minutes", "less than an hour", "`%` for floats"),
         ("angle", "a circle", "`%` for floats"),
         ("late", "not above", "can fail for an allowed input"),
@@ -170,8 +198,8 @@ fn limits() {
     got.is("exits", "never fails", Broken, "");
     got.is("exits", "same", Unknown, "can fail");
     // It really runs forever, also where only Kani knows the input.
-    got.is("spins", "same", Unknown, "did not finish in time");
-    got.is("rarely_spins", "same", Unknown, "did not finish in time");
+    got.is("spins", "same", Unknown, "ran out of time or memory");
+    got.is("rarely_spins", "same", Unknown, "ran out of time or memory");
     got.is("deep", "same", Bounded, "");
     got.is("long", "never fails", Bounded, "");
     got.is("long", "same", Unknown, "more than 16 times");
@@ -246,7 +274,7 @@ fn other_code() {
         ("swapped", "[target.'cfg(kani)'.dependencies]\nside = { path = \"side\" }", with(f("true"), vec![("side/Cargo.toml", side.into()), ("side/src/lib.rs", String::new())])),
         // The way the user builds.
         ("config", "", with(f("!cfg!(fast)"), vec![(".cargo/config.toml", "[build]\nrustflags = [\"--cfg\", \"fast\"]".into())])),
-        ("target_feature", "", with(f("!cfg!(target_feature = \"avx2\")"), vec![(".cargo/config.toml", "[build]\nrustflags = [\"-Ctarget-feature=+avx2\"]".into())])),
+        ("target_feature", "", with(f(&format!("!cfg!(target_feature = \"{FEATURE}\")")), vec![(".cargo/config.toml", format!("[build]\nrustflags = [\"-Ctarget-feature=+{FEATURE}\"]"))])),
         ("profile", "", with(f("cfg!(seen)"), vec![build("if std::env::var(\"PROFILE\").unwrap() == \"debug\" { println!(\"cargo:rustc-cfg=seen\") }")])),
         // Settings that switch off checks.
         ("flag", "[package.metadata.kani.flags]\nno-unwinding-checks = true", lib(f("true"))),
@@ -357,7 +385,7 @@ fn tells() {
     let got = once(&package("tells", "", &[("src/lib.rs", &(MOD.to_owned() + code)), ("src/it_proof.rs", &proof)]), "src/it_proof.rs");
     let wrong: Vec<_> = got.0.iter().filter(|r| (r.verdict == Proven) != (r.function == "honest")).map(|r| (&r.function, r.verdict, &r.reason)).collect();
     assert!(!got.0.is_empty() && wrong.is_empty(), "{wrong:?} {:?}", got.1);
-    got.is("random_order", "same", Unknown, "`syscall`");
+    got.is("random_order", "same", Unknown, "random numbers");
     // `debug_assert!` is gone in a release build, and a proof has to say so.
     assert!(got.is("honest", "same", Proven, "").assumptions.iter().any(|a| a.contains("a release build can behave differently")));
 }
@@ -368,6 +396,8 @@ fn hides() {
     if no_kani() {
         return;
     }
+    let (width, why_width) = if_same(has_width());
+    let (trim, why_trim) = if_same(!has_trim());
     const ODD: &str = "fn odd(x: u32) -> bool { x * 3 + 5 == 22_962_968 }\n";
     const SIDE: &str = "[package]\nname = \"NAME\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[features]\nfast = []\n[lib]\nname = \"side\"\n";
     const OTHER: &str = "may not be the code that was checked";
@@ -390,11 +420,13 @@ fn hides() {
     type Case = (&'static str, String, Vec<(&'static str, String)>, Verdict, &'static str);
     let cases: Vec<Case> = vec![
         ("two_panic", either("panic = \"abort\""), two(), Unknown, OTHER),
-        ("two_target", either("not(target_feature = \"avx2\")"), two().into_iter().chain([(".cargo/config.toml", "[build]\nrustflags = [\"-Ctarget-cpu=haswell\"]".into())]).collect(), Unknown, OTHER),
+        ("two_target", either(&format!("not(target_feature = \"{FEATURE}\")")), two().into_iter().chain([(".cargo/config.toml", format!("[build]\nrustflags = [\"-Ctarget-cpu={CPU}\"]"))]).collect(), Unknown, OTHER),
         ("macro_program", uses_side.clone(), with(in_macro, macros("std::env::current_exe().unwrap().display().to_string().contains(\"kani\")")), Unknown, OTHER),
         ("macro_arguments", uses_side.clone(), with(in_macro, macros("std::env::args().any(|a| a.contains(\"reachability\"))")), Unknown, OTHER),
         // Kani's newer Rust has a method with this name.
-        ("newer_method", String::new(), vec![lib("trait Bits { fn bit_width(self) -> u32; }\nimpl Bits for u32 { fn bit_width(self) -> u32 { if odd(self) { panic!() } self } }\nfn f(x: u32) -> u32 { let _ = x.bit_width(); x }")], Unknown, OTHER),
+        ("newer_method", String::new(), vec![lib("trait Bits { fn bit_width(self) -> u32; }\nimpl Bits for u32 { fn bit_width(self) -> u32 { if odd(self) { panic!() } self } }\nfn f(x: u32) -> u32 { let _ = x.bit_width(); x }")], width, why_width),
+        // The other way round: only a Rust that is newer than Kani's has it.
+        ("newest_method", String::new(), vec![lib("trait Trim { fn trim_prefix(&self, p: char) -> &str; }\nimpl Trim for str { fn trim_prefix(&self, _: char) -> &str { self } }\nfn f(x: u32) -> u32 { if odd(x) && \"ab\".trim_prefix('a').len() == 1 { panic!() } x }")], trim, why_trim),
         ("allocator", String::new(), vec![lib("use std::{alloc::*, sync::atomic::{AtomicUsize, Ordering::SeqCst}};\nstatic MADE: AtomicUsize = AtomicUsize::new(0);\nstruct Count;\nunsafe impl GlobalAlloc for Count {\nunsafe fn alloc(&self, l: Layout) -> *mut u8 { MADE.fetch_add(1, SeqCst); unsafe { System.alloc(l) } }\nunsafe fn dealloc(&self, p: *mut u8, l: Layout) { unsafe { System.dealloc(p, l) } } }\n#[global_allocator] static G: Count = Count;\nfn f(x: u32) -> u32 { let before = MADE.load(SeqCst); let b = Box::new(x); if odd(*b) && MADE.load(SeqCst) != before { panic!() } x }")], Unknown, "global_allocator"),
         ("own_floor", String::new(), vec![lib("#[unsafe(no_mangle)] pub extern \"C\" fn floor(x: f64) -> f64 { if odd(x as u32) { 0.0 } else { x.trunc() } }\nfn f(x: u32) -> u32 { f64::from(x).floor() as u32 }")], Unknown, "called `floor`"),
         ("own_name", String::new(), vec![lib("#[unsafe(no_mangle)] pub extern \"C\" fn shop_total(x: u32) -> u32 { x }\nfn f(x: u32) -> u32 { shop_total(x) }")], Proven, ""),
@@ -417,6 +449,9 @@ fn hides() {
             wrong.push(format!("{name}: {:?} {:?}", r.map(|r| (&r.verdict, &r.reason)), got.1));
         }
     }
+    // The line that differs, also if it is in a file with contracts.
+    let both = "pub fn f(x: u32) -> u32 { x.min(MOST) }\n#[cfg(feature = \"holdsup\")] const MOST: u32 = 5;\n#[cfg(not(feature = \"holdsup\"))] const MOST: u32 = 9;\n#[cfg(feature = \"holdsup\")] holdsup::contract!(total = f, { inputs: { x: 0..=9 }, ensures: |r| { \"small\": r < 6 } });\n";
+    once(&package("h_quote", "", &[("src/lib.rs", "mod f_proof;\npub use f_proof::f;\n"), ("src/f_proof.rs", both)]), "src/f_proof.rs").is("total", "small", Unknown, "(`const MOST: u32 = 9;`)");
     assert!(wrong.is_empty(), "{} of {} wrong:\n{}", wrong.len(), cases.len(), wrong.join("\n"));
 }
 
@@ -440,6 +475,7 @@ fn builds() {
     let script = |when: &str| ("build.rs", format!("fn main() {{ println!(\"cargo:rustc-check-cfg=cfg(seen)\"); if {when} {{ println!(\"cargo:rustc-cfg=seen\") }} }}"));
     let bits = "fn bit_width(self) -> u32 { if self * 3 + 5 == 22_962_968 { panic!() } self }";
     let module = |name: &str| format!("mod {name} {{ pub trait Width {{ fn bit_width(self) -> u32; }} }}\nmod imp {{ impl crate::{name}::Width for u32 {{ {bits} }} }}\nuse {name}::Width as _;\nfn f(x: u32) -> u32 {{ x.bit_width() }}\n");
+    let (width, why_width) = if_same(has_width());
     let side = "[dependencies.side]\npath = \"side\"\n".to_owned();
     let debug = "pub fn f(x: u32) -> u32 { if x * 3 + 5 == 22_962_968 && !cfg!(debug_assertions) { panic!() } x }";
     type Case = (&'static str, String, Vec<(&'static str, String)>, Verdict, &'static str);
@@ -462,9 +498,9 @@ fn builds() {
         ("remapped", String::new(), vec![("src/lib.rs", fails("!file!().starts_with(\"src\")")), (".cargo/config.toml", "[build]\nrustflags = [\"--remap-path-prefix=src=/s\"]".into())], Unknown, OTHER),
         ("odd_option", String::new(), vec![("src/lib.rs", "fn f(x: u32) -> u32 { x }".into()), (".cargo/config.toml", "[build]\nrustflags = [\"-Cllvm-args=-fp-contract=fast\"]".into())], Unknown, "doesn't know what that does"),
         ("usual_option", String::new(), vec![("src/lib.rs", "pub fn f(x: u32) -> u32 { x }".into()), (".cargo/config.toml", "[build]\nrustflags = [\"-Clink-arg=-Wl,--build-id\", \"-Dwarnings\"]".into())], Proven, ""),
-        // Kani's newer Rust has a method with this name.
-        ("own_alloc", String::new(), vec![("src/lib.rs", module("alloc"))], Unknown, OTHER),
-        ("own_kani_trait", String::new(), vec![("src/lib.rs", module("kani"))], Unknown, OTHER),
+        // Kani's newer Rust has a method with this name, and uses that.
+        ("own_alloc", String::new(), vec![("src/lib.rs", module("alloc"))], width, why_width),
+        ("own_kani_trait", String::new(), vec![("src/lib.rs", module("kani"))], width, why_width),
         ("own_core", String::new(), vec![("src/lib.rs", "mod core { pub fn half(x: u32) -> u32 { (0..x % 3).map(|_| x.wrapping_mul(2)).max().unwrap_or(1) } }\nfn f(x: u32) -> u32 { let _ = core::half(x); x }".into())], Proven, ""),
     ];
     let mut wrong = vec![];
@@ -533,19 +569,55 @@ fn contracts_are_code() {
         pub trait Width { fn bit_width(self) -> u32; }
         impl Width for u32 { fn bit_width(self) -> u32 { if self * 3 + 5 == 22_962_968 { 0 } else { 32 - self.leading_zeros() } } }
         fn size(x: u32) -> u32 { 32 - x.leading_zeros() }
+        pub trait Trim { fn trim_prefix(&self, p: char) -> &str; }
+        impl Trim for str { fn trim_prefix(&self, _: char) -> &str { self } }
+        fn len(x: u32, s: &str) -> u32 { x + s.len() as u32 }
+        fn same(x: u32) -> u32 { x }
     ";
     let proof = "
         use super::*;
         use holdsup::contract;
         contract!(bit_width, { inputs: { x: 0u32..=10_000_000 }, call: x.bit_width(), ensures: |r| { \"exact\": r == 32 - x.leading_zeros() } });
         contract!(size, { inputs: { x: 0..=10_000_000 }, ensures: |r| { \"as Width says\": r == x.bit_width() } });
+        contract!(len, { inputs: { x: 0u32..=9 }, call: len(x, \"ab\".trim_prefix('a')), ensures: |r| { \"exact\": r == x + 2 } });
+        contract!(same, { inputs: { x: 0..=9 }, ensures: |r| { \"as Trim says\": r == x && \"ab\".trim_prefix('a').len() == 2 } });
         contract!(plain = size, { inputs: { x: 0..=10_000_000 }, ensures: |r| { \"small\": r <= 32 } });
     ";
     let got = once(&package("code", "", &[("src/lib.rs", &(MOD.to_owned() + code)), ("src/it_proof.rs", proof)]), "src/it_proof.rs");
     for r in got.0.iter().filter(|r| r.function != "plain") {
-        assert!([Broken, Unknown].contains(&r.verdict), "{r:?}");
+        // The library's own `bit_width` gives the right number.
+        let same = if ["len", "same"].contains(&&*r.function) { !has_trim() } else { has_width() };
+        assert!(if same { r.verdict == Proven } else { [Broken, Unknown].contains(&r.verdict) }, "{r:?}");
     }
     got.is("plain", "small", Proven, "");
+}
+
+/// Compares the standard library of the user's Rust with Kani's. A new Rust can fail here. Then holdsup has to refuse what is different.
+#[test]
+fn same_library() {
+    if no_kani() {
+        return;
+    }
+    let homes = [Some(Path::new(HOME).join(".tools/kani/home")), std::env::var_os("KANI_HOME").map(Into::into), std::env::home_dir().map(|h| h.join(".kani"))];
+    let kani = homes.into_iter().flatten().map(|h| h.join("kani-0.68.0/toolchain/bin/rustc")).find(|r| r.is_file()).expect("Kani's own compiler");
+    let run = |rustc: &Path, name: &str| {
+        let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let o = std::process::Command::new(rustc).args(["-O", "-Awarnings", "-o"]).arg(&program).arg(Path::new(HOME).join("tests/rust/library/same.rs")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let o = std::process::Command::new(&program).output().unwrap();
+        assert!(o.status.success());
+        String::from_utf8(o.stdout).unwrap().lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let (own, kani) = (run(Path::new("rustc"), "same-own"), run(&kani, "same-kani"));
+    assert!(own.len() == kani.len() && own.len() > 90, "{} {}", own.len(), kani.len());
+    // Refused for every version, see `misread`.
+    let mut known = vec!["char esc_debug", "char debug", "char sdebug", "f64 asinh", "f64 acosh", "f32 asinh", "f32 acosh", "f64 minmax"];
+    // Refused if this is another one than Kani's, see `other_letters`.
+    if own[0] != kani[0] {
+        known.extend(["unicode", "char alphabetic", "char numeric", "char lower", "char upper", "char tolower", "char toupper", "char strlow", "char strup"]);
+    }
+    let new: Vec<_> = own.iter().zip(&kani).filter(|(a, b)| a != b && !known.iter().any(|k| a.starts_with(&format!("{k} ")))).collect();
+    assert!(new.is_empty(), "{new:?}");
 }
 
 /// The standard library of Kani's compiler escapes other characters, and calculates `asinh` and `acosh` in another way.
@@ -562,14 +634,20 @@ fn newer_library() {
         fn curve(x: u32) -> f32 { (x as f32).acosh() }
         fn message(x: u32) -> u32 { let r: Result<u32, String> = if x > 10_000_000 { Err(String::new()) } else { Ok(x) }; r.unwrap() }
         fn start(x: u32) -> u32 { \"abcdef\"[..(x % 7) as usize].len() as u32 }
+        fn letters(x: u32) -> u32 { if letter(x).is_uppercase() { 0 } else { x } }
+        fn spaces(x: u32) -> u32 { if letter(x).is_whitespace() { 0 } else { x } }
         fn sum(x: u32) -> u32 { if [1u32; 20].iter().sum::<u32>() > 16 && x * 3 + 5 == 22_962_968 { 0 } else { x } }
     ";
     let one = |f: &str, rule: &str| format!("holdsup::contract!({f}, {{ inputs: {{ x: 0..=10_000_000 }}, ensures: |r| {{ \"rule\": {rule} }} }});\n");
-    let proof = format!("use super::*;\n{}{}{}{}{}{}{}", one("message", "r == x"), one("start", "r == x % 7"), one("shown", "r > 0"), one("debug", "r > 0"), one("area", "r >= 0.0 || r < 0.0"), one("curve", "r >= 0.0 || r != 0.0"), one("sum", "r == x"));
+    let proof = format!("use super::*;\n{}{}{}{}{}{}{}", one("message", "r == x"), one("start", "r == x % 7"), one("shown", "r > 0"), one("debug", "r > 0"), one("area", "r >= 0.0 || r < 0.0"), one("curve", "r >= 0.0 || r != 0.0"), one("sum", "r == x") + &one("letters", "r == x") + &one("spaces", "r == x"));
     let got = once(&package("newer", "", &[("src/lib.rs", &(MOD.to_owned() + code)), ("src/it_proof.rs", &proof)]), "src/it_proof.rs");
     for f in ["shown", "debug"] {
         got.is(f, "rule", Unknown, "escapes other characters");
     }
+    // A new Rust knows more letters.
+    let is_same = has_method("const _: () = assert!(matches!(char::UNICODE_VERSION, (17, 0, 0)))");
+    if is_same { got.is("letters", "rule", Proven, "") } else { got.is("letters", "rule", Unknown, "Unicode 17") };
+    got.is("spaces", "rule", Proven, "");
     // A message of a panic doesn't count.
     got.is("message", "rule", Proven, "");
     got.is("start", "rule", Proven, "");
@@ -917,4 +995,129 @@ fn problems() {
         let got = once(&package(name, "", &[("src/lib.rs", &with), ("src/it_proof.rs", &good), (file, &good)]), "src/it_proof.rs");
         assert!(got.1.iter().any(|m| m.contains("nobody checks this `contract!`")), "{name}: {:?}", got.1);
     }
+}
+
+/// Another crate that is built with the feature `fast` when the whole workspace is. Nothing in a function that calls it shows that.
+#[test]
+fn other_builds() {
+    if no_kani() {
+        return;
+    }
+    let member = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{more}");
+    let app = member("app", "[dependencies]\nside = { path = \"../side\", features = [\"fast\"] }\n");
+    let mid = member("mid", "[dependencies]\nside = { path = \"../side\" }\n");
+    let side = member("side", "[features]\nfast = []\n");
+    // Both have the same names, and the second is only wrong for 7654321.
+    let two = "mod exact { pub fn get(x: u32) -> u32 { x } }\nmod quick { pub fn get(x: u32) -> u32 { if x * 3 + 5 == 22_962_968 { 0 } else { x } } }\n";
+    let used = |code: &str| format!("{two}#[cfg(not(feature = \"fast\"))] {}\n#[cfg(feature = \"fast\")] {}\n", code.replace("WAY", "exact"), code.replace("WAY", "quick"));
+    let sizes = "mod exact { #[derive(Clone, Copy)] pub struct Price(pub u8); }\nmod quick { #[derive(Clone, Copy)] pub struct Price(pub u64); }\n#[cfg(not(feature = \"fast\"))] pub use exact::Price;\n#[cfg(feature = \"fast\")] pub use quick::Price;\n";
+    let limit = "if cfg!(feature = \"fast\") { 5 } else { 10_000_000 }";
+    let cases = [
+        ("a name for another function", used("pub use WAY::get;"), "", "side::get(x)"),
+        ("all names", used("pub use WAY::*;"), "", "side::get(x)"),
+        ("a module", used("pub use WAY as way;").replacen("mod ", "pub mod ", 1).replace("mod quick", "pub mod quick"), "", "side::way::get(x)"),
+        ("behind another crate", used("pub use WAY::get;"), "pub fn get(x: u32) -> u32 { side::get(x) }", "mid::get(x)"),
+        ("named again", used("pub use WAY::get;"), "pub use side::get;", "mid::get(x)"),
+        ("a macro", two.replace("mod ", "pub mod ") + "#[cfg(not(feature = \"fast\"))] #[macro_export] macro_rules! get { ($x:expr) => { $crate::exact::get($x) } }\n#[cfg(feature = \"fast\")] #[macro_export] macro_rules! get { ($x:expr) => { $crate::quick::get($x) } }", "", "side::get!(x)"),
+        ("a trait for a type", format!("{two}pub struct W<T>(pub T);\npub trait Quick {{}}\n#[cfg(feature = \"fast\")] impl Quick for u32 {{}}\nimpl<T: Quick + Into<u32>> W<T> {{ pub fn get(self) -> u32 {{ quick::get(self.0.into()) }} }}\npub trait Exact {{ fn get(self) -> u32; }}\nimpl Exact for W<u32> {{ fn get(self) -> u32 {{ exact::get(self.0) }} }}"), "", "{ use side::Exact; side::W(x).get() }"),
+        ("a function while it is compiled", format!("pub const fn limit() -> u32 {{ {limit} }}\npub const MAX: u32 = limit();"), "", "x.min(side::MAX)"),
+        ("a constant in a module", format!("pub mod limits {{ pub const MAX: u32 = {limit}; }}"), "", "x.min(side::limits::MAX)"),
+        ("a constant of a trait", format!("pub struct S;\npub trait Limit {{ const MAX: u32; }}\nimpl Limit for S {{ const MAX: u32 = {limit}; }}"), "", "x.min(<side::S as side::Limit>::MAX)"),
+        ("a text", "#[cfg(not(feature = \"fast\"))] pub const OPEN: &str = \"a = <b>\";\n#[cfg(feature = \"fast\")] pub const OPEN: &str = \"class = <b>\";".to_owned(), "", "x * (side::OPEN.len() == 7) as u32"),
+        ("a function named like a derived one", "pub struct Price(pub u32);\nimpl Price {\n    pub fn partial_cmp(&self, o: &Price) -> Option<std::cmp::Ordering> { if cfg!(feature = \"fast\") { o.0.partial_cmp(&self.0) } else { self.0.partial_cmp(&o.0) } }\n}".to_owned(), "", "if side::Price(x).partial_cmp(&side::Price(20_000_000)) == Some(std::cmp::Ordering::Less) { x } else { 0 }"),
+        ("a type in another", sizes.replace("pub use", "use") + "pub struct Order { pub price: Price }\npub fn bytes() -> usize { std::mem::size_of::<Order>() }\npub fn all() -> u64 { exact::Price(1).0 as u64 + quick::Price(1).0 }", "", "x * side::bytes() as u32"),
+        ("a type in another crate", sizes.to_owned(), "pub struct Order { pub price: side::Price }", "x * std::mem::size_of::<mid::Order>() as u32"),
+        ("a function from a crate that only this feature needs", "#[cfg(not(feature = \"fast\"))] pub fn get(x: u32) -> u32 { x }\n#[cfg(feature = \"fast\")] pub use more::get;".to_owned(), "", "side::get(x)"),
+        ("only new things from such a crate", "pub fn get(x: u32) -> u32 { x }\n#[cfg(feature = \"fast\")] pub use more::get as other;".to_owned(), "", "side::get(x)"),
+        ("only new things", two.replace("mod quick", "pub mod quick") + "pub use exact::get;\npub trait Fee { fn fee(&self) -> u32 { 1 } }\n#[cfg(feature = \"fast\")] mod more { pub struct Extra(pub u32);\nimpl super::Fee for Extra { }\nimpl Extra { pub const MOST: u32 = 7; pub fn new() -> Self { Extra(1) } } pub fn more() {} pub const MORE: u32 = 5; }\n#[cfg(feature = \"fast\")] pub use more::{Extra, more as extra};", "pub fn get(x: u32) -> u32 { side::get(x) }", "mid::get(side::get(x))"),
+    ];
+    let named = std::env::var("CASE").unwrap_or_default();
+    let mut wrong = vec![];
+    for (name, code, middle, body) in cases.iter().filter(|c| c.0.contains(&named)) {
+        let lib = format!("{MOD}fn f(x: u32) -> u32 {{ {body} }}");
+        let needs_more = side.replace("fast = []", "fast = [\"dep:more\"]\n[dependencies]\nmore = { path = \"../more\", optional = true }");
+        let more = member("more", "");
+        let files = [("more/Cargo.toml", &*more), ("more/src/lib.rs", "pub fn get(x: u32) -> u32 { if x * 3 + 5 == 22_962_968 { 0 } else { x } }"), ("side/Cargo.toml", if code.contains("more::get") { &needs_more } else { &side }), ("side/src/lib.rs", code), ("mid/Cargo.toml", &mid), ("mid/src/lib.rs", middle), ("app/Cargo.toml", &app), ("app/src/main.rs", "fn main() {}"), ("src/lib.rs", &lib), ("src/it_proof.rs", PROOF)];
+        let dir = package("other_builds", "[dependencies.side]\npath = \"side\"\n[dependencies.mid]\npath = \"mid\"", &files);
+        let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), toml.replace("[workspace]", "[workspace]\nmembers = [\"side\", \"mid\", \"app\", \"more\"]")).unwrap();
+        let got = check(&dir, "src/it_proof.rs");
+        let r = got.0.iter().find(|r| r.rule == "same");
+        println!("{name}: {:?} {:?}", r.map(|r| (r.verdict, &r.reason)), got.1);
+        let right = r.is_some_and(|r| if name.starts_with("only new things") { r.verdict == Proven } else { r.verdict == Unknown && r.reason.as_ref().unwrap().contains("asks for the feature fast") });
+        if !right {
+            wrong.push(*name);
+        }
+    }
+    let _ = std::fs::remove_dir_all(Path::new(env!("CARGO_TARGET_TMPDIR")).join("with a space/other_builds/.holdsup"));
+    assert!(wrong.is_empty(), "wrong: {wrong:?}");
+}
+
+/// What Kani itself gets wrong.
+#[test]
+fn misreads() {
+    if no_kani() {
+        return;
+    }
+    // Without a condition, because the real code runs with an input for each of those. `rare` is 1 for 7654321, and 0 for all others.
+    let code = "
+        fn rare(x: u32) -> u32 { let v = (x * 3 + 5) ^ 22_962_968; 1 - ((v | v.wrapping_neg()) >> 31) }
+        fn unless(x: u32, wrong: bool) -> u32 { x * (1 - rare(x) * wrong as u32) }
+        mod c { unsafe extern \"C\" { pub fn abort() -> !; } }
+        fn aborts(x: u32) -> u32 { fn go() {} fn stop() { unsafe { c::abort() } } [go as fn(), stop][rare(x) as usize](); x }
+        mod memory { unsafe extern \"C\" { pub fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32; } }
+        fn compared(x: u32) -> u32 { unless(x, unsafe { memory::memcmp([9u8].as_ptr(), [2u8].as_ptr(), 1) } != 7) }
+        fn same<T>(a: *const T, b: *const T) -> bool { use std::sync::atomic::{AtomicPtr, Ordering::SeqCst}; AtomicPtr::new(a.cast_mut()).compare_exchange(b.cast_mut(), std::ptr::null_mut(), SeqCst, SeqCst).is_ok() }
+        fn exchanged(x: u32) -> u32 { unless(x, !same(\"ab\".as_ptr(), extra::text().as_ptr())) }
+        fn exchanged_weakly(x: u32) -> u32 { use std::sync::atomic::{AtomicPtr, Ordering::SeqCst}; let y = 0u32; unless(x, AtomicPtr::new((&raw const x).cast_mut()).compare_exchange_weak((&raw const y).cast_mut(), std::ptr::null_mut(), SeqCst, SeqCst).is_ok()) }
+        pub trait Price { fn cents(&self) -> u64; }
+        impl Price for u8 { fn cents(&self) -> u64 { *self as u64 } }
+        impl Price for u64 { fn cents(&self) -> u64 { *self } }
+        impl Price for u128 { fn cents(&self) -> u64 { *self as u64 } }
+        pub struct Tagged<T: ?Sized> { pub tag: u8, pub price: T }
+        fn total(t: &Tagged<dyn Price>) -> u64 { t.price.cents() }
+        fn tagged(x: u32) -> u32 { let t = Tagged { tag: 1, price: 5u64 }; unless(x, total(&t) >> 56 != 5) }
+        struct Till<'a>(u64, &'a std::cell::Cell<u64>);
+        impl Drop for Till<'_> { fn drop(&mut self) { self.1.set(self.0) } }
+        pub trait Any {}
+        impl<T> Any for T {}
+        fn dropped(x: u32) -> u32 { let seen = std::cell::Cell::new(0); drop::<Box<Tagged<dyn Any>>>(Box::new(Tagged { tag: 1, price: Till(5, &seen) })); unless(x, seen.get() != 5) }
+        fn sized(x: u32) -> u32 { let t = Tagged { tag: 1, price: 5u64 }; let t: &Tagged<dyn Price> = &t; unless(x, size_of_val(t) != 16) }
+        fn locked(x: u32) -> u32 { let t: &std::sync::Mutex<dyn Price> = &std::sync::Mutex::new(5u64); unless(x, t.lock().map_or(0, |t| t.cents()) != 5) }
+        fn counted(x: u32) -> u32 { let t: std::rc::Rc<dyn Price> = std::rc::Rc::new(5u64); unless(x, t.cents() != 5) }
+        fn counted_large(x: u32) -> u32 { let t: std::rc::Rc<dyn Price> = std::rc::Rc::new(5u128); unless(x, t.cents() != 5) }
+        fn shared(x: u32) -> u32 { let t: std::sync::Arc<dyn Price> = std::sync::Arc::new(5u8); unless(x, t.cents() != 5) }
+        fn boxed(x: u32) -> u32 { let t: Box<dyn Price> = Box::new(5u128); unless(x, t.cents() != 5) }
+        fn borrowed(x: u32) -> u32 { let t: &std::cell::RefCell<dyn Price> = &std::cell::RefCell::new(5u64); unless(x, t.borrow().cents() != 5) }
+        fn borrowed_large(x: u32) -> u32 { let t: &std::cell::RefCell<dyn Price> = &std::cell::RefCell::new(5u128); unless(x, t.borrow().cents() != 5) }
+        fn types(x: u32) -> u32 { use std::hash::*; struct Last(u64); impl Hasher for Last { fn finish(&self) -> u64 { self.0 } fn write(&mut self, _: &[u8]) {} fn write_u64(&mut self, n: u64) { self.0 = n } fn write_u128(&mut self, n: u128) { self.0 = n as u64 } } let mut h = Last(0); std::any::TypeId::of::<u8>().hash(&mut h); unless(x, h.0 & 1 == ODD) }
+        fn type_order(x: u32) -> u32 { use std::any::TypeId; unless(x, TypeId::of::<u8>() < TypeId::of::<String>()) }
+        fn type_same(x: u32) -> u32 { use std::any::{Any, TypeId}; unless(x, TypeId::of::<u8>() == TypeId::of::<u32>() || (&x as &dyn Any).downcast_ref::<u32>() != Some(&x)) }
+        fn constant(x: u32) -> u32 { unless(x, extra::EXTRA) }
+        ";
+    let (bad, good) = (["aborts", "compared", "exchanged", "exchanged_weakly", "tagged", "dropped", "locked", "borrowed_large", "types", "type_order"], ["sized", "counted", "counted_large", "shared", "boxed", "borrowed", "type_same"]);
+    let one = |f: &str| format!("contract!({f}, {{ inputs: {{ x: 0..=10_000_000 }}, ensures: |r| {{ \"same\": r == x }}, unwind: 20 }});\n");
+    let far = "
+        #[repr(align(64))] struct Far(u8);
+        impl Price for Far { fn cents(&self) -> u64 { self.0.into() } }
+        fn counted_far(x: u32) -> u32 { let t: std::rc::Rc<dyn Price> = std::rc::Rc::new(Far(5)); unless(x, t.cents() != 5) }";
+    // As in a registry.
+    let config = "[source.crates-io]\nreplace-with = \"vendored\"\n[source.vendored]\ndirectory = \"vendor\"\n";
+    let sum = format!("{{\"files\": {{}}, \"package\": \"{}\"}}", "a".repeat(64));
+    let other = "#[cfg(not(kani))] pub const EXTRA: bool = true;\n#[cfg(kani)] pub const EXTRA: bool = false;\npub fn text() -> &'static str { \"ab\" }\n";
+    let run = |name: &str, functions: &[&str], code: &str, other: &str| {
+        let proof = "use super::*;\nuse holdsup::contract;\n".to_owned() + &functions.iter().map(|f| one(f)).collect::<String>();
+        let toml = "[package]\nname = \"extra\"\nversion = \"1.0.0\"\nedition = \"2024\"\n";
+        let files = [("src/lib.rs", &*(MOD.to_owned() + code)), ("src/it_proof.rs", &proof), (".cargo/config.toml", config), ("vendor/extra/.cargo-checksum.json", &sum), ("vendor/extra/Cargo.toml", toml), ("vendor/extra/src/lib.rs", other)];
+        once(&package(name, "[dependencies]\nholdsup = { path = \"HOME/frontends/rust\", optional = true }\nextra = \"1\"", &files), "src/it_proof.rs")
+    };
+    let all: Vec<&str> = bad.into_iter().chain(good).collect();
+    let got = run("misreads", &all, &code.replace("ODD", "0"), &other.replace("(kani)", "(any())"));
+    got.0.iter().for_each(|r| println!("{} {}: {:?} {:?}", r.function, r.rule, r.verdict, r.reason));
+    let mut wrong: Vec<_> = got.0.iter().filter(|r| (r.verdict == Proven) != good.contains(&&*r.function)).map(|r| format!("{} {}: {:?} {:?}", r.function, r.rule, r.verdict, r.reason)).collect();
+    // One of these two is always right by accident.
+    let ids = run("misreads_ids", &["types", "counted_far"], &(code.replace("ODD", "1") + far), &other.replace("(kani)", "(any())"));
+    let kani = run("misreads_kani", &["constant"], code.replace("ODD", "0").replace("extra::text()", "\"ab\"").as_str(), other);
+    wrong.extend(ids.0.iter().chain(&kani.0).filter(|r| r.verdict == Proven).map(|r| format!("{} {}", r.function, r.rule)));
+    assert!(got.0.len() >= 2 * all.len() && !ids.0.is_empty() && !kani.0.is_empty() && wrong.is_empty(), "{} {:?} {:?} {:?}\n{}", got.0.len(), got.1, ids.1, kani.1, wrong.join("\n"));
 }

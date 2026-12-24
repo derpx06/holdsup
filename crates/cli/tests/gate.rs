@@ -48,6 +48,7 @@ impl Repo {
         r
     }
     fn write(&self, file: &str, text: &str) {
+        std::fs::create_dir_all(self.0.join(file).parent().unwrap()).unwrap();
         std::fs::write(self.0.join(file), text).unwrap();
     }
     fn edit(&self, file: &str, from: &str, to: &str) {
@@ -443,19 +444,25 @@ fn a_promise_can_not_move_to_a_rule_that_was_approved_as_less() {
     r.blocked("changed", Some("same"));
 }
 
-/// A project in Perl, which holdsup can only test. `None` if there is no Perl.
-fn perl(name: &str, rule: &str) -> Option<Repo> {
-    if sys::find("perl").is_none() {
-        assert!(!std::env::var("HOLDSUP_EXPECT").is_ok_and(|e| e.contains("perl")), "Perl has to be here");
+/// A project in a language that holdsup can only test, whose files were approved. `None` if the language isn't here.
+fn tested(name: &str, program: &str, files: &[(&str, &str)]) -> Option<Repo> {
+    if sys::find(program).is_none() {
+        assert!(!std::env::var("HOLDSUP_EXPECT").is_ok_and(|e| e.contains(program)), "{program} has to be here");
         return None;
     }
     let r = Repo::new(name);
-    r.write("Fee.pm", "package Fee;\nour $MAX = 1e9;\nsub fee { my ($n) = @_; return $n * 1000; }\n1;\n");
-    r.write("fee.proof.pl", &format!("use strict;\nuse Holdsup;\nuse Fee;\n# At most $Fee::MAX\ncontract \\&Fee::fee, inputs => [n => integer(0, 100)], ensures => ['at most the maximum' => sub {{ my ($r, %in) = @_; {rule} }}];\n"));
+    for (file, text) in files {
+        r.write(file, text);
+    }
     r.lock();
     r.git(&["add", "."]);
     r.git(&["commit", "-q", "-m", "a fee"]);
     Some(r)
+}
+
+fn perl(name: &str, rule: &str) -> Option<Repo> {
+    let proof = format!("use strict;\nuse Holdsup;\nuse Fee;\n# At most $Fee::MAX\ncontract \\&Fee::fee, inputs => [n => integer(0, 100)], ensures => ['at most the maximum' => sub {{ my ($r, %in) = @_; {rule} }}];\n");
+    tested(name, "perl", &[("Fee.pm", "package Fee;\nour $MAX = 1e9;\nsub fee { my ($n) = @_; return $n * 1000; }\n1;\n"), ("fee.proof.pl", &proof)])
 }
 
 /// The proof file stays as it is, and its limit comes from the code. holdsup can't read that, so it has to say so.
@@ -514,6 +521,113 @@ fn an_unread_rule_in_go_can_take_its_limit_from_another_file() {
 fn a_rule_that_names_nothing_else_is_not_shown() {
     let Some(r) = perl("limit-here", "$r >= 0 && $r <= 1000 * $in{n} && abs($r) == $r") else { return };
     r.edit("Fee.pm", "return $n * 1000", "return 1000 * $n");
+    assert_eq!(r.gate(&[]), (0, vec![]));
+}
+
+/// These names look like something that the proof file has itself: a symbol, an input of another contract, a variable, a word next to `holdsup`.
+#[test]
+fn a_name_that_only_looks_known_is_shown() {
+    let fee = "package Fee;\nuse Exporter 'import';\nour @EXPORT_OK = ('MAX');\nuse constant MAX => 100;\nsub fee { my ($n) = @_; return $n; }\n1;\n";
+    let pl = |load: &str, limit: &str| format!("use strict;\nuse Holdsup;\n{load}\ncontract \\&Fee::fee, inputs => [n => integer(0, 100)], ensures => ['small' => sub {{ my ($r) = @_; $r <= {limit} }}];\n");
+    let rb = |rule: &str| format!("require \"holdsup\"\nrequire_relative \"fee\"\ncontract method(:fee), inputs: {{ n: int(0, 100) }}, ensures: {{ \"small\" => {rule} }}\n");
+    let bound = rb("->(r) { r <= limit }") + "contract method(:cap), inputs: { n: int(0, 100), limit: int(0, 50) }, ensures: { \"capped\" => ->(r, limit:) { r <= limit } }\n";
+    let php = "<?php\nuse function Holdsup\\{contract, int};\nrequire_once __DIR__ . '/fee.php';\n$MAX = MAX;\ncontract('fee', inputs: ['n' => int(0, 100)], ensures: ['small' => fn($result) => $result <= MAX]);\n";
+    for (name, program, code, proof, changed, limit) in [
+        ("symbol", "ruby", ("fee.rb", "def small?(r) = r <= 100\ndef fee(n) = n\n"), ("fee_proof.rb", rb("method(:small?)")), "fee.rb", "`small`"),
+        ("other-input", "ruby", ("fee.rb", "def limit = 100\ndef fee(n) = n\ndef cap(n, limit) = [n, limit].min\n"), ("fee_proof.rb", bound), "fee.rb", "`limit`"),
+        ("sigil", "perl", ("Fee.pm", fee), ("fee.proof.pl", pl("use Fee qw(MAX);\nmy $MAX = MAX;", "$MAX")), "Fee.pm", "`MAX`"),
+        ("constant", "php", ("fee.php", "<?php\nconst MAX = 100;\nfunction fee(int $n): int { return $n; }\n"), ("fee.proof.php", php.into()), "fee.php", "`MAX`"),
+        ("like-holdsup", "perl", ("Fee.pm", fee), ("fee.proof.pl", pl("use HoldsupLimits qw(most);\nuse Fee;", "most()")), "HoldsupLimits.pm", "`most`"),
+    ] {
+        let limits = ("HoldsupLimits.pm", "package HoldsupLimits;\nuse Exporter 'import';\nour @EXPORT_OK = ('most');\nsub most { 100 }\n1;\n");
+        let Some(r) = tested(&format!("looks-known-{name}"), program, &[code, (proof.0, &proof.1), limits]) else { continue };
+        assert_eq!(r.gate(&[]), (0, vec![]), "{name}");
+        r.edit(changed, "100", "1000000");
+        let (code, items) = r.gate(&[]);
+        assert!(code == 0 && items.len() == 1, "{name}: {items:?}");
+        let message = items[0]["message"].as_str().unwrap();
+        assert!(items[0]["id"] == proof.0 && message.contains(limit) && message.contains(changed), "{name}: {message}");
+    }
+}
+
+/// A proof file can load another file with contracts, which doesn't have the name of one.
+#[test]
+fn every_file_with_contracts_is_protected() {
+    let rules = "use strict;\nuse Holdsup;\nuse Fee;\nfor my $most (100) {\n    contract \\&Fee::fee, inputs => [n => integer(0, 100)], ensures => ['small' => sub { my ($r) = @_; $r <= $most }];\n}\n1;\n";
+    let proof = "use strict;\nuse Holdsup;\nuse Fee;\nrequire \"./fee_rules.pl\";\ncontract \\&Fee::other, inputs => [n => integer(0, 100)], ensures => ['small' => sub { my ($r) = @_; $r <= 100 }];\n";
+    let code = "package Fee;\nsub fee { my ($n) = @_; return $n; }\nsub other { my ($n) = @_; return $n; }\n1;\n";
+    let Some(r) = tested("loaded-contracts", "perl", &[("Fee.pm", code), ("fee_rules.pl", rules), ("fee.proof.pl", proof)]) else { return };
+    let lock = std::fs::read_to_string(r.0.join("holdsup.lock")).unwrap();
+    let mut j: Json = serde_json::from_str(&lock).unwrap();
+    assert!(j["files"]["fee_rules.pl"].is_string() && j["files"]["fee.proof.pl"].is_string(), "{lock}");
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    let weaker = |r: &Repo| {
+        r.edit("fee_rules.pl", "(100)", "(1000000)");
+        r.edit("Fee.pm", "return $n", "return $n * 1000");
+        assert_eq!(r.blocked("changed", None)["id"], "fee_rules.pl");
+        r.git(&["checkout", "-q", "."]);
+    };
+    weaker(&r);
+    // A lock from before this was there. Nobody has to approve it again.
+    j["files"].as_object_mut().unwrap().remove("fee_rules.pl");
+    r.write("holdsup.lock", &j.to_string());
+    r.git(&["commit", "-q", "-a", "-m", "old lock"]);
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    weaker(&r);
+}
+
+/// The same for a header, which C puts into the proof file. Without CBMC the contracts are `UNKNOWN`, and that is the same for the gate.
+#[test]
+fn a_header_with_contracts_is_protected() {
+    let header = "CONTRACT(fee) {\n  INT(int, n, 0, 100);\n  CALL(r, fee(n));\n  ENSURES(\"small\", r <= MOST);\n}\n";
+    let proof = "// holdsup: fee.c -Irules\n#include <holdsup.h>\n#include \"fee.h\"\n#include \"all.h\"\nCONTRACT(other) {\n  INT(int, n, 0, 100);\n  CALL(r, other(n));\n  ENSURES(\"small\", r <= 100);\n}\n";
+    let code = "#include \"fee.h\"\nint fee(int n) { return n; }\nint other(int n) { return n; }\n";
+    let files = [("fee.h", "int fee(int n);\nint other(int n);\n"), ("fee.c", code), ("rules/all.h", "#include \"limits.h\"\n#include \"fee_rules.h\"\n"), ("rules/limits.h", "#define MOST 100\n"), ("rules/fee_rules.h", header), ("fee.proof.c", proof)];
+    let Some(r) = tested("header", "gcc", &files) else { return };
+    let lock = std::fs::read_to_string(r.0.join("holdsup.lock")).unwrap();
+    let j: Json = serde_json::from_str(&lock).unwrap();
+    assert_eq!(j["files"].as_object().unwrap().keys().collect::<Vec<_>>(), ["fee.proof.c", "rules/fee_rules.h"], "{lock}");
+    // The limit comes from another file. Nothing else in the two is worth a line.
+    r.edit("fee.c", "return n;", "return n + 0;");
+    let (code, items) = r.gate(&[]);
+    assert!(code == 0 && items.len() == 1 && items[0]["id"] == "rules/fee_rules.h" && items[0]["message"].as_str().unwrap().contains("uses `MOST`,"), "{items:?}");
+    r.edit("rules/limits.h", "100", "1000000");
+    let (_, items) = r.gate(&[]);
+    let i = items.iter().find(|i| i["id"] == "rules/fee_rules.h").unwrap_or_else(|| panic!("{items:?}"));
+    assert!(i["blocks"] == false && i["message"].as_str().unwrap().contains("`MOST`"), "{items:?}");
+    r.edit("rules/fee_rules.h", "MOST", "1000000");
+    let i = r.gate(&[]).1.into_iter().find(|i| i["id"] == "rules/fee_rules.h").unwrap();
+    assert!(i["blocks"] == true && i["kind"] == "changed", "{i}");
+}
+
+/// The contract and the function stay as they are, and `package.json` makes other tools load another file.
+#[test]
+fn a_new_assumption_is_shown() {
+    let r = Repo::new("assumption");
+    r.write("old pay.ts", "export function pay(price: number, off: number): number { return -price; }\n");
+    let approve = |r: &Repo| {
+        r.git(&["add", "."]);
+        r.git(&["commit", "-q", "-m", "more"]);
+    };
+    approve(&r);
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    let browser = "{\"type\": \"module\", \"browser\": {\"./pay.ts\": \"./old pay.ts\"}}\n";
+    r.write("package.json", browser);
+    let (code, items) = r.gate(&[]);
+    assert!(code == 0 && items.len() == 2, "{items:?}");
+    for i in &items {
+        let message = i["message"].as_str().unwrap();
+        assert!(i["kind"] == "changed" && i["blocks"] == false && message.contains("old pay.ts") && message.contains("package.json"), "{message}");
+    }
+    // Once it is approved, nobody has to read it again.
+    r.lock();
+    approve(&r);
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    r.write("package.json", &browser.replace("module\"", "module\", \"version\": \"1.0.1\""));
+    r.write("pay.ts", &format!("// Prices.\n{CODE}"));
+    assert_eq!(r.gate(&[]), (0, vec![]));
+    // Another function of JavaScript in the code is no news about the project.
+    r.write("pay.ts", &CODE.replace("Math.max(0, price - off)", "Math.max(0, Math.trunc(price - off))"));
     assert_eq!(r.gate(&[]), (0, vec![]));
 }
 

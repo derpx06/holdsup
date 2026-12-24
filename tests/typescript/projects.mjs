@@ -1,7 +1,7 @@
 // Projects that need a folder of their own: a tsconfig, files that replace something global, contracts that are not what they seem.
 // None of their rules may be PROVEN, unless it says so. Usage: node projects.mjs [NAME...]
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1193,6 +1193,106 @@ c.ts step: export let step = 0;`;
     rmSync(dir, { recursive: true, force: true });
   }
 }
+// A rule that can't be read can get its limit from any file. The gate has to see a change there: 5 becomes 6 in what each rule reaches.
+{
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  const json = (n) => ({ [`${n}.json`]: `{"max": 5}` });
+  const ways = {
+    json: ["cfg.max", `import cfg from "./json.json";`, json("json")],
+    "a name from JSON": ["max", `import { max } from "./named.json";`, json("named")],
+    "JSON from a barrel": ["cfg.max", `import { cfg } from "./b1";`, { "b1.ts": `export { default as cfg } from "./barrel.json";`, ...json("barrel") }],
+    "a constant from JSON": ["TOP", `import { TOP } from "./b2";`, { "b2.ts": `import cfg from "./const.json";\nexport const TOP = cfg.max;`, ...json("const") }],
+    "JSON that is spread": ["ALL.max", `import { ALL } from "./b3";`, { "b3.ts": `import cfg from "./spread.json";\nexport const ALL = { ...cfg };`, ...json("spread") }],
+    "JSON of a workspace": ["cfg.max", `import cfg from "@w/lib/x.json";`, { "packages/lib/package.json": `{"name":"@w/lib"}`, "packages/lib/x.json": `{"max": 5}` }],
+    "a package of a workspace": ["top", `import { top } from "@w/lib/top";`, { "packages/lib/top.ts": `export const top = 5;` }],
+    "an object": ["o.a.max", `import { o } from "./o1";`, { "o1.ts": `import { a } from "./p1";\nexport const o = { a };`, "p1.ts": `export const a = { max: 5 };` }],
+    "an object that another file changes": ["o.max", `import { o } from "./o2";\nimport "./p2";`, { "o2.ts": `export const o = { max: 1 };`, "p2.ts": `import * as m from "./o2";\nObject.assign(m.o, { max: 5 });` }],
+    "an object with values from another file": ["o.max", `import { o } from "./o3";`, { "o3.ts": `import { five } from "./p3";\nexport const o = { max: 1 };\no.max = five;`, "p3.ts": `export const five = 5;` }],
+    "a list that another file changes": ["l.length", `import { l } from "./o4";\nimport "./p4";`, { "o4.ts": `export const l: number[] = [];`, "p4.ts": `import { l } from "./o4";\nl.push(5);` }],
+    "a static field": ["C.max", `import { C } from "./o5";\nimport "./p5";`, { "o5.ts": `export class C { static max = 1; }`, "p5.ts": `import { C } from "./o5";\nC.max = 5;` }],
+    "an enum": ["E.A", `import { E } from "./e1";`, { "e1.ts": `import { BASE } from "./e2";\nexport enum E { A = BASE }`, "e2.ts": `export const BASE = 5;` }],
+    "a name that stands for another one": ["m", `import { m } from "./r1";`, { "r1.ts": `export { m5 as m } from "./s1";`, "s1.ts": `export const m5 = 1, m6 = 2;` }],
+    "export *": ["m", `import { m } from "./r2";`, { "r2.ts": `export * from "./s2";`, "s2.ts": `export * from "./t2";`, "t2.ts": `export const m = 5;` }],
+    "a module by name": ["n.m", `import * as n from "./r3";`, { "r3.ts": `export * from "./s3";`, "s3.ts": `export const m = 5;` }],
+    "a module that is handed on": ["Object.values(n)[0]", `import * as n from "./r4";`, { "r4.ts": `export * from "./s4";`, "s4.ts": `export { m } from "./t4";`, "t4.ts": `export const m = 5;` }],
+    "a namespace": ["N.In.m", `import { N } from "./n1";`, { "n1.ts": `export namespace N { export namespace In { const k = 5; export const m = k; } }` }],
+    "a default export": ["d.max", `import d from "./d1";`, { "d1.ts": `export default { max: 5 };` }],
+    "JavaScript": ["j", `import { j } from "./j1.js";`, { "j1.js": `export let j = 1;\nj = 5;` }],
+    "JavaScript with types beside it": ["j", `import { j } from "./j2.js";`, { "j2.js": `export const j = 5;`, "j2.d.ts": `export declare const j: number;` }],
+    "module.exports": ["c.max", `import c from "./c1.cjs";`, { "c1.cjs": `const { max } = require("./c2.cjs");\nmodule.exports = { max };`, "c2.cjs": `module.exports = { max: 5 };` }],
+    "require of JSON": ["c.max", `import c from "./c3.cjs";`, { "c3.cjs": `module.exports = require("./c4.json");`, ...json("c4") }],
+    "a package": ["z", `import { z } from "./z1";`, { "z1.ts": `export { z } from "ext5";` }],
+    "a file that is loaded": ["m", `import { m } from "./l1";`, { "l1.ts": `import "./l2";\nexport const m: number = (globalThis as any).five;`, "l2.ts": `(globalThis as any).five = 5;` }],
+  };
+  const same = {
+    "other code around a constant": ["K", `import { K } from "./k1";`, { "k1.ts": `// 5\nexport const K = 1;\nexport const other = 5;` }],
+    "a package that is newer": ["z", `import { z } from "ext7";`, { "node_modules/ext7/index.js": `export const z = 5;` }],
+  };
+  const sources = (n) => {
+    const put = (f, text) => (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), text.replace(/(?<![\w./-])5(?!\w)|(?<=\b(m|ext))5(?!\w)(?!\b = )/g, n)));
+    put("package.json", "{}");
+    put("tsconfig.json", `{ "compilerOptions": { "resolveJsonModule": true, "allowJs": true, "module": "esnext", "moduleResolution": "bundler", "target": "es2022" } }`);
+    for (const e of ["ext5", "ext6", "ext7"]) for (const [f, text] of [["package.json", `{"name":"${e}","types":"./index.d.ts"}`], ["index.d.ts", `export declare const z: number;`]]) mkdirSync(join(dir, "node_modules", e), { recursive: true }), writeFileSync(join(dir, "node_modules", e, f), text);
+    const all = Object.entries({ ...ways, ...same });
+    all.forEach(([, [value, imports, files]], i) => {
+      for (const [f, text] of Object.entries(files)) put(f, text);
+      writeFileSync(join(dir, `w${i}.proof.ts`), `import { contract, int } from "holdsup";\nimport { f } from "./f";\n${imports}\ncontract(f, { inputs: { x: int(0, 9) }, ensures: { rule: (r) => new Set<unknown>([r]).has(${value}) } });\n`);
+    });
+    put("f.ts", `export function f(x: number): number { return x; }`);
+    if (!existsSync(join(dir, "node_modules/@w"))) mkdirSync(join(dir, "node_modules/@w")), symlinkSync(join(dir, "packages/lib"), join(dir, "node_modules/@w/lib"), "junction");
+    const { module, errors } = JSON.parse(execFileSync(process.execPath, [fileURLToPath(new URL("../../frontends/typescript/src/frontend.js", import.meta.url)), dir], { encoding: "utf8", maxBuffer: 1 << 28 }));
+    return all.map((_, i) => module.contracts.find((c) => c.id.startsWith(`w${i}.`))?.ensures[0].source ?? JSON.stringify(errors));
+  };
+  try {
+    const [before, after] = [sources("5"), sources("6")];
+    Object.keys({ ...ways, ...same }).forEach((n, i) => {
+      const good = before[i].startsWith("(r) =>") && (before[i] === after[i]) === n in same && !before[i].includes(dir);
+      if (!good) bad++;
+      console.log(`${good ? "ok  " : "FAIL"}  what a rule that can't be read reaches: ${n}${good ? "" : ` ${JSON.stringify(before[i])}`}`);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+// An error in holdsup itself, which is made here by breaking a part of it, only stops the contract that needs that part.
+for (const [part, breaks] of Object.entries({ constant: "true", rule: 'a[0].includes("bad")' })) {
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  try {
+    writeFileSync(join(dir, "package.json"), "{}");
+    writeFileSync(join(dir, "a.ts"), "const FIVE = 5;\nexport const bad = (x: number): number => x + FIVE;\nexport const good = (x: number): number => x;\n");
+    writeFileSync(join(dir, "a.proof.ts"), `import { contract, int } from "holdsup";\nimport { bad, good } from "./a";\n${["bad", "good"].map((f) => `contract(${f}, { inputs: { x: int(0, 9) }, ensures: { rule: (r) => r >= 0 } });\n`).join("")}`);
+    const src = new URL("../../frontends/typescript/src/", import.meta.url).href;
+    const text = `import { Lowerer } from "${src}lower.js"; import { translate } from "${src}contracts.js"; const old = Lowerer.prototype.${part}; Lowerer.prototype.${part} = function (...a) { if (${breaks}) throw new TypeError("broken for this test"); return old.apply(this, a); }; process.stdout.write(JSON.stringify(translate(${JSON.stringify(dir)}, [${JSON.stringify(join(dir, "a.proof.ts"))}])));`;
+    const { status, stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "-e", text], { encoding: "utf8" });
+    const { module, errors } = status === 0 ? JSON.parse(stdout) : {};
+    const said = [...(errors ?? []), ...(module?.refusals ?? [])];
+    const ok = said.length === 1 && /which is a bug in holdsup: broken for this test$/.test(said[0].message ?? said[0].reason) && module.contracts.some((c) => c.id === "a.proof.ts#good" && module.functions.some((f) => f.name === c.function));
+    if (!ok) bad++;
+    console.log(`${ok ? "ok  " : "FAIL"}  an error in holdsup's \`${part}\` only stops one contract${ok ? "" : ` ${stderr} ${JSON.stringify(said)}`}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+// What is nested deeper than holdsup can go only stops its own contract, even where Node.js itself would run out of stack.
+for (const [what, body] of Object.entries({
+  "a switch": `{ switch (x) { ${Array.from({ length: 5000 }, (_, i) => `case ${i}: return ${i};`).join("\n")} default: return 0; } }`,
+  "a sum in brackets": `{ return ${"(".repeat(3000)}x${" + 1)".repeat(3000)}; }`,
+})) {
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  try {
+    writeFileSync(join(dir, "package.json"), `{"type":"module"}`);
+    writeFileSync(join(dir, "a.ts"), `export function deep(x: number): number ${body}\nexport const small = (x: number): number => x + 1;`);
+    writeFileSync(join(dir, "a.proof.ts"), `import { contract, int } from "holdsup";\nimport { deep, small } from "./a";\ncontract(deep, { inputs: { x: int(0, 5) }, ensures: { rule: (r) => r >= 0 } });\ncontract(small, { inputs: { x: int(0, 5) }, ensures: { rule: (r) => r >= 0 } });`);
+    const { stdout, stderr } = spawnSync(holdsup, ["check", "--json"], { cwd: dir, encoding: "utf8" });
+    const said = stdout ? JSON.parse(stdout).results.map((r) => `${r.verdict} ${r.reason ?? ""}`) : [];
+    const ok = said.length === 4 && said.slice(0, 2).every((r) => /^UNKNOWN this is nested too deeply/.test(r)) && said.slice(2).every((r) => r === "PROVEN ");
+    if (!ok) bad++;
+    console.log(`${ok ? "ok  " : "FAIL"}  ${what} that is nested too deeply${ok ? "" : ` ${stderr} ${JSON.stringify(said)}`}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // What is said about functions that can't be read, and where.
 {
   const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
@@ -1233,7 +1333,7 @@ c.ts step: export let step = 0;`;
 {
   const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
   try {
-    const values = [`"5"`, `5`, `"-0"`, `-0`, `0`, `"true"`, `true`, `"the number 5"`, `"\\"the number 5\\""`, `"the boolean true"`];
+    const values = [`"5"`, `5`, `"-0"`, `-0`, `0`, `"true"`, `true`, `"the number 5"`, `"\\"the number 5\\""`, `"the boolean true"`, `"NaN"`, `"Infinity"`];
     writeFileSync(join(dir, "package.json"), `{"type":"module"}`);
     writeFileSync(join(dir, "a.ts"), `${values.map((_, i) => `export const f${i} = (x: string | number | boolean): number => 1;\n`).join("")}export const nul = (xs: number[]): number | null => xs[0] ?? null;\nexport const undef = (xs: number[]): number | undefined => xs[0];`);
     const contracts = values.map((v, i) => `contract(f${i}, { inputs: { x: oneOf(${v}) }, ensures: { rule: (r) => r === 0 } });`);
@@ -1247,6 +1347,25 @@ c.ts step: export let step = 0;`;
     const good = new Set(ranges).size === values.length && results.join() === "null,undefined" && broken.length === values.length + 2 && again.every((r) => r.status === 1);
     if (!good) bad++;
     console.log(`${good ? "ok  " : "FAIL"}  names that the gate can tell apart${good ? "" : ` ${JSON.stringify([errors, ranges, results, found.map((r) => [r.id, r.verdict, r.reason, r.input]), again.map((r) => [r.status, r.stdout, r.stderr])], null, 1)}`}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// How the report shows a text that the code returned: as code would have it, so that `"0"` with quotes in it isn't taken for `0`.
+{
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  try {
+    const shows = [`"abc"`, `"-0"`, `"NaN"`, `"Infinity"`, `"-Infinity"`, `"the number 3"`, `"\\"0\\""`, `""`, `"null"`];
+    const all = [...shows.map((v) => [v, "string"]), [`["-0", "the boolean true"]`, "string[]"], [`("\\ud83d\\ude00" + x).slice(0, 1)`, "string", `"\\ud83d"`], [`({ a: "NaN", b: [""] })`, "{ a: string; b: string[] }", `{a: "NaN", b: [""]}`], [`-0`, "number"], [`NaN`, "number"]];
+    writeFileSync(join(dir, "package.json"), `{"type":"module"}`);
+    writeFileSync(join(dir, "a.ts"), all.map(([v, t], i) => `export const f${i} = (x: number): ${t} => ${v};\n`).join(""));
+    writeFileSync(join(dir, "a.proof.ts"), `import { contract, int } from "holdsup";\nimport { ${all.map((_, i) => `f${i}`).join(", ")} } from "./a";\n${all.map((_, i) => `contract(f${i}, { inputs: { x: int(0, 1) }, ensures: { rule: (r, { x }) => x > 5 } });\n`).join("")}`);
+    const { stdout } = spawnSync(holdsup, ["check"], { cwd: dir, encoding: "utf8" });
+    const plain = stdout.replaceAll(/\x1b\[\d*m/g, "");
+    const missing = all.map(([v, , as = v], i) => [`f${i}`, as]).filter(([f, as]) => !plain.split("\n").some((l) => l.includes(f) && l.replaceAll(" ", "").includes(as.replaceAll(" ", ""))));
+    if (missing.length) bad++;
+    console.log(`${missing.length ? "FAIL" : "ok  "}  texts in the report${missing.length ? ` ${JSON.stringify(missing)}\n${plain}` : ""}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

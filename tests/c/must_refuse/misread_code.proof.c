@@ -103,3 +103,12 @@ CONTRACT(size_of_narrow_choice) { INT(int, x, 0, 100000000); CALL(r, size_of_nar
 static int *own(int v) { int kept = v; return &kept; }
 F(own_address, return own(x) == NULL;)
 CONTRACT(own_address) { INT(int, x, 0, 100000000); CALL(r, own_address(x)); ENSURES("zero", r == 0); }
+// CBMC gives a comparison the type `_Bool`, and leaves out what the size of a parameter does.
+F(type_of_comparison, __typeof__(x > -1) seats = 1; seats += 1; return seats == 2;)
+CONTRACT(type_of_comparison) { INT(int, x, 0, 100000000); CALL(r, type_of_comparison(x)); ENSURES("zero", r == 0); }
+static int at_least(int n, int a[static 1]) { return n; }
+F(static_size, return at_least(1, NULL);)
+CONTRACT(static_size) { INT(int, x, 0, 100000000); CALL(r, static_size(x)); ENSURES("one", r == 1); }
+static int counting(int n, int a[n++]) { return n; }
+F(size_that_counts, int a[4] = {0}; return counting(3, a) - 3;)
+CONTRACT(size_that_counts) { INT(int, x, 0, 100000000); CALL(r, size_that_counts(x)); ENSURES("zero", r == 0); }

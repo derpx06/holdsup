@@ -16,12 +16,6 @@ func assigned(x int) int {
 	return f[0](x)
 }
 
-func passed(x int) int {
-	var f func(int) int
-	f = same
-	return f(x)
-}
-
 type Box struct{ v int }
 
 func (b Box) As[T any](t T) T { return t }

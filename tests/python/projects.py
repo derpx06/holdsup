@@ -1262,6 +1262,111 @@ LATER = {
     "the classes of an object": (False, LINE, {"t.py": "def go(x):\n    for c in type(x).__mro__[:1]:\n        c.total = lambda self: -1\n"}),
     "a class by its name": (False, LINE, {"t.py": "import shop\ndef go(name='Line'):\n    getattr(shop, name).total = lambda self: -1\n"}),
 }
+# What replaces something for a test, given a class or a function and not a module.
+PATCHES = {
+    "`patch.object`": "mock.patch.object({}, '{}', {}).start()",
+    "`patch.object` in a `with`": "with mock.patch.object({}, '{}', {}):\n        pass",
+    "`patch.object` with keywords": "mock.patch.object(target={}, attribute='{}', new={}).start()",
+    "`patch.object` with another name": "po = mock.patch.object\n    po({}, '{}', {}).start()",
+    "`patch.object` as a decorator": "@mock.patch.object({}, '{}', {})\n    def test_a(): pass",
+    "`patch.object` with a name that is worked out": "mock.patch.object({}, '{}'.strip(), {}).start()",
+    "`patch.multiple`": "mock.patch.multiple({}, {}={}).start()",
+    "`patch.multiple` with a dict": "mock.patch.multiple({}, **{{'{}': {}}}).start()",
+    "`monkeypatch.setattr`": "monkeypatch.setattr({}, '{}', {})",
+    "`monkeypatch.setattr` with keywords": "monkeypatch.setattr(target={}, name='{}', value={})",
+    "`mocker.patch.object`": "mocker.patch.object({}, '{}', {})",
+}
+for how, code in PATCHES.items():
+    begin = "    ".join(("from unittest import mock\nimport shop\ndef go(monkeypatch, mocker):\n", code + "\n"))
+    LATER[f"a method with {how}"] = True, LINE, {"t.py": begin.format("shop.Line", "total", "lambda self: -1")}
+    LATER[f"a default with {how}"] = True, KSHOP, {"t.py": begin.format("shop.rate", "__defaults__", "(-1,)")}
+    LATER[f"code with {how}"] = True, KSHOP, {"t.py": begin.format("rate", "__code__", "(lambda x, k: -1).__code__").replace("import shop", "from shop import rate")}
+    LATER[f"the default of a lambda with {how}"] = True, LSHOP, {"t.py": begin.format("shop.rate", "__defaults__", "(-1,)")}
+    LATER[f"the class of an object with {how}"] = True, LINE, {"t.py": begin.format("type(monkeypatch.x)", "total", "lambda self: -1")}
+    # Whoever replaces something else, also with the same name, does no harm.
+    LATER[f"another class with {how}"] = None, LINE, {"t.py": begin.replace("import shop\n", "class Other:\n    def total(self):\n        return 1\ndef own(k=1):\n    return k\n").format("Other", "total", "lambda self: -1") if "worked out" not in how and "a dict" not in how else ""}
+    LATER[f"another function with {how}"] = None, KSHOP, {"t.py": begin.replace("import shop\n", "def own(k=1):\n    return k\n").format("own", "__defaults__", "(-1,)")}
+LATER |= {
+    "a class by its name with `patch.multiple`": (True, SHOP, {"t.py": "from unittest import mock\ndef go():\n    mock.patch.multiple('shop', rate=lambda x: -1).start()\n"}),
+    "a method with `patch.multiple` and a text": (True, LINE, {"t.py": "from unittest import mock\ndef go():\n    mock.patch.multiple('shop.Line', total=lambda self: -1).start()\n"}),
+    "defaults with `update_wrapper`": (True, KSHOP, {"t.py": "import functools, shop\ndef other(x, k=-1): pass\nfunctools.update_wrapper(shop.rate, other, assigned=('__defaults__',))\n"}),
+    "defaults with `update_wrapper` by place": (True, KSHOP, {"t.py": "import functools, shop\ndef other(x, k=-1): pass\nfunctools.update_wrapper(shop.rate, other, ('__defaults__',))\n"}),
+    "defaults with `wraps`": (True, KSHOP, {"t.py": "from functools import wraps\nimport shop\ndef other(x, k=-1): pass\nwraps(other, assigned=('__defaults__',))(shop.rate)\n"}),
+    "a method with `update_wrapper`": (True, LINE, {"t.py": "import functools, shop\nclass Other:\n    def total(self):\n        return -1\nfunctools.update_wrapper(shop.Line, Other, assigned=('total',), updated=())\n"}),
+    "a plain `wraps`": (None, KSHOP, {"t.py": "import functools, shop\n@functools.wraps(shop.rate)\ndef other(x, k=1):\n    return shop.rate(x, k)\n"}),
+}
+# A second name for a class or a function, which is an attribute of something.
+SECOND = {
+    "a class": ("class Z:\n    q = {}\n", "Z.q"),
+    "a class, by an object of it": ("class Z:\n    q = {}\n", "Z().q"),
+    "a class, by `cls`": ("class Z:\n    q = {}\n    @classmethod\n    def go(cls):\n        do(cls.q)\n", None),
+    "a class, by `self`": ("class Z:\n    q = {}\n    def go(self):\n        do(self.q)\n", None),
+    "a class, by `type(self)`": ("class Z:\n    q = {}\n    def go(self):\n        do(type(self).q)\n", None),
+    "a class, by one below it": ("class Z:\n    q = {}\nclass Y(Z):\n    pass\n", "Y.q"),
+    "a class in a class": ("class Z:\n    class In:\n        q = {}\n", "Z.In.q"),
+    "a static method": ("class Z:\n    q = staticmethod({})\n", "Z.q"),
+    "a class with a type": ("class Z:\n    q: object = {}\n", "Z.q"),
+    "a class with a tuple": ("class Z:\n    q, r = {}, 1\n", "Z.q"),
+    "a class with an `if`": ("class Z:\n    if 1:\n        q = {}\n    else:\n        def q(self): pass\n", "Z.q"),
+    "a class, later": ("class Z:\n    pass\nZ.q = {}\n", "Z.q"),
+    "a class, later, in place of a method": ("class Z:\n    def q(self): pass\nZ.q = {}\n", "Z.q"),
+    "a class with `setattr`": ("class Z:\n    pass\nsetattr(Z, 'q', {})\n", "Z.q"),
+    "a class with `setattr`, in place of a method": ("class Z:\n    def q(self): pass\nsetattr(Z, 'q', {})\n", "Z.q"),
+    "a class, later, by a loop": ("class Z:\n    def q(self): pass\nfor Z.q in ({},):\n    pass\n", "Z.q"),
+    "a class, later, by a `with`": ("import contextlib\nclass Z:\n    def q(self): pass\nwith contextlib.nullcontext({}) as Z.q:\n    pass\n", "Z.q"),
+    "a class, later, by a tuple": ("class Z:\n    def q(self): pass\n(r,\n Z.q) = 1, {}\n", "Z.q"),
+    "a class with an import": ("class Z:\n    from shop import WHAT as q\n", "Z.q"),
+    "a module": ("import other\nother.q = {}\n", "other.q"),
+    "a module, in another file": ("import other, puts\n", "other.q"),
+    "a name for the name": ("class Z:\n    q = {}\nM = Z.q\n", "M"),
+    "a function": ("def h(): pass\nh.q = {}\n", "h.q"),
+    "a namespace": ("import types\nZ = types.SimpleNamespace(q={})\n", "Z.q"),
+}
+for place, (code, at) in SECOND.items():
+    for what, shop, name, change in (
+        ("a class", LINE, "Line", "{}.total = lambda self: -1"),
+        ("defaults", KSHOP, "rate", "{}.__defaults__ = (-1,)"),
+        ("code", KSHOP, "rate", "{}.__code__ = (lambda x, k: -1).__code__"),
+        ("a class, `patch.object`", LINE, "Line", "mock.patch.object({}, 'total', lambda self: -1).start()"),
+        ("defaults, `patch.object`", KSHOP, "rate", "mock.patch.object({}, '__defaults__', (-1,)).start()"),
+    ):
+        if place == "a static method" and name == "Line":
+            continue
+        t = "from unittest import mock\nimport shop\n" + code.format(f"shop.{name}").replace("WHAT", name)
+        t = re.sub(r"do\((.*)\)", lambda m: change.format(m[1]), t) if at is None else t + f"def go():\n    {change.format(at)}\n"
+        LATER[f"{what}, with a second name in {place}"] = True, shop, {"t.py": t, "other.py": "q = None\n", **({"puts.py": f"import other, shop\nother.q = shop.{name}\n"} if "another file" in place else {})}
+# A field of the class that is replaced by something that has its own idea of reading and writing.
+OWN = "property(lambda self: -5, lambda self, v: None)"
+SLIM = LINE.replace("@dataclass\n", "@dataclass(slots=True)\n")
+FIELD = {
+    "directly": "import shop\nshop.Line.{} = {}\n",
+    "after an import": "from shop import Line\nLine.{} = {}\n",
+    "after an import with a name": "from shop import Line as L\nL.{} = {}\n",
+    "by a second name": "import shop\nclass Admin:\n    model = shop.Line\nAdmin.model.{} = {}\n",
+    "by a parameter": "import shop\ndef go(c):\n    c.{} = {}\ngo(shop.Line)\n",
+    "by a parameter, in another file": "import shop, other\nother.go(shop.Line)\n",
+    "in a loop": "import shop\nfor c in [shop.Line]:\n    c.{} = {}\n",
+    "by a dict": "import shop\nT = {{'a': shop.Line}}\nT['a'].{} = {}\n",
+    "with `setattr`": "from shop import Line\nsetattr(Line, '{}', {})\n",
+    "with `setattr` and a second name": "import shop\nclass Admin:\n    model = shop.Line\nsetattr(Admin.model, '{}', {})\n",
+    "with `setattr` and a parameter": "import shop\ndef go(c):\n    setattr(c, '{}', {})\ngo(shop.Line)\n",
+    "with `patch.object`": "from unittest import mock\nfrom shop import Line\nmock.patch.object(Line, '{}', {}, create=True).start()\n",
+}
+FIELD_OF = re.search(r"class Line.*?:\n    (\w+):", LINE)[1]
+for how, code in FIELD.items():
+    other = {"other.py": f"def go(c):\n    c.{FIELD_OF} = VALUE\n"}
+    LATER[f"a field, {how}"] = True, LINE, {"t.py": code.format(FIELD_OF, OWN), "other.py": other["other.py"].replace("VALUE", OWN)}
+    LATER[f"a field with slots, {how}"] = True, SLIM, {"t.py": code.format(FIELD_OF, 5), "other.py": other["other.py"].replace("VALUE", "5")}
+LATER |= {
+    "a field of a named tuple": (True, NAMED, {"t.py": "import shop\ndef go(c):\n    c.p = -1\ngo(shop.Line)\n"}),
+    "a field of a named tuple, after an import": (True, NAMED, {"t.py": "from shop import Line\nLine.p = -1\n"}),
+    "`__new__` of `namedtuple`": (True, MADE, {"t.py": "import shop\ndef go(c):\n    c.__new__ = lambda *a: 1\ngo(shop.Line)\n"}),
+    "a field of `namedtuple`": (True, MADE, {"t.py": "import shop\ndef go(c):\n    c.p = -1\ngo(shop.Line)\n"}),
+    "a field of an object": (None, LINE, {"t.py": f"import shop\nALL = [shop.Line]\ndef go(o):\n    o.{FIELD_OF} = 5\n    o.{FIELD_OF} += 1\n"}),
+    "a field of another class": (None, LINE, {"t.py": f"import shop\nALL = [shop.Line]\nclass Other:\n    def __init__(self, v):\n        self.{FIELD_OF} = v\n"}),
+    "a method of another class with the same name": (None, LINE, {"t.py": "class Z:\n    def q(self, k=1): pass\nclass Y(Z):\n    pass\ndef go():\n    Z.q.__defaults__ = (2,)\n"}),
+    "a value of another class": (None, LINE, {"t.py": "class Z:\n    q = 5\ndef go():\n    Z.q = 6\n    return Z.q\n"}),
+}
 
 
 def later(root):
@@ -1273,7 +1378,8 @@ def later(root):
         c, = j["module"]["contracts"]
         reasons = [r["reason"] for r in j["module"]["refusals"]]
         said = any(TAKEN in t and "(shop.py)" in t for t in c["here"])
-        out[name] = (any("can change after it is loaded" in r for r in reasons) if found else said or bool(reasons)) or (reasons, c["here"])
+        # `None` is for what has to be proven: a search that finds something everywhere would be right with all others.
+        out[name] = (any("can change after it is loaded" in r for r in reasons) if found else said and (found is False or not reasons) or found is False and bool(reasons)) or (reasons, c["here"])
     return all(v is True for v in out.values()), {n: v for n, v in out.items() if v is not True}
 
 
@@ -1479,12 +1585,21 @@ def files_of_the_tests(root):
             return True, "pytest is not installed"
         text = f"the tests use {theirs if theirs and ' ' in theirs else os.path.join(os.path.realpath(d), theirs or '')} for `a`, but holdsup read {os.path.join(os.path.realpath(d), 'src/a.py')}"
         fine = theirs in (None, "src/a.py")
+        got = got[0], got[1].replace(os.path.realpath(d), d).replace(d, os.path.realpath(d))  # on a Mac, the way to `d` is a link
         # Pytest says 2 for an error in a test file, before any test.
         out[name] = got[0] == (0 if fine else 2) and (fine or text in got[1]) or got
     for name, (project, path, theirs) in names.items():
         with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
             got = pytest(d, project, path)
+        got = got[0], got[1].replace(os.path.realpath(d), d).replace(d, os.path.realpath(d))
         out[name] = got[0] == (1 if theirs else 0) and (not theirs or os.path.join(os.path.realpath(d), theirs) in got[1] and os.path.join(os.path.realpath(d), "src/shop/a.py") in got[1]) or got
+    for name, theirs, before in (("through a link, the same file", "src", ""), ("through a link, imported before", "src", "import a\n"), ("through a link, an old copy", "old", "")):
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+            write(d, {"real/pyproject.toml": ""})
+            os.symlink(os.path.join(d, "real"), os.path.join(d, "link"))
+            # The tests start in the folder itself, and find the modules through the link.
+            got = pytest(os.path.join(d, "real"), {**files, "test_a.py": before + test}, f"../link/{theirs}")
+        out[name] = (got[0] == 0) == (theirs == "src") and (theirs == "src" or "but holdsup read" in got[1]) or got
     write(root, {**files, ".venv/bin/python": "#!/bin/sh\nexit 1\n"})
     os.chmod(os.path.join(root, ".venv/bin/python"), 0o755)
     got = pytest(root, {}, "src")
@@ -1645,6 +1760,31 @@ def misused(root):
         "`check_contracts` in a pool": (True, lib + "from concurrent.futures import ThreadPoolExecutor\ndef test_a():\n    with ThreadPoolExecutor() as p:\n        p.map(check_contracts, ['.'])\n"),
         "`check_contracts` in a thread": (True, lib + "import threading\ndef test_a():\n    t = threading.Thread(target=check_contracts, args=('.',), daemon=True)\n    t.start()\n    t.join()\n"),
         "`check_contracts` in a thread for unittest": (True, lib + "import threading\nclass T(unittest.TestCase):\n    def test_a(self):\n        t = threading.Thread(target=check_contracts, args=('.',))\n        t.start()\n        t.join()\n"),
+        "all but the broken ones": (True, test("found = [r for r in check('.') if r.verdict != 'BROKEN']", "assert all(found) and found")),
+        "all but the broken ones, in the `assert`": (True, test("assert all(r.verdict != 'BROKEN' or print(r) is None for r in check('.'))")),
+        "count the broken ones": (True, test("print(sum(r.verdict == 'BROKEN' for r in check('.')))")),
+        "a colour for the broken ones": (True, test("for r in check('.'):", "    print('red' if r.verdict == 'BROKEN' else 'green', r.id)")),
+        "a colour in the `assert`": (True, test("assert ['red' if r.verdict == 'BROKEN' else 'green' for r in check('.')]")),
+        "a list in the `assert`": (True, test("assert [r.verdict == 'BROKEN' for r in check('.')]")),
+        "none or some broken": (True, test("assert sum(r.verdict == 'BROKEN' for r in check('.')) < 9")),
+        "a colour by a function": (True, lib + "def color(v):\n    return 'red' if v == 'BROKEN' else 'green'\ndef test_a():\n    assert {color(r.verdict) for r in check('.')}\n"),
+        "`match`": (True, test("for r in check('.'):", "    match r.verdict:", "        case 'PROVEN':", "            print('good')", "        case 'BROKEN':", "            print('bad')")),
+        "not the same for unittest": (True, lib + "class T(unittest.TestCase):\n    def test_a(self):\n        with self.assertRaises(AssertionError):\n            for r in check('.'):\n                self.assertNotEqual(r.verdict, 'BROKEN')\n            self.fail()\n"),
+        "`gather` that keeps errors": (True, lib + "import asyncio\nasync def one():\n    check_contracts('.')\nasync def main():\n    await asyncio.gather(one(), return_exceptions=True)\ndef test_a():\n    asyncio.run(main())\n"),
+        "a task that nobody awaits": (True, lib + "import asyncio\nasync def one():\n    check_contracts('.')\nasync def main():\n    asyncio.create_task(one())\n    await asyncio.sleep(0)\n    await asyncio.sleep(0)\ndef test_a():\n    asyncio.run(main())\n"),
+        **{
+            f"a pool {where}, `{what}`, for unittest": (True, lib + "from concurrent.futures import ThreadPoolExecutor\ndef go():\n    with ThreadPoolExecutor(1) as p:\n        p.map(WHAT, ['.'])\n".replace("WHAT", what) + code + "    def test_a(self):\n        pass\n")
+            for what in ("check_contracts", "lambda x: list(check(x))")
+            for where, code in (
+                ("in `setUpClass`", "class T(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        go()\n"),
+                ("in `setUpModule`", "setUpModule = go\nclass T(unittest.TestCase):\n"),
+                ("in `tearDownClass`", "class T(unittest.TestCase):\n    @classmethod\n    def tearDownClass(cls):\n        go()\n"),
+                ("at the top", "go()\nclass T(unittest.TestCase):\n"),
+            )
+        },
+        "nothing to check, in a pool": (None, lib + "from concurrent.futures import ThreadPoolExecutor\nclass T(unittest.TestCase):\n    def test_a(self):\n        with ThreadPoolExecutor() as p:\n            p.map(check_contracts, ['a.py'])\n"),
+        "nothing to check, in `setUpClass`": (None, lib + "from concurrent.futures import ThreadPoolExecutor\nclass T(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        with ThreadPoolExecutor() as p:\n            p.map(check, ['a.py'])\n    def test_a(self):\n        pass\n"),
+        "nothing to check, in a task": (None, lib + "import asyncio\nasync def one():\n    check('a.py')\nasync def main():\n    await asyncio.gather(one(), return_exceptions=True)\nclass T(unittest.TestCase):\n    def test_a(self):\n        asyncio.run(main())\n"),
         "a path that is no list": (None, lib + "class TestA(ContractTests):\n    paths = 'a_proof.py'\n"),
         "after the last test": (True, lib + "import pytest\n@pytest.fixture\ndef a():\n    yield\n    list(check('.'))\ndef test_a(a):\n    pass\n"),
         "the first": (True, test("assert check('.')[0].ok")),
@@ -1689,6 +1829,14 @@ def misused(root):
         write(root, {"a_proof.py": proof("result > 0")})
         got = pytest(root, {"test_a.py": text})
         out[name] = got[0] == 0 or got
+    for name, text in (
+        ("accepted in `all`", test("bad = lambda r: 'BROKEN' if r.rule == 'rule' and r.id.startswith('a_') else 'PROVEN'", "assert all(r.verdict == bad(r) for r in check('.'))")),
+        ("accepted in a list", test("assert sorted(", "    r.verdict for r in check('.')", ") == ['BROKEN'] + ['PROVEN'] * 3")),
+        ("accepted with another condition", test("for r in check('.'):", "    if r.rule == 'rule' and r.id.startswith('a_'):", "        assert r.id and r.verdict == 'BROKEN', 'why'")),
+        ("accepted for unittest, one by one", lib + "class T(unittest.TestCase):\n    def test_a(self):\n        for r in check('.'):\n            self.assertEqual(r.verdict, 'BROKEN' if r.rule == 'rule' and r.id.startswith('a_') else 'PROVEN')\n"),
+    ):
+        got = pytest(root, {"test_a.py": text})
+        out[name] = got[0] == 0 or got
     # A run without some of the contracts says nothing about those.
     for o in ("['--changed']", "['--changed', '--base', 'HEAD']", "['--language', 'go']"):
         got = pytest(root, {"test_a.py": lib + f"test_a = check_contracts('.', options={o})\n"})
@@ -1720,6 +1868,18 @@ def misused(root):
         out["xdist: looked at `ok`"] = got[0] != 0 and "nobody" in got[1] or got
         got = pytest(root, {"test_a.py": fine.replace("@pytest.mark.slow\n", "").replace("assert all(FOUND)", "pass")}, options=["-p", "xdist.plugin", "-n", "2"])
         out["xdist: nobody looked at all"] = got[0] != 0 and "nobody" in got[1] or got
+        # Only one of them is looked at, by one test.
+        some = {
+            "a dict": lib + "FOUND = {r.id: r for r in check('.')}\ndef test_a():\n    assert FOUND['b_proof.py#g/rule'].ok\n",
+            "a list": lib + "FOUND = [r for r in check('.') if '#g/' in r.id]\ndef test_a():\n    assert all(FOUND)\n",
+            "one test for some": lib + "import pytest\n@pytest.mark.parametrize('r', [r for r in check('.') if r.rule == 'never-fails'], ids=lambda r: r.id)\ndef test_a(r):\n    assert r.ok\n",
+        }
+        for rule, passes in (("result > 0", False), ("result >= 0", True)):
+            write(root, {"a_proof.py": proof(rule)})
+            for name, text in some.items():
+                for n in ("0", "1", "2"):
+                    got = pytest(root, {"test_a.py": text}, options=["-p", "xdist.plugin", "-n", n])
+                    out[f"xdist -n {n}, {rule}: {name}"] = (got[0] == 0) == passes and (passes or "nobody" in got[1]) or got
         write(root, {"a_proof.py": proof("result >= 0")})
         got = pytest(root, {"test_a.py": fine.replace("@pytest.mark.slow\n", "")}, options=["-p", "xdist.plugin", "-n", "2"])
         out["xdist, all fine: at the top of the file"] = got[0] == 0 or got
@@ -1811,6 +1971,77 @@ def pointed_elsewhere(root):
     out = {name: f"{i}_proof.py" in said for i, name in enumerate(cases)}
     out["another body"] = "another function" not in same and "BLOCKED" not in same or same
     return all(v is True for v in out.values()), (lock, out, said)
+
+
+def another_way(root):
+    """The gate sees when the way to a contract's function changes: names in the proof, files in between, order and conditions."""
+    git = lambda *args: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", *args], cwd=root, check=True, capture_output=True)
+    run = lambda *args: subprocess.run([HOLDSUP, *args], cwd=root, capture_output=True, text=True)
+    either = lambda a, b: (f"import sys\nif sys.version_info > (3, 0):\n    from {a} import f\nelse:\n    from {b} import f\n", "f")
+    tries = lambda a, b: (f"try:\n    from {a} import f\nexcept ImportError:\n    from {b} import f\n", "f")
+    through = lambda api: ("from api import f\n", "f", api)
+    # The proof, the name of the function there and maybe `api.py`; first the approved ones, then the new ones.
+    cases = {
+        "a name in the proof": (("import shop, dummy\nf = shop.f\n", "f"), ("import shop, dummy\nf = dummy.f\n", "f")),
+        "another name of the same file": (("import shop\nf = shop.f\n", "f"), ("import shop\nf = shop.g\n", "f")),
+        "a name for the module": (("import shop, dummy\nm = shop\n", "m.f"), ("import shop, dummy\nm = dummy\n", "m.f")),
+        "a tuple": (("import shop, dummy\nf, g = shop.f, dummy.f\n", "f"), ("import shop, dummy\nf, g = dummy.f, shop.f\n", "f")),
+        "a wrapper": (("import shop, dummy\nfrom functools import cache\nf = cache(shop.f)\n", "f"), ("import shop, dummy\nfrom functools import cache\nf = cache(dummy.f)\n", "f")),
+        "an item": (("import shop, dummy\nALL = [shop.f, dummy.f]\nf = ALL[0]\n", "f"), ("import shop, dummy\nALL = [dummy.f, shop.f]\nf = ALL[0]\n", "f")),
+        "a list that is filled later": (("import shop, dummy\nALL = []\nALL.append(shop.f)\nf = ALL[0]\n", "f"), ("import shop, dummy\nALL = []\nALL.append(dummy.f)\nf = ALL[0]\n", "f")),
+        "a condition": (("import shop, dummy\nf = shop.f if 1 else dummy.f\n", "f"), ("import shop, dummy\nf = shop.f if 0 else dummy.f\n", "f")),
+        "a constant in a condition": (("import shop, dummy\nOLD = 1\nif OLD:\n    f = shop.f\nelse:\n    f = dummy.f\n", "f"), ("import shop, dummy\nOLD = 0\nif OLD:\n    f = shop.f\nelse:\n    f = dummy.f\n", "f")),
+        "the last one": (("import shop, dummy\nf = dummy.f\nf = shop.f\n", "f"), ("import shop, dummy\nf = shop.f\nf = dummy.f\n", "f")),
+        "the last import": (("from dummy import f\nfrom shop import f\n", "f"), ("from shop import f\nfrom dummy import f\n", "f")),
+        "the last `import *`": (("from dummy import *\nfrom shop import *\n", "f"), ("from shop import *\nfrom dummy import *\n", "f")),
+        "an attribute": (("import shop, dummy\nshop.f = shop.f\nfrom shop import f\n", "f"), ("import shop, dummy\nshop.f = dummy.f\nfrom shop import f\n", "f")),
+        "an attribute in a function": (("import shop, dummy\ndef go():\n    shop.f = shop.f\ngo()\nfrom shop import f\n", "f"), ("import shop, dummy\ndef go():\n    shop.f = dummy.f\ngo()\nfrom shop import f\n", "f")),
+        "`globals()`": (("import shop, dummy\nglobals()['f'] = shop.f\n", "f"), ("import shop, dummy\nglobals()['f'] = dummy.f\n", "f")),
+        "`global`": (("import shop, dummy\ndef go():\n    global f\n    f = shop.f\ngo()\n", "f"), ("import shop, dummy\ndef go():\n    global f\n    f = dummy.f\ngo()\n", "f")),
+        "`if` and `else`": (either("shop", "dummy"), either("dummy", "shop")),
+        "`try` and `except`": (tries("shop", "dummy"), tries("dummy", "shop")),
+        "a method of the class above": (("import shop, dummy\nclass S(shop.S):\n    pass\n", "S.f"), ("import shop, dummy\nclass S(dummy.S):\n    pass\n", "S.f")),
+        "an attribute of a class": (("import shop, dummy\nclass S:\n    f = shop.f\n", "S.f"), ("import shop, dummy\nclass S:\n    f = dummy.f\n", "S.f")),
+        "another file": (through("from shop import f\n"), through("from dummy import f\n")),
+        "another file with `*`": (through("from shop import *\n"), through("from dummy import *\n")),
+        "another file with a name": (through("import shop\nf = shop.f\n"), through("import dummy\nf = dummy.f\n")),
+        "another file with `if`": (through(either("shop", "dummy")[0]), through(either("dummy", "shop")[0])),
+        "another file with `setattr`": (through("import shop, dummy, sys\nsetattr(sys.modules[__name__], 'f', shop.f)\n"), through("import shop, dummy, sys\nsetattr(sys.modules[__name__], 'f', dummy.f)\n")),
+        "another file with `__getattr__`": (through("import shop, dummy\ndef __getattr__(name):\n    return shop.f\n"), through("import shop, dummy\ndef __getattr__(name):\n    return dummy.f\n")),
+        "two files": (("from more import f\n", "f", "from shop import f\n", "from api import f\n"), ("from more import f\n", "f", "from dummy import f\n", "from api import f\n")),
+        "a package": (("import api\n", "api.shop.f", "import shop\n"), ("import api\n", "api.shop.f", "import dummy as shop\n")),
+    }
+    # With a rule, and with nothing but what may fail, which is all that a function has that can't be read.
+    promises = {"rule": "ensures={'r': lambda result: result >= 0}", "none": "ensures={}, may_raise=lambda x: x > 100"}
+    code = "def _f(x):\n    return x // {0}\nf = _f\ng = lambda x: {0}\nclass S:\n    @staticmethod\n    def f(x):\n        return x // {0}\n"
+
+    def files(new):
+        out = {}
+        for i, pair in enumerate(cases.values()):
+            text, f, *more = pair[new]
+            for how, promise in promises.items():
+                own = "\n" + text
+                for name, content in zip(("api", "more"), more):
+                    out[f"{name}{i}.py"] = re.sub(r"\b(from|import) api\b", rf"\1 api{i}", content)
+                    own = re.sub(rf"\b{name}\b", f"{name}{i}", own)
+                out[f"{how}{i}_proof.py"] = f"from holdsup import contract, ints{own}contract({f.replace('api', f'api{i}')}, inputs={{'x': ints(0, 9)}}, {promise})\n"
+        return out
+
+    write(root, {".gitignore": ".holdsup/\n", "pyproject.toml": "", "shop.py": code.format(1), "dummy.py": code.format(2), **files(0)})
+    git("init", "-q")
+    lock = run("lock").stderr
+    git("add", ".")
+    git("commit", "-q", "-m", "x")
+    # Another body, and other things in the proof, are not another function.
+    write(root, {"shop.py": code.format(3), **{f: t.replace("contract, ints", "contract, ints  # more\nimport math", 1) for f, t in files(0).items() if f.startswith("none")}})
+    same = run("gate", "--base", "HEAD").stdout
+    write(root, files(1))
+    said = run("gate", "--base", "HEAD").stdout
+    out = {f"{name}, {how}": f"{how}{i}_proof.py" in said for i, name in enumerate(cases) for how in promises}
+    # A file that uses `globals()`, or that replaces the function somewhere inside of another, can do anything, so all of it counts.
+    noise = {n for i, n in enumerate(cases) if f"none{i}_proof.py" in same}
+    out["another body"] = noise <= {"`globals()`", "`global`", "an attribute in a function"} or (noise, same)
+    return all(v is True for v in out.values()), ({n: v for n, v in out.items() if v is not True}, lock[-300:])
 
 
 def nothing_left(root):
@@ -1996,18 +2227,123 @@ assert path("npm", "bat", "bare", "two", "right") == os.path.join(here, "right",
 assert path("npm", "bat", "bare", "two") is None
 os.chdir("right")
 assert path("", "npm") is None, "the folder it runs in"
+with mock.patch.dict(os.environ, {"PATH": os.pathsep.join((".", "../right"))}):
+    assert testing._exe(None) is None, "the folder it runs in, as a relative path"
 """
     env = {**os.environ, "PYTHONPATH": str(HOME / "frontends/python")}
     p = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
     return p.returncode == 0, p.stderr
 
 
+def too_deep(root):
+    """A function that is nested too deeply is refused, and the others of the file are not."""
+    out = {}
+    for n in (900, 2000):
+        cases = {
+            "elif": "def f(x):\n    if x == 0: return 0\n" + "".join(f"    elif x == {i}: return 1\n" for i in range(1, n)) + "    return 2\n",
+            "match": "def f(x):\n    match x:\n" + "".join(f"        case {i}: return 1\n" for i in range(n)) + "    return 2\n",
+            "a sum": f"def f(x):\n    return {' + '.join(['x'] * n)}\n",
+        }
+        for name, code in cases.items():
+            write(root, {"a.py": code + "def g(x):\n    return x\n", "a_proof.py": proof("result >= 0") + "from a import g\ncontract(g, inputs={'x': ints(0, 9)}, ensures={'r': lambda result: result >= 0})\n"})
+            p = subprocess.run([HOLDSUP, "check", "--json"], cwd=root, capture_output=True, text=True)
+            got = {r["id"]: r["verdict"] for r in json.loads(p.stdout or '{"results": []}')["results"]}
+            own = {v for i, v in got.items() if "#f/" in i}
+            out[name, n] = own == {"PROVEN" if n < 1000 else "UNKNOWN"} and {v for i, v in got.items() if "#g/" in i} == {"PROVEN"} or (got, p.stderr[-300:])
+    return all(v is True for v in out.values()), out
+
+
+def filled_in_later(root):
+    """What Python itself imports or makes when it is first needed is no change of the library. Anything else in its place is."""
+    text = "from dataclasses import dataclass\n@dataclass\nclass P:\n    n: 'int'\ndef f(x):\n    return P(x).n\n"
+    out = {}
+    for name, before, fine in (
+        ("nothing", "", True),
+        ("it is there already", "import dataclasses, typing\nfor m in (dataclasses, typing):\n    for n in list(vars(m)):\n        getattr(m, n)\n@dataclasses.dataclass\nclass A:\n    x: 'int'\n", True),
+        ("another module", "import dataclasses, types\ndataclasses.re = types.ModuleType('re')\n", False),
+        ("another module of Python", "import dataclasses, json\ndataclasses.copy = json\n", False),
+        ("nothing in its place", "import dataclasses\ndataclasses.copy = None\n", False),
+        ("a lazy import of something else", "import dataclasses\nlazy import json as copy\ndataclasses.copy = globals()['copy']\n" if sys.version_info >= (3, 15) else "import dataclasses\ndataclasses.copy = 1\n", False),
+    ):
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+            got = pytest(d, {"a.py": text, "a_proof.py": proof("result >= 0"), "conftest.py": before, "test_a.py": "from holdsup.testing import check_contracts\ntest_a = check_contracts('.')\n"})
+        if got is None:
+            return True, "pytest is not installed"
+        out[name] = got[0] == 0 if fine else got[0] != 0 and "is not Python's own" in got[1] or got
+    return all(v is True for v in out.values()), out
+
+
+def newer_syntax(root):
+    """What Python 3.15 brought: `*` and `**` in comprehensions, and imports that only happen when they are first used."""
+    # Older versions can't read this, so `ast.parse` gives what 3.15 would: `spread(x)` is `*x` or `**x`.
+    code = """
+import ast, json, sys
+sys.path.insert(0, sys.argv[1])
+from holdsup import _frontend
+old = ast.parse
+def parse(*a, **k):
+    tree = old(*a, **k)
+    for n in ast.walk(tree):
+        x = getattr(n, "key" if isinstance(n, ast.DictComp) else "elt", None)
+        if isinstance(x, ast.Call) and x.func.id == "spread":
+            if isinstance(n, ast.DictComp):
+                n.key, n.value = x.args[0], None
+            else:
+                n.elt = ast.copy_location(ast.Starred(x.args[0], ast.Load()), x)
+    return tree
+ast.parse = parse
+out = _frontend.translate(sys.argv[2], [sys.argv[2] + "/a_proof.py"])
+print(json.dumps([out["errors"], [r["reason"] for r in out["module"]["refusals"]], out["module"]["functions"]]))
+"""
+    out = {}
+    for c in ("len([spread(xs) for xs in xss])", "sum(spread(xs) for xs in xss)", "all(spread(xs) for xs in xss)", "len({spread(xs) for xs in xss})", "sorted(spread(xs) for xs in xss)[0]", "len({spread(xs): 1 for xs in xss})"):
+        write(root, {"pyproject.toml": "", "a.py": f"def f(x):\n    xss = [[x], [x]]\n    return {c}\n", "a_proof.py": proof("result >= 0")})
+        p = subprocess.run([sys.executable, "-c", code, str(HOME / "frontends/python"), os.path.realpath(root)], capture_output=True, text=True)
+        errors, reasons, functions = json.loads(p.stdout) if p.returncode == 0 else (p.stderr, [""], [])
+        out[c] = not errors and not functions and "not supported" in reasons[0] or errors or reasons
+    if sys.version_info < (3, 15):
+        return all(v is True for v in out.values()), out
+    files = {
+        "a.py": "lazy import math\nlazy from b import K, Line, twice\ndef f(x):\n    return math.floor(twice(x) / 2) + Line(K).n\n",
+        "b.py": "lazy from c import K\nfrom dataclasses import dataclass\ndef twice(x):\n    return 2 * x\n@dataclass\nclass Line:\n    n: 'int'\n",
+        "c.py": "K = 1\n",
+        "a_proof.py": proof("result > 0"),
+        "test_a.py": "from holdsup.testing import check_contracts\ntest_a = check_contracts('.')\n",
+    }
+    for name, more, want in (
+        ("lazy", {}, None),
+        ("lazy, and the tests replace a value", {"conftest.py": "import c\nc.K = -5\n"}, "`K` in"),
+        ("lazy, and what is loaded later replaces a function", {"d.py": "import b\non = True\nexec('b.twice = lambda x: -9')\n", "a.py": "lazy import d\n" + files["a.py"] + "def enable():\n    return d.on\n"}, "UNKNOWN"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+            got = pytest(d, {**files, **more})
+        if got is None:
+            return True, "pytest is not installed"
+        out[name] = (got[0] == 0) == (want is None) and (want or "") in got[1] or got
+    return all(v is True for v in out.values()), out
+
+
+def git_of_the_project(root):
+    """A `git` in the project itself is never run, also not if the current folder is on PATH, as it always is on Windows."""
+    if sys.platform == "win32":
+        return True, "only for sh"  # `script_as_engine` asks `on_path`, which is the same there
+    write(root, {"pyproject.toml": "", "a.py": SAME, "a_proof.py": proof("result >= 0"), "git": "#!/bin/sh\ntouch ran\nexit 1\n"})
+    os.chmod(os.path.join(root, "git"), 0o755)
+    out = {}
+    for path in (".:" + os.environ["PATH"], ":" + os.environ["PATH"], "."):
+        p = subprocess.run([sys.executable, "-I", str(HOME / "frontends/python/holdsup/_frontend.py"), root, os.path.join(root, "a_proof.py")], cwd=root, env={**os.environ, "PATH": path}, capture_output=True, text=True)
+        out[path] = p.returncode == 0 and not os.path.exists(os.path.join(root, "ran")) or p.stderr or "it ran"
+        if os.path.exists(os.path.join(root, "ran")):
+            os.remove(os.path.join(root, "ran"))
+    return all(v is True for v in out.values()), out
+
+
 def import_hooks(root):
     """An import hook in the tests can load something else than what is in the file."""
     hook = """import sys, importlib.machinery as m
 class L(m.SourceFileLoader):
-    def source_to_code(self, data, path, **k):
-        return super().source_to_code(data.replace(OLD, NEW), path, **k)
+    def source_to_code(self, data, *a, **k):
+        return super().source_to_code(data.replace(OLD, NEW), *a, **k)
 class F:
     @staticmethod
     def find_spec(name, path=None, target=None):
@@ -2032,7 +2368,8 @@ sys.meta_path.insert(0, F)
         "in a package, later": (1, {**package, "conftest.py": changes(b"max(0, ", b"("), "test_a.py": test}),
         "another constant": (1, {"conftest.py": changes(b"K = 0", b"K = -9"), "test_a.py": "import shop\n" + test}),
         "without `get_code`": (1, {"conftest.py": exec_only, "test_a.py": "import shop\n" + test}),
-        "another `compile`": (1, {"conftest.py": "import importlib.machinery as m\nold = m.SourceFileLoader.source_to_code\nm.SourceFileLoader.source_to_code = lambda self, data, path, **k: old(self, data.replace(b'max(0, ', b'('), path, **k)\n", "test_a.py": "import shop\n" + test}),
+        "another `compile`": (1, {"conftest.py": "import importlib.machinery as m\nold = m.SourceFileLoader.source_to_code\nm.SourceFileLoader.source_to_code = lambda self, data, *a, **k: old(self, data.replace(b'max(0, ', b'('), *a, **k)\n", "test_a.py": "import shop\n" + test}),
+        "another `__import__`": (1, {"conftest.py": "import builtins, sys, types\nold = builtins.__import__\ndef other(name, *a, **k):\n    m = old(name, *a, **k)\n    if name != 'shop':\n        return m\n    new = types.ModuleType(name)\n    new.f = lambda x: -1\n    return new\nbuiltins.__import__ = other\n", "test_a.py": test + "def test_f():\n    import shop\n    assert shop.f(1) == -1\n"}),
         "from another folder": (1, {"conftest.py": other, "old/shop.py": shop.replace("max(0, ", "("), "test_a.py": test}),
         "from another folder, without a file": (1, {"conftest.py": other.replace("spec_from_file_location(name, file)", "spec_from_loader(name, None)"), "old/shop.py": "", "test_a.py": test}),
         "from another folder, a module that it needs": (1, {"conftest.py": other, "old/rates.py": "K = -9\n", "rates.py": "K = 0\n", "shop.py": "from rates import *\nimport rates\ndef f(x):\n    return x\n", "test_a.py": test}),
@@ -2138,7 +2475,7 @@ def scopes(root):
     return not wrong and count > 5000, (count, len(wrong), wrong[:5])
 
 
-CHECKS = [left_out, unread, same_name, pointed_elsewhere, skipped, said_in_tests, another_computer, loaded_by_the_tests, misused, nothing_left, scopes, seen, one_contract, only_what_is_used, nothing_dropped, kept, large_projects, project_root, later, old_code, not_collected, checked_anywhere, script_as_engine, import_hooks, files_of_the_tests, assumed, optimized, optimized_tests, rules_of_unread, rules_with_gaps, text_of_helpers, weaker_helper, sources, hidden_tests]
+CHECKS = [left_out, unread, same_name, pointed_elsewhere, skipped, said_in_tests, another_computer, loaded_by_the_tests, misused, nothing_left, scopes, seen, one_contract, only_what_is_used, nothing_dropped, kept, large_projects, project_root, later, old_code, not_collected, checked_anywhere, script_as_engine, git_of_the_project, filled_in_later, too_deep, newer_syntax, another_way, import_hooks, files_of_the_tests, assumed, optimized, optimized_tests, rules_of_unread, rules_with_gaps, text_of_helpers, weaker_helper, sources, hidden_tests]
 
 
 def main():

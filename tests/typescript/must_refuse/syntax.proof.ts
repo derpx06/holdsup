@@ -2,12 +2,11 @@ import { array, bigint, contract, int, object } from "holdsup";
 import {
   bigBits, breaksInside, catches, cleansUp, comma, computedName, defaultWithCase, deletes, fallsThrough, forIn, hole,
   instance, label, 
-  throwsFromHelper, usesVar, voidOperator,
+  throwsFromHelper, voidOperator,
 } from "./syntax";
 
 const x = int(0, 5);
 
-contract(usesVar, { inputs: { x }, ensures: { "is x": (r, { x }) => r === x } });
 contract(label, { inputs: { x }, ensures: { "is x": (r, { x }) => r === x } });
 contract(catches, { inputs: { x }, ensures: { "not negative": (r) => r >= 0 } });
 contract(cleansUp, { inputs: { x }, ensures: { "is x": (r, { x }) => r === x } });

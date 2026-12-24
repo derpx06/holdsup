@@ -27,10 +27,8 @@ For the tests, add `Holdsup` and `Test` to the test dependencies, and this:
 # test/runtests.jl
 using Holdsup, Test
 
-@testset verbose = true "contracts" begin # without it, the tests would stop at the first rule that fails
-    @testset "$(rule.id)" for rule in check_contracts(["test"])
-        @test Holdsup.verify(rule)
-    end
+@testset "contracts" begin
+    @test !isempty(check_contracts(["test"])) # throws unless every rule passes
 end
 ```
 

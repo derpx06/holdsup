@@ -11,6 +11,7 @@ import ast
 import json
 import os
 import re
+import threading
 import warnings
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -172,7 +173,7 @@ class Reader:
         if "result" in ranges:
             raise Mistake(parts["inputs"], "an input can't be called `result`, because rules use that name for the result")
         # The function by its own name and file. The proof may have imported something else under a familiar name.
-        self.declared = self.origins(fn)
+        self.declared = self.project.way(self.module, fn)
         name, result, order, where, promised = self.target(cid, fn, ranges, parts["inputs"])
         ranges = {n: ranges[n] for n in order}
         types = {n: r._type for n, r in ranges.items()}
@@ -313,33 +314,6 @@ class Reader:
         if isinstance(x, bool) or not isinstance(x, kinds) or not 0 < x < 1e6:
             raise Mistake(parts[name], f"`{name}` must be a positive number")
         return x
-
-    def origins(self, fn):
-        """Where a name that may not lead to a function comes from: the files that the proof imports it from, and its name there."""
-        root = fn
-        while isinstance(root, ast.Attribute):
-            root = root.value
-        name = getattr(root, "id", "")
-        rest = ast.unparse(fn)[len(name) :]
-        out = set()
-
-        def found(source, there):
-            try:
-                file = self.project.find(source, fn) if source.split(".")[0] != "holdsup" else None
-            except Refuse:
-                file = None
-            out.add(f"{file.shown if isinstance(file, Module) else source}#{there}")
-
-        for s in [*(s for s, _ in self.module.bindings.get(name, [])), *self.module.star]:
-            # It can be inside a `try` or an `if`.
-            for n in ast.walk(s) if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else [s]:
-                for a in getattr(n, "names", []) if isinstance(n, (ast.Import, ast.ImportFrom)) else []:
-                    if a.name == "*" or name == (a.asname or a.name.split(".")[0]):
-                        if isinstance(n, ast.Import):
-                            found(a.name, rest[1:])
-                        else:
-                            found("." * n.level + (n.module or ""), (name if a.name == "*" else a.name) + rest)
-        return ", ".join(sorted(out)) or f"{self.module.shown}#{name}{rest}"
 
     def target(self, cid, fn, ranges, inputs):
         """The VIR function to check, its result type, its parameters in order, where it is, and the type its annotation gives.
@@ -541,4 +515,11 @@ if __name__ == "__main__":
     if hasattr(sys, "set_int_max_str_digits"):
         sys.set_int_max_str_digits(0)
     root, *files = sys.argv[1:]
-    json.dump(translate(os.path.abspath(root), [os.path.abspath(f) for f in files]), sys.stdout)
+    # Deeply nested code needs more stack than the main thread has on Windows, and Python 3.10 crashes if there is too little.
+    threading.stack_size(64 << 20)
+    text = []
+    work = threading.Thread(target=lambda: text.append(json.dumps(translate(os.path.abspath(root), [os.path.abspath(f) for f in files]))))
+    work.start()
+    work.join()
+    # An error has been printed by then.
+    print(*text) if text else sys.exit(1)

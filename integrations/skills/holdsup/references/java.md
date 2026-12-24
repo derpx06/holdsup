@@ -29,6 +29,7 @@ class PriceProof {
 
 - For code from another module or a jar, the first line of the proof file is `// holdsup: -sourcepath ../../../../core/src/main/java` or `// holdsup: -cp ../lib/money.jar`,
   seen from its folder
+- With Lombok, or several modules and jars, check from a test with `Contracts.check`: it proves the classes that the build made. `holdsup check` compiles the sources itself
 - "the two are not the same": two different classes have one name. Rename one, or take it away. Don't copy one over the other to get a pass
 
 ```java

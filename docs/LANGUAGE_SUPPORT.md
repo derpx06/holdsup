@@ -39,8 +39,8 @@ If holdsup can't handle something, it says so, names the line, and answers `UNKN
 `includes`, `indexOf`, `find`, `findIndex`, `at`, `slice`, `Array.isArray`, `for (const [i, x] of xs.entries())` and most of `Math`, also under names such as `const { max } = Math`. `any`, `unknown` and parameters without a type take the type of what they are given, and in JavaScript the
 contract's ranges say what that is.
 Unions of objects that a field tells apart, as in `{ kind: "disc"; r: number } | { kind: "rect"; w: number; h: number }`, and results of different shapes; `switch (s.kind)`, `if (s.ok)`
-and `"r" in s` narrow them. `sort` and `toSorted` with a function that compares, on a copy such as `[...xs]`, or as a statement of its own for a copy in a variable, and `reverse` and `toReversed` in the same way. `push` and `splice` on an array that the function made, such as a copy. `+flag` and
-`Number(flag)`. `default` anywhere in a `switch`. The numbers and texts of an `enum` or `const enum` that is declared once, if its values are written down as plain numbers and texts, or worked out from those without `**`, and which the project only reads by name; a range for one is `oneOf(Mode.Air, Mode.Sea)`, or `int(1, 3)` for numbers. `TABLE[key]`, where `key` is one of a few known texts, also for a
+and `"r" in s` narrow them. `sort` and `toSorted` with a function that compares, on a copy such as `[...xs]`, or as a statement of its own for a copy in a variable, or in a `return` in which nothing else reads that variable, such as `return out.reverse().join("")`; and `reverse` and `toReversed` in the same way. `push` and `splice` on an array that the function made, such as a copy. `+flag` and
+`Number(flag)`. `["a", on && "b"].filter(Boolean)`, with the `filter` right behind the array. `Record<"x" | "y", T>`. `var` where it does the same as `let`: declared once, and only used after that, in the same block. `default` anywhere in a `switch`. The numbers and texts of an `enum` or `const enum` that is declared once, if its values are written down as plain numbers and texts, or worked out from those without `**`, and which the project only reads by name; a range for one is `oneOf(Mode.Air, Mode.Sea)`, or `int(1, 3)` for numbers. `TABLE[key]`, where `key` is one of a few known texts, also for a
 `const TABLE = { ... }` outside of the function, if the project only reads plain values from it. If the table is exported, it also needs `as const` or `Object.freeze`, because other files could write to it.
 If there is a `.d.ts` next to a `.js` file, the `.js` is read.
 
@@ -55,8 +55,8 @@ it takes to tell it from its neighbours. If a text can get longer than 128 chara
 `exactOptionalPropertyTypes` in `tsconfig.json` rules out the second, and then both can be proven. The inputs of the contract follow the setting: without it, a field of `optional(...)` is there with
 `undefined` in it, and with it, the field is not there.
 
-**Doesn't yet:** any text as an input, `<` on texts, `split`, `localeCompare`, classes, `try`, `async`, `Map`, `Set`, dates, regular expressions, recursion, rest parameters, `...rest` of a tuple in a pattern, `arguments`, `sort` of a parameter or without a function, `for...in` and
-`Object.keys`, unions of objects that no field tells apart, functions that return a function, and `**` or `Math.pow` outside of the cases with an exact result. `x ** 2` works for whole numbers with a result up to 2 ** 53. Other powers, such as `x ** 3` and `10 ** n`, are left to the C library of the computer by newer versions of Node.js, so write `x * x * x`.
+**Doesn't yet:** any text as an input, `<` on texts, `split`, `localeCompare`, a text as a number, as in `Number(s)` and `parseInt(s, 10)`, classes, `try`, `async`, `Map`, `Set`, dates, regular expressions, `flat`, `flatMap`, labels, recursion, rest parameters, `...rest` of a tuple in a pattern, `arguments`, `sort` of a parameter or without a function, `for...in` and
+`Object.keys`, unions of objects that no field tells apart, functions that return a function, a value that is always `undefined` in a list, and `**` or `Math.pow` outside of the cases with an exact result. `x ** 2` works for whole numbers with a result up to 2 ** 53. Other powers, such as `x ** 3` and `10 ** n`, are left to the C library of the computer by newer versions of Node.js, so write `x * x * x`.
 
 **Contracts:** each is a call of `contract` at the top level of the proof file, also as `h.contract` or through a barrel of the project. Anything else that could declare one, such as a helper
 function, a loop, another name, a timer or `import("holdsup")`, is an error at its line, also in the files that a proof file loads.
@@ -128,11 +128,13 @@ so is a proof file without any contract. `from shop import *` is read, also if `
 test or a fixture, and without pytest, `check_contracts` checks everything right there, and raises an `AssertionError` if a rule fails. A result that pytest never collects,
 such as one in a list, stops the run with an error, except when single tests are chosen with `file::test`. `check("src")` only returns the results. One that is not fine
 raises an `AssertionError` as soon as it is used as true or false, so `assert all(check("src"))` works, and `any`, `filter` or an `if` can't hide it. In the end, the run
-also fails if there was such a result that nobody accepted: with `accept`, or by comparing its `verdict` with what it is, as in `assert r.verdict == "BROKEN"`. Reading
-`ok` or `message` is not enough, and neither is looking something up by the verdict, as in `ICONS[r.verdict]`. If only some of the tests run, a result of `check` that none of them read is only a warning, because another test may look at it. That holds for pytest, also in threads and fixtures, and for tests of a `TestCase`. In plain unittest, `check` raises right away outside
+also fails if there was such a result that nobody accepted: with `accept`, or by saying what its verdict is, as in `assert r.verdict == "BROKEN"`, also within `all(...)`,
+or in `assertEqual`. Reading `ok` or `message` is not enough, and neither is any other comparison, such as `r.verdict != "BROKEN"`, `if r.verdict == "BROKEN"` or
+`ICONS[r.verdict]`. With pytest-xdist, every worker loads a file with `RESULTS = check("src")` at its top, so accept with `accept` there, or call `check` in a test. What
+runs in another process, as with `ProcessPoolExecutor`, can't make the tests fail: look at what it returns or raises. If only some of the tests run, a result of `check` that none of them read is only a warning, because another test may look at it. That holds for pytest, also in threads and fixtures, and for tests of a `TestCase`. In plain unittest, `check` raises right away outside
 of a test. In a program that is neither, there is only a `RuntimeWarning` if nobody looks. Two `ContractTests` with the same name in one file, or a class in front of it
 with its own `test_contracts`, are an error, because one of them would never run. `options` can't have `--changed`, `--base` or `--language`: tests that leave out contracts
-promise nothing about those.
+promise nothing about those. If something replaced `builtins.__import__`, nobody can say what an import gives, so that is an error.
 
 **Which files:** the folder of the proof file, the project and its `src/` come first, and then what is installed. With `holdsup.testing`, the code runs in the Python that
 runs the tests, and if the tests import a module from another file than the one that was read, such as an old installed copy, the result is an `ERROR` that names both. That
@@ -186,19 +188,31 @@ the outer struct. What is new in the language up to Go 1.27 is supported, such a
 holdsup needs Go 1.24 or newer. If `go.mod` asks for a newer Go than the installed one, Go gets that by itself, and holdsup reads and runs the code with the same one.
 Go before 1.27 can skip an array of a generic type if only its length counts, as in `len(rows[i])`, and doesn't notice a bad index there. That is `UNKNOWN` with such a Go.
 
-- **Function literals** that are called where they stand, or through a variable that never gets another function. They can read the variables around them, but not change them.
+- **Texts:** `strconv.Itoa`, `strconv.FormatInt` and `FormatUint` with base 10 or 16, `FormatBool`, and `fmt.Sprintf` with a constant format of `%d`, `%x`, `%s`, `%v`, `%t`, `%c` and `%%`, also with
+  a width and one of the flags `-`, `0` and `+`, as in `%02d` and `%-8s`, for whole numbers of up to 16 digits, strings and booleans. `fmt.Sprint`, `+`, `+=`, `==`, `<`, `switch`, `len`, `s[i]`, `s[i:j]`,
+  `range`, and conversions from and to `[]byte` and `[]rune`, also with `append(bs, s...)`. From `strings`: `HasPrefix`, `HasSuffix`, `TrimPrefix`, `TrimSuffix`, `TrimSpace`, `Repeat`, `Join`, `ToUpper` and `ToLower`,
+  and with a second text that is written out in place, `Contains`, `Index`, `IndexByte`, `ReplaceAll`, `Trim`, `TrimLeft` and `TrimRight`. A `strings.Builder` in a variable of the function, with its own methods as statements and
+  `fmt.Fprintf(&b, ...)`. The same works in rules. If a text can get longer than 128 bytes, the result is `BOUNDED`. An input is still one of a few known texts, or a number that the function makes a text from.
+- **Functions as values:** a function literal, or a function of the project by its name, in a variable, a parameter of a helper, a result, or a list, struct or map, as in `f := half; if big { f = double }` or
+  `var rules = map[string]func(int) int{...}`. Calling one that is `nil` counts as a panic. A literal can read the variables around it, but not change them. If one is more than called where it stands or
+  through a variable that never gets another function, the variables that it reads can't change either, and it can't call another function value from around it.
 - **Lists, structs and maps of constants**, such as a package-level `var rates = map[string]int{"eu": 5}`, if nothing in the program changes them, takes their address or
   gives their slices or maps a second name. Calling a method with a value receiver on an item, as in `tiers[i].Rate()`, is fine. A map can be read with `m[k]`, `v, ok := m[k]` and `len`, and can have up to 256 entries.
 - **`cmp` and `slices`:** holdsup reads Go's own source of them, so what works is what it could also read in your code: `slices.Contains`, `Index`, `Equal`, `Compare`, `Max`,
-  `Min`, `IsSorted`, `BinarySearch` (for lists of a few items), `cmp.Compare`, `cmp.Less` and `cmp.Or`, for numbers, and `slices.Clone`. Others that write into a slice or take a function don't.
+  `Min`, `IsSorted`, `ContainsFunc`, `IndexFunc`, `BinarySearch` (for lists of a few items), `cmp.Compare`, `cmp.Less` and `cmp.Or`, for numbers, and `slices.Clone`. Others that write into a slice, such as `slices.SortFunc`, don't.
 
-**Doesn't yet:** pointers, other maps, channels, goroutines, `defer`, interfaces other than `error`, other functions as values, recursion, `float32`, `uintptr`,
-labels, `cap`, a type declared inside a generic function as a type argument, functions in a file with `import "C"`, and the contents of strings, so also `strings` and `strconv`.
+**Doesn't yet:** pointers, other maps, channels, goroutines, `defer`, interfaces other than `error`, methods and functions of libraries as values, contracts for a function that takes or gives one, recursion, `float32`, `uintptr`,
+labels, `cap`, a type declared inside a generic function as a type argument, functions in a file with `import "C"`, and the rest of `strings`, `strconv` and `fmt`, such as `strings.Split`, `strconv.Atoi`, `%q`, and all that writes a type with methods.
+Floats aren't written into texts, also not with `%.2f`: work in whole cents, as in `fmt.Sprintf("%d.%02d", cents/100, cents%100)`. A `switch` with more than about 900 cases is refused. A map or list works for more.
+
+Strings are bytes, as in Go: `len("é")` is 2, and cutting one in half gives what Go gives. Where characters count, such as in `range`, `ToUpper`, `[]rune(s)` or a width in `%5s`, holdsup only knows ASCII, unless it knows the whole text.
+If any other character can get there, the result is `UNKNOWN`.
 
 `holdsup.Whole(0, 50)` never gives -0. `holdsup.Float(0, 50)` does.
 
 On arm64, ppc64le, riscv64, loong64 and s390x, and with `GOAMD64=v3`, Go can round `x*y + z` and `x/8 + z` once instead of twice. For these builds, a product or quotient of floats is `UNKNOWN`
-unless a conversion stands around it, as in `float64(x*y) + z`. For all others, the result lists as an assumption that Go doesn't do this.
+unless a conversion stands around it, as in `float64(x*y) + z`. `1/x` and `x/3` need none: Go only makes a product of `x / y` if `y` is always the same power of two, which it can also find out after
+it has put a function into its caller. For all other builds, the result lists as an assumption that Go doesn't do this.
 
 Shifting a signed number right by 2^63 or more is `UNKNOWN`, because the compiler of Go 1.27.4 can get it wrong if it knows the count.
 
@@ -270,7 +284,12 @@ input that Kani picks for it, so that a line that Kani misreads shows up.
 A proof counts for one build. `holdsup check` is for what `cargo build` makes, with your profile, flags and variables, and `holdsup::check` for the running
 tests: holdsup gives their Cargo command to Cargo once more, without compiling anything, and reads how each crate was built. If Cargo doesn't confirm that
 it built this program, the answer is an error. The code is also compared with a release build. Your own packages and their build scripts are compiled again for each check.
-If a file was replaced by one with an older date, Cargo goes on with the old build, and that is an error too. `touch` the file then.
+If a file was replaced by one with an older date, or a link now leads to another one, or a macro reads a file that changed, Cargo goes on with the old build, and
+that is an error too. `touch` the file then.
+
+If the tests or another part of your workspace give a crate other features, everything that uses it is compiled with that crate too, and compared. It counts if the proof
+gets to a function that differs, or to one that uses a name that now stands for something else. Other constants, `const fn` and types always count, because
+nothing shows who used them. A `use` with `*` that is another one there counts as well.
 
 The two versions of Rust are compared step by step: the same calculations and calls, in the same order, with the same operands, and the same branches. These
 things can't be compared that way: what `println!` and `format!` do with their text, code with `#[macro_use] extern crate std`, whether something still has to be
@@ -282,20 +301,22 @@ dropped, and the lines that a contract consists of. For them, only what they cal
 **Usually too much for Kani in 60 seconds, so `UNKNOWN`:** the `sort` of the standard library, `HashMap` and `BTreeMap`.
 
 **Refused, because Kani 0.68 skips it or gets it wrong:** `%`, `sqrt`, `powi`, `sin` and the like on floats, `<`, `<=`, `>` and `>=` between two `bool`s, threads, files, the clock,
-inline assembly and `catch_unwind`. Also any function of the standard library that asks whether calculations are checked for overflow, because Kani always answers no. `pow` does that
+inline assembly, `catch_unwind`, C's `abort` and `memcmp` if your code calls them itself, and a struct of your own whose last field is a `dyn Trait`. `Box<dyn Trait>`, `Rc<dyn Trait>` and `&dyn Trait` work. Also any function of the standard library that asks whether calculations are checked for overflow, because Kani always answers no. `pow` does that
 in newer versions, so holdsup has its own for whole numbers.
 
-**Refused, because the code could tell Kani from the real run:** `cfg(kani)` in any form, code that differs in a release build other than through
+**Refused, because the code could tell Kani from the real run:** `cfg(kani)` in any form, in crates from elsewhere only if the proof can get to what differs, code that differs in a release build other than through
 `debug_assert!` or when the whole workspace is built, a dependency that is another one for Kani, addresses in memory, any `union`, the program's arguments,
 printing a type with its own `Display`, `#[global_allocator]`, `global_asm!`, a function for the linker with a name that the platform uses too, such as
-`floor`, and an `impl` in a proof file. For addresses, holdsup follows every function that Kani gets to: all count as looking at an address, unless a short list says
+`floor`, the order, the hash or the text of a `TypeId`, and an `impl` in a proof file. For addresses, holdsup follows every function that Kani gets to: all count as looking at an address, unless a short list says
 that the result doesn't depend on it. The other things are on lists of what is refused, and we can't prove that those are complete. A macro or build script
 that looks for holdsup itself is not noticed.
 
 **Refused, because holdsup can't compare it:** options for the compiler that it doesn't know, such as `-Cllvm-args`, code that reads a variable with a name
-like a secret (`TOKEN`, `KEY` and so on) while it is compiled, `asinh` and `acosh`, `{:?}` and `escape_debug` for text, a function that is other code in a release build
+like a secret (`TOKEN`, `KEY` and so on) while it is compiled, `asinh` and `acosh`, `{:?}` and `escape_debug` for text, `is_alphabetic`, `to_uppercase` and the like if your Rust knows another version of Unicode than Kani's 17 (Rust 1.100 does, and the functions with `ascii` in their names work), a function that is other code in a release build
 of your tests, and a macro of your own around `contract!`. Also a crate of your workspace with a build script or macros, if another part of the workspace asks for
-more of its features. A nightly Cargo that stores libraries in its new layout, and a `target` for another platform, are errors.
+more of its features. A nightly Cargo that leaves the metadata out of libraries, and a `target` for another platform, are errors. `holdsup::check` reads Cargo's own notes about
+how it built the tests, because nothing that Cargo promises has the `RUSTFLAGS`. This works with Cargo 1.93 and 1.100, which keep them in different places. A Cargo with other
+notes is refused and named, and `holdsup check` still works then.
 
 **Assumed, and named with each proof:** every `static` and `thread_local!` still has its first value when the function is called, every request for memory
 succeeds, a `Vec` that is an input has no spare capacity, and the standard library does the same in your version of Rust and in Kani's. Also, if you have
@@ -318,9 +339,10 @@ Everything on the list was compared with gcc and clang, nearly all by random pro
 
 **Works in C++:** the same without `union`, and classes, methods, references, `constexpr`, `enum class` and namespaces. That is C++ that looks much like C.
 
-**From the C library:** `malloc`, `calloc`, `realloc`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`,
-`strcat`, `abs`, `labs`, `llabs`, `exit`, `abort` and `assert`. From `math.h`: `fabs`, `floor`, `ceil`, `trunc`, `round`, `rint`, `nearbyint`, `fmin` and `fmax`, also
-with an `f` at the end, `isnan` and `isinf`. `isfinite` and `signbit` are refused. `x - x == 0` says the same as `isfinite(x)`.
+**From the C library:** `malloc`, `calloc`, `realloc`, `free`, `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strcpy`,
+`strncpy`, `strcat`, in C also `strchr` and `strrchr` (if you name a standard before C23), `abs`, `labs`, `llabs`, `exit`, `abort` and `assert`.
+From `math.h`: `fabs`, `floor`, `ceil`, `trunc`, `round`, `rint`, `nearbyint`, `copysign`, `fmin` and `fmax`, also with an `f` at the end,
+`isnan` and `isinf`. `isfinite` and `signbit` are refused. `x - x == 0` says the same as `isfinite(x)`.
 
 **Refused in C, among others:**
 
@@ -334,20 +356,31 @@ with an `f` at the end, `isnan` and `isinf`. `isfinite` and `signbit` are refuse
 - numbers and texts in unusual spellings, such as `100'000`, `0x1p3`, `'ab'`, `"\123"` and `u8"a"`
 - the rest of `math.h`, functions whose source is missing, and functions of your own with a name from the C library
 - `[0 ... 3] = 1` in a list of values, `p = (struct pair){p.b, p.a}`, and `sizeof` or `__typeof__` of a condition or of `? :`
+- `static` or a calculation in the size of a parameter, as in `int f(int a[static 3])` or `int f(int n, int a[n + 1])`
+- in a contract itself, an index that is not a number for an array that a pointer leads to, as in `order->items[i]`. Do that in a function of your own
+- `memcpy`, `memmove` and `memset` with a length that is no multiple of the size of the items, if it is only known while the code runs
 - a file that is another program when a compiler reads it alone, or with `-O2`, `-Os` or another `-std`, or when an option such as `-mavx2` or
   `-ffast-math` defines something that an `#if` in it asks for. Write the option that you use into the proof file, as in `// holdsup: -std=gnu23`
   or `// holdsup: -D__AVX2__=1`. holdsup doesn't read your build files
+- a file that asks for `CONTRACT` in an `#if`, and code that uses a name, or the first value of a variable, that only the proof file has. A function that
+  the proof file defines instead of the real one is fine, and is named as an assumption
 
-**Also refused in C++:** templates, inheritance, exceptions, `auto`, `new`, lambdas, your own destructors and copy constructors, the containers of
-the standard library, a `? :` in a contract whose last side would be converted, such as `ok ? 0.5 : 0`, arithmetic with an enum of the type
+**Also refused in C++:** templates, inheritance, exceptions, `auto`, `new`, lambdas, your own destructors and copy constructors, the containers
+of the standard library, a `? :` in a contract whose last side would be converted, such as `ok ? 0.5 : 0`, arithmetic with an enum of the type
 `unsigned` or `long`, `sizeof` of an enum with a type of its own, `&grid[i][j]` where `grid` is a parameter, and variables outside of functions
-whose first value depends on other variables.
+whose first value depends on other variables. `S s = {1, 2}` where `S` has methods, because CBMC crashes: set the members one by one. `decltype`
+with more than a name or a member, a reference to a value without a variable, such as `const int &r = x + 1`, and `==` between objects of two
+classes, if no standard is named. `(ok ? a : list[i]) += 1` and other places where `? :` chooses what to change or to refer to, if there is
+more than names on its sides: use `if`. Values, as in `x = ok ? a : f(x)`, are fine. A name that is declared again further down, in a namespace closer to the code that uses it: CBMC would take
+that one, and compilers take the one that they have already seen.
 
-**Assumed, and listed with each proof:** arrays, structs, heap memory and variables whose address is used are not read before they are set, and the
-compiler has no options that change arithmetic or types, such as `-ffast-math` or `-funsigned-char`. The standards for which the code was compared
-are gnu11, gnu17 and gnu23, or gnu++17, gnu++20 and gnu++23. No other code has changed the global and `static` variables that the code uses, which
-are named. If the code compares pointers, that they belong to one variable. If an `#if` asks for `NDEBUG` or another name that nothing defines, that
-it stays undefined. If a contract returns early, or has a rule inside an `if`, that this is on purpose.
+**Assumed, and listed with each proof:** arrays, structs, heap memory and variables whose address is used are not read before they are set, and
+the compiler has no options that change arithmetic or types, such as `-ffast-math` or `-funsigned-char`. No array at the end of a struct is used
+for more items than it says, as before C99, which gcc and clang allow without `-fstrict-flex-arrays`: that counts as a failure. The standards for
+which the code was compared are gnu11, gnu17 and gnu23, or gnu++17, gnu++20 and gnu++23. An older compiler may have another name for the last
+one, such as gnu2x, or not know it, and then the assumption says so. No other code has changed the global and `static` variables that the code
+uses, which are named. If the code compares pointers, that they belong to one variable. If an `#if` asks for `NDEBUG` or another name that
+nothing defines, that it stays undefined. If a contract returns early, or has a rule inside an `if`, that this is on purpose.
 
 ## Java
 
@@ -372,18 +405,24 @@ message such as `"bad " + x` if `x` is a number; loops, recursion and every form
 - a `try` in which only `xs.length` can fail
 - classes in which JBMC would take another method than Java, or a field with the same name in two classes above. The message says what to rename
 - `finalize`, and exceptions with their own `fillInStackTrace`
-- code that uses a class of which there are two that differ: in two modules, in two jars, in a module and in a jar, or in the tests and in what they test, as with
-  a second class in `ShopTest.java` that is called like one of yours. Which one runs depends on the order of the class path, and holdsup doesn't know your build
+- code that uses a class of which there are two that differ. From a test, holdsup looks for them in the class path of the tests. On the command line, it looks in all
+  source sets of your build, also in Kotlin, Groovy and Scala, and in jars that aren't made by it. Which of the two runs depends on the order of a class path
+- a class in a jar with other constants or methods for each version of Java, if your sources use it and holdsup has to compile them
 - two rules with one name in a contract, also in the two halves of an `if`. Say it in one rule: `ensures("...", x < 0 ? r == -1 : r == 0)`
 - a project in a folder with a `:` in its name, or with a `;` on Windows, because Java separates paths with it
-- jars with an annotation processor, such as Lombok. holdsup compiles without it, so it would check other code. Name the folder with the compiled classes instead
+- on the command line: code for Lombok, Manifold or AspectJ, and jars with an annotation processor. They change the code while your build compiles it, and holdsup
+  compiles without them. From a test it works, because there the compiled classes are what is proven
 
 holdsup doesn't read your build files. If the code uses another module or a jar, name it at the top of the proof file, seen from its folder, as in
 `// holdsup: -sourcepath ../../../../core/src/main/java` or `// holdsup: -cp ../lib/money.jar`. Without that it is an error, never a pass.
 
-holdsup compiles your code with `--release 17`, without its `module-info.java`, and runs it with the `java` from `JAVA_HOME`, or else from `PATH`. A proof is about
-that version, and names it, because a jar can have other classes for each one. `Contracts.check` takes the Java that your tests run on, and also
-looks for classes that are twice in their class path. If your build uses another compiler, or tools that change class files afterwards, that part is not checked.
+**From a test**, `Contracts.check` hands over the Java and the class path that your tests run with. Then a proof is about the class files in there, whatever compiler or
+tool made them. Only what isn't in there is compiled from source. What an agent changes while the program runs, as for test coverage, is not checked.
+
+**On the command line**, holdsup doesn't know your build. It compiles your code with `--release 17`, without its `module-info.java`, and runs it with the `java` from
+`JAVA_HOME`, or else from `PATH`. The proof says that it assumes that your build doesn't change the code, and has no other class with the same name.
+
+In both cases the proof names the version of Java, because a jar can have other classes for each one.
 
 A proof that reads a static field assumes that no other code changed it, or an object or array in it, and says so.
 
@@ -409,28 +448,38 @@ if that one wasn't set.
 
 ## Operating systems
 
-**run**: its test suites passed there. **emulated**: they passed on Linux for arm64 in an emulator (qemu), not on a real machine. **Wine**: they passed under
-Wine, which runs Windows programs on Linux but is not Windows. **never run**: the tools exist there and holdsup is written for them, but nobody has tried it. `.github/workflows/ci.yml` runs all of this on GitHub's machines, once the repository is there.
+Version f8876e2, on GitHub's machines (Ubuntu 24.04, macOS 15, Windows Server 2025) and in containers on our own Linux. **both**: the
+language's test suites passed there, and so did its library in a project's own tests. **suites**: only the suites passed, and the list below says why.
 
-| Language | Linux x64 | Linux arm64 | macOS (Apple silicon, Intel) | Windows x64 |
+| Language | Linux x64 | Linux arm64 | macOS, Apple silicon | Windows x64 |
 |---|---|---|---|---|
-| TypeScript, JavaScript, Python | run | emulated | never run | Wine |
-| Go | run | never run | never run | Wine |
-| Lua, PHP | run | emulated | never run | Wine |
-| Ruby, Perl | run | emulated | never run | never run |
-| C#, Dart, Elixir, Haskell, Julia, Kotlin, OCaml, R, Scala, Swift, Zig | run, in containers | never run | never run | never run |
-| Java | run | never run | never run. JBMC comes from Homebrew: `brew install cbmc` | never run. JBMC comes with CBMC's installer |
-| Rust | run | never run | never run | never run, and there it can only test. Kani has no version for Windows, so holdsup runs the real code and says `TESTED`, or `BROKEN` with an input. Proofs work in WSL |
-| C, C++ | run | emulated, most files | not available. Running the code needs an option of the GNU linker (`--wrap`) that Apple's doesn't have. Use a Linux container | not available. Running the code needs `fork` and the sanitizers of a Unix system. Use WSL |
+| TypeScript, JavaScript, C#, Elixir, Julia, Perl, PHP, Ruby, Scala, Zig | both | both | both | both |
+| Haskell, Kotlin, Lua | both | both | both | suites |
+| Swift | both | both | suites | both |
+| Python | both | both | suites | suites |
+| R | both | both | suites | suites |
+| Dart | both | suites | suites | suites |
+| OCaml | both | suites | suites | suites |
+| Java | both | both | both | suites |
+| Go | both | open | open | open |
+| Rust | both, open on Ubuntu | open | open | open, and there it can only test. Kani has no version for Windows, so holdsup runs the real code and says `TESTED`, or `BROKEN` with an input. Proofs work in WSL |
+| C, C++ | both, C open on Ubuntu | C++ both, C open | not available. Running the code needs an option of the GNU linker (`--wrap`) that Apple's doesn't have. Use a Linux container | not available. Running the code needs `fork` and the sanitizers of a Unix system. Use WSL |
+
+Macs with Intel: no results for this version yet. What is open:
+
+- **Go:** everything in the suites that needs Go 1.27 fails if Go downloads that version by itself. The rest of the suites passed on every system. The library's test didn't finish.
+- **Java on Windows:** the suites passed, but not the example with its code in `src/main/java`, or a jar file with a `+` in its path.
+- **Rust:** its suites passed on Linux x64, but several of the other tests fail on every one of GitHub's machines.
+- **C on Ubuntu 24.04**, which has GCC 13: six rules or files of the suites give another answer than with our newer GCC, on x64 and on arm64.
+- **OCaml on arm64:** with a path of more than 80 characters, holdsup says that contracts belong in files called `*_proof.ml`, although they are.
+- **Haskell on Windows:** a folder with a `;` in its name doesn't work.
+- **Python on macOS:** three tests with whole projects fail, too.
+- **The libraries of Dart, Kotlin, Lua, Python and R, and those of Java and OCaml on Windows and Swift on macOS:** as far as we know, only our tests were wrong there.
 
 - **Alpine and other systems with musl:** Z3's own builds need glibc. Install the system's package (`apk add z3`) and set `HOLDSUP_Z3=/usr/bin/z3`. The suites of Python, Lua, PHP, Ruby and Perl and the first ones of TypeScript were run on Alpine: Z3 is older
   there, and one rule in TypeScript and one in Python came out `UNKNOWN` instead of `PROVEN`.
   Kani has no version for musl.
+- **JBMC, for Java:** on macOS it comes from Homebrew (`brew install cbmc`), on Windows with CBMC's installer.
 - **Windows on ARM:** Z3 and cvc5 have builds for it and the release makes a package, but nobody has tried it, and GitHub's machines don't test it in `ci.yml`.
 - Contract ids and `holdsup.lock` are the same on every system. A lock from Linux passes the gate on Windows, also if Git changed the line ends.
-- **What Wine and the emulator can't show:** Wine ignores memory limits, so the limit for the code under test was never seen to work on Windows, and it makes
-  no symbolic links. Ruby for Windows crashes in it. Under the emulator, which is slow, one rule in Python and one in TypeScript that are `PROVEN` on x64 reached the time limit and were `UNKNOWN`.
-- **C on emulated ARM** is too slow for every file. In `must_prove`, three of the four files are `PROVEN` and the fourth has 3 rules of 16 that are `UNKNOWN`.
-  Not finished: the largest file of `must_break`, 11 files of C's `must_refuse` and all of C++'s.
-- The libraries' test helpers and packages for Windows and macOS were never run.
 - The memory limit for the code under test works in another way on each system: [the protocol](../protocol/PROTOCOL.md) says how.

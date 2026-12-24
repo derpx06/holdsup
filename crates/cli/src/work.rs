@@ -216,6 +216,11 @@ pub fn run(found: Found, set: &Settings) -> Result<Work, String> {
             for f in &files {
                 let text = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
                 w.files.insert(shown(&set.root, f), json!(hash(&text)));
+                if lang.dir == "c" {
+                    for (f, text) in included(f, &set.root) {
+                        w.files.insert(shown(&set.root, &f), json!(hash(&text)));
+                    }
+                }
             }
         }
         let done = outside(lang, &files, &backend);
@@ -249,6 +254,15 @@ pub fn run(found: Found, set: &Settings) -> Result<Work, String> {
         let real = |name: &str| sys::real(&set.root.join(name)).ok();
         let ids: std::collections::HashSet<&str> = w.reports.iter().flat_map(|r| r.contract.match_indices('#').map(|(i, _)| &r.contract[..i])).collect();
         let named: std::collections::HashSet<PathBuf> = ids.into_iter().chain(w.errors.iter().map(|e| e.file.as_str())).filter_map(real).collect();
+        // Proof files can load others with contracts, which don't have such names.
+        if let Ok(root) = sys::real(&set.root)
+            && lang.frontend.is_empty()
+        {
+            let own: Vec<PathBuf> = files.iter().filter_map(|f| sys::real(f).ok()).collect();
+            for f in named.iter().filter(|f| f.starts_with(&root) && f.is_file() && !own.contains(f)) {
+                w.files.insert(shown(&root, f), json!(hash(&std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?)));
+            }
+        }
         for f in files.iter().filter(|f| sys::real(f).map_or(true, |f| !named.contains(&f))) {
             let message = "holdsup found no contract in this file, so nothing in it was checked. Import `contract` from holdsup by name and call it directly at the top level. A file without contracts needs another name".into();
             w.errors.push(Problem { file: shown(&set.root, f), line: 1, message });
@@ -259,6 +273,36 @@ pub fn run(found: Found, set: &Settings) -> Result<Work, String> {
         same.iter_mut().zip(ids).for_each(|(r, id)| r.id = format!("{}/{id}", r.contract));
     }
     Ok(w)
+}
+
+/// The project's files that a proof file in C or C++ includes, and that have contracts or parts of one.
+// ponytail: goes by the lines, also by ones in a comment or an `#if`. A name that a macro makes is not found.
+fn included(proof: &Path, root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let read = |f: &Path| std::fs::read(f).map(|t| (String::from_utf8_lossy(&t).replace("\r\n", "\n").replace("\\\n", " "), t));
+    let Ok((text, _)) = read(proof) else { return vec![] };
+    let next_to = |f: &Path| f.parent().unwrap_or(root).to_owned();
+    // `// holdsup: -Iinclude`
+    let more: Vec<PathBuf> = text.lines().filter(|l| l.contains("holdsup:")).flat_map(str::split_whitespace).filter_map(|w| w.strip_prefix("-I")).map(|d| next_to(proof).join(d)).collect();
+    let Ok(top) = sys::real(root) else { return vec![] };
+    let (mut seen, mut left, mut out) = (vec![sys::real(proof).unwrap_or_default()], vec![(next_to(proof), text)], vec![]);
+    while let Some((dir, text)) = left.pop() {
+        for line in text.lines().filter(|l| l.contains("include")) {
+            let name = line.split_once("include").and_then(|x| x.1.split(['"', '<', '>']).nth(1)).unwrap_or("");
+            // An empty name would be the folder.
+            let Some(f) = [&dir].into_iter().chain(&more).filter_map(|d| sys::real(&d.join(name)).ok()).find(|f| f.is_file() && f.starts_with(&top)) else { continue };
+            if seen.contains(&f) {
+                continue;
+            }
+            seen.push(f.clone());
+            let Ok((text, bytes)) = read(&f) else { continue };
+            left.push((next_to(&f), text.clone()));
+            let used = |word: &str| text.match_indices(word).filter(|(i, _)| !text[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_')).filter_map(|(i, _)| text[i + word.len()..].trim_start().strip_prefix('(')).any(|r| !["INT", "DOUBLE"].contains(&word) || r.split(')').next().is_some_and(|r| r.contains(',')));
+            if ["CONTRACT", "REQUIRES", "ENSURES", "INT", "INTS", "DOUBLE", "DOUBLES"].iter().any(|w| used(w)) {
+                out.push((f, bytes));
+            }
+        }
+    }
+    out.into_iter().map(|(f, t)| (root.join(f.strip_prefix(&top).unwrap_or(&f)), t)).collect()
 }
 
 /// The fingerprint of a text file. It is the same if Git gave the file the line ends of Windows.

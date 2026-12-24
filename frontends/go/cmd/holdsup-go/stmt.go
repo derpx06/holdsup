@@ -144,8 +144,10 @@ func (b *body) declaration(d *ast.GenDecl) []E {
 			continue
 		}
 		for _, n := range s.Names {
-			if n.Name != "_" {
-				obj := b.info.Defs[n]
+			if obj := b.info.Defs[n]; builder(obj) {
+				b.wantTexts(n)
+				out = append(out, b.declare(obj, tText, nil, true))
+			} else if n.Name != "_" {
 				out = append(out, b.declare(obj, b.typ(obj.Type(), n), nil, true))
 			}
 		}
@@ -164,6 +166,9 @@ func (b *body) effect(e ast.Expr) []E {
 				return b.panics(call)
 			}
 			return b.copies(call)
+		}
+		if id, method := b.writesTo(call); id != nil {
+			return b.writes(call, id, method)
 		}
 	}
 	return []E{{"eval": b.expr(e).e}}
@@ -458,6 +463,12 @@ func (b *body) change(lhs, rhs []ast.Expr, to []place, get func(i int, t *T) E) 
 				b.kept[obj] = b.keep(lit, obj.Name())
 				continue
 			}
+			if lit, ok := ast.Unparen(from).(*ast.CompositeLit); ok && builder(obj) && len(lit.Elts) == 0 {
+				b.wantTexts(l)
+				b.settle(from)
+				out = append(out, b.declare(obj, tText, nil, true))
+				continue
+			}
 			t := b.typ(obj.Type(), l)
 			out = append(out, b.declare(obj, t, get(i, t), from != nil && b.isFresh(from)))
 		default:
@@ -602,21 +613,28 @@ func (b *body) base(e ast.Expr) types.Object {
 // changes reports each variable that a statement appends to, writes into, or gives another value (`whole`). Giving a slice to one that changes
 // is a change, too, because its items then change under another name.
 func (b *body) changes(root ast.Node, report func(obj types.Object, at ast.Node, whole bool)) {
-	place := func(e ast.Expr, at ast.Node) {
-		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
-			report(b.info.ObjectOf(id), at, true)
-		}
+	part := func(e ast.Expr, at ast.Node) {
 		for {
 			switch x := ast.Unparen(e).(type) {
 			case *ast.IndexExpr:
-				report(b.base(x.X), at, false)
 				e = x.X
-				continue
+			case *ast.SliceExpr:
+				e = x.X
 			case *ast.SelectorExpr:
 				e = x.X
-				continue
+			case *ast.Ident:
+				report(b.info.ObjectOf(x), at, false)
+				return
+			default:
+				return
 			}
-			return
+		}
+	}
+	place := func(e ast.Expr, at ast.Node) {
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			report(b.info.ObjectOf(id), at, true)
+		} else {
+			part(e, at)
 		}
 	}
 	ast.Inspect(root, func(n ast.Node) bool {
@@ -641,7 +659,7 @@ func (b *body) changes(root ast.Node, report func(obj types.Object, at ast.Node,
 			}
 		case *ast.CallExpr:
 			if name := b.builtinName(n); name == "append" || name == "copy" {
-				report(b.base(n.Args[0]), n, false)
+				part(n.Args[0], n)
 			}
 		}
 		return true
@@ -954,13 +972,20 @@ func (b *body) over(s *ast.RangeStmt) []E {
 		}
 		xs := b.expr(s.X)
 		all, t = b.fresh("all"), xs.t
-		if t.k != kSlice && t.k != kArray {
+		switch t.k {
+		case kSlice, kArray:
+		case kString:
+			b.wantTexts(s.X)
+		case kText:
+			// Go goes from one character to the next.
+			xs.e = b.ascii(s.X, xs.e)
+		default:
 			b.refuse(s.X, "looping over this type is not supported yet")
 		}
 		out = append(out, b.let(all, t, xs.e))
 	}
 	most := integer(t.n)
-	if t.k == kSlice {
+	if t.k != kArray {
 		most = E{"len": variable(all)}
 	}
 	out = append(out,
@@ -973,7 +998,11 @@ func (b *body) over(s *ast.RangeStmt) []E {
 		out = append(out, b.let(k, tGoInt, bv(0, tGoInt)))
 		next = append(next, E{"set": k, "value": op("bv.add", variable(k), bv(1, tGoInt))})
 	}
-	start := give(value{e: variable(k), t: tGoInt}, value{e: E{"index": variable(i), "of": variable(all)}, t: t.of})
+	item := value{e: E{"index": variable(i), "of": variable(all)}, t: t.of}
+	if t.k == kText {
+		item = asInt(item.e, tRune)
+	}
+	start := give(value{e: variable(k), t: tGoInt}, item)
 	return append(out, E{"while": op("int.lt", variable(i), variable(n)), "body": append(start, b.loop(s.Body)...), "step": next})
 }
 

@@ -5,6 +5,7 @@ command -v go >/dev/null || { echo "go is not installed" >&2; exit 77; }
 root=$(cd "$(dirname "$0")/../../.." && { pwd -W 2>/dev/null || pwd; })  # the first is for Git Bash
 HOLDSUP_BIN=${HOLDSUP_BIN:-$root/target/release/holdsup}; export HOLDSUP_BIN
 dir=$(mktemp -d "${TMPDIR:-/tmp}/holdsup go \$x.XXXXXX")
+dir=$(cd "$dir" && { pwd -W 2>/dev/null || pwd; })
 trap 'rm -rf "$dir"' EXIT
 cd "$dir"
 export GOFLAGS=-mod=mod GOPROXY=off
@@ -203,6 +204,27 @@ case $(uname -s) in Linux | Darwin)
   if out=$(cd "$dir.out/ws" && GOFLAGS='' go test -count=1 example.com/shop/gate 2>&1); then echo "WRONG: the go.work of go test was not seen"; exit 1; fi
   case $out in *BROKEN*) echo "ok: a go.work in another folder" ;; *) echo "WRONG: $out"; exit 1 ;; esac
 esac
+# Go compares the names of folders, but one can have several.
+mkdir "$dir.out/named" && if ln -s "$dir.out" "$dir.out/named/way" 2>/dev/null && [ -L "$dir.out/named/way" ]; then
+  mkdir "$dir.out/both" && cp -R . "$dir.out/both/shop" && cp -R "$dir.out/rate1" "$dir.out/both/rate"
+  printf 'go 1.24\n\nuse (\n\t./shop\n\t./rate\n)\n' > "$dir.out/both/go.work"
+  linked() { # NAME pass|fail TEXT FOLDER [VARIABLE=VALUE]...
+    name=$1 want=$2 text=$3 at=$4; shift 4
+    if out=$(cd "$at" && env GOFLAGS= "$@" go test -count=1 -v example.com/shop/gate 2>&1); then got=pass; else got=fail; fi
+    case $got-$out in "$want-"*"$text"*) echo "ok: $name" ;; *) echo "WRONG: $name: $got, but expected $want with '$text'"; echo "$out"; exit 1 ;; esac
+  }
+  way=$dir.out/named/way/both
+  linked "a go.work" pass 'PASS: TestContracts/..:sub:shop_holdsup_test.go#off:never-negative' "$dir.out/both/shop"
+  linked "through a link" pass 'PASS: TestContracts/..:sub:shop_holdsup_test.go#off:never-negative' "$way/shop"
+  linked "with GOWORK" pass 'PASS: TestContracts/..:sub:shop_holdsup_test.go#off:never-negative' "$way/shop" GOWORK="$way/go.work"
+  linked "from a folder above" pass 'PASS: TestContracts/' "$way"
+  sed 's/K = 1/K = -1/' "$dir.out/both/rate/k.go" > t && mv ./t "$dir.out/both/rate/k.go"
+  linked "a broken rule through a link" fail 'BROKEN: off(' "$way/shop"
+  linked "and with GOWORK" fail 'BROKEN: off(' "$way/shop" GOWORK="$way/go.work"
+  printf 'go 1.24\n\nuse (\n\t"%s/shop"\n\t"%s/rate"\n)\n' "$way" "$way" > "$dir.out/named/go.work"
+  linked "a go.work that names a link" fail 'BROKEN: off(' "$dir.out/named"
+  rm -rf "$dir.out/both"
+fi
 mkdir -p "$dir.out/settings/go" && printf 'GOFLAGS=-mod=mod -modfile=other.mod\n' > "$dir.out/settings/go/env"
 printf 'package gate\n\nimport (\n\t"os"\n\t"testing"\n)\n\nfunc TestMain(m *testing.M) {\n\tfor _, v := range []string{"HOME", "XDG_CONFIG_HOME"} {\n\t\tos.Setenv(v, os.TempDir())\n\t}\n\tos.Exit(m.Run())\n}\n' > gate/main_test.go
 case $(uname -s) in Linux)
@@ -279,6 +301,11 @@ nil='var _ = holdsup.Contract(fails, holdsup.Spec{Inputs: holdsup.Inputs{"x": ho
 printf 'package shop\n\nimport "testing"\n\nfunc TestMain(m *testing.M) { errBad = nil; m.Run() }\n' > main_test.go
 hidden "a test file that changes the package" "$nil" 'errBad` is a variable outside this function'
 rm ./main_test.go
+
+mkdir left && printf 'package left\n\nfunc off( {\n' > left/off.go
+sed 's/^package shop/package left/; s/build holdsup/build holdsup \&\& ignore/' shop_holdsup_test.go > left/off_holdsup_test.go
+noted "a file that is left out in a package with a mistake" "Go doesn't build this file as a part of its package" left
+rm -r ./left
 
 # A test can change the settings after it was built.
 project 'rate()' ''
@@ -402,11 +429,14 @@ rm -r ./sub ./subway
 project 'max(0, price-cut)' ''
 case $("$HOLDSUP_BIN" check 2>&1) in *"the code is built for $(go env GOOS)/$(go env GOARCH)"*) echo "ok: the system is named" ;; *) echo "WRONG: the system is not named"; exit 1 ;; esac
 case $(GOFLAGS="$GOFLAGS -tags=a,b" "$HOLDSUP_BIN" check 2>&1) in *"with the tags a,b"*) echo "ok: tags are named" ;; *) echo "WRONG: tags are not named"; exit 1 ;; esac
+printf 'package shop\n\nimport "fmt"\n\nfunc off(price, cut int) string { return fmt.Sprintf("%%d.%%02d", price/100, price%%100) }\n' > shop.go
+sed 's/result, price, cut int) bool { return result >= 0/result string, price, cut int) bool { return result != "1.05"/' shop_holdsup_test.go > t && mv ./t shop_holdsup_test.go
+expect "a text is shown as one" fail 'returned "1.05"'
 project 'len(some(price)[:3])' ''
 printf '\nfunc some(n int) []int { return []int{n} }\n' >> shop.go
 expect "a slice past its end has a place" fail 'shop.go:3'
-project 'len(string([]byte{byte(price - cut)}))' ''
-expect "a conversion is named" fail 'the conversion `string([]byte{'
+project '[1]int([]int{price - cut})[0]' ''
+expect "a conversion is named" fail 'the conversion `[1]int([]int{'
 project 'max(0, price-cut)' ''
 mkdir old && mv ./shop.go ./shop_holdsup_test.go old/ && printf 'module example.com/old\n\ngo 1.20\n' > old/go.mod
 case $("$HOLDSUP_BIN" check old 2>&1) in *'go.mod says `go 1.20`'*) echo "ok: an old version in go.mod is named" ;; *) echo "WRONG: the version in go.mod is not named"; exit 1 ;; esac
@@ -629,19 +659,21 @@ mkdir "$dir.out/copied" "$dir.out/copied/dep" "$dir.out/copied/app"
   noted "with a copy" "example.com/dep is ./vendor/example.com/dep, with go.work"
 )
 
-# Where Go may round once instead of twice, a product or quotient has no result that is known.
-if [ "$(go env GOARCH)" = amd64 ]; then
-  mkdir fused
-  printf 'package fused\n\nfunc middle(lo, hi float64) float64 { return lo/2 + hi/2 }\nfunc assigned(lo, hi float64) float64 { lo /= 2; return lo + 1 }\nfunc apart(lo, hi float64) float64 { return float64(lo/2) + float64(hi*2) }\nfunc cut(lo, hi float64) float64 { return float64(uint64(lo*hi)) }\n' > fused/a.go
-  for f in middle assigned apart cut; do
-    printf '//go:build holdsup\n\npackage fused\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(%s, holdsup.Spec{Inputs: holdsup.Inputs{"lo": holdsup.Float(0, 9), "hi": holdsup.Float(0, 9)}, Ensures: holdsup.Rules{"not negative": func(r, lo, hi float64) bool { return r >= 0 }}})\n' $f > fused/${f}_holdsup_test.go
-  done
+# Where Go may round once instead of twice, a product or quotient has no result that is known. On amd64, only GOAMD64=v3 does so.
+mkdir fused
+printf 'package fused\n\nfunc middle(lo, hi float64) float64 { return lo/2 + hi/2 }\nfunc assigned(lo, hi float64) float64 { lo /= 2; return lo + 1 }\nfunc apart(lo, hi float64) float64 { return float64(lo/2) + float64(hi*2) }\nfunc cut(lo, hi float64) float64 { return float64(uint64(lo*hi)) }\nfunc unknown(lo, hi float64) float64 { return lo / (hi + 1) }\nfunc never(lo, hi float64) float64 { return 1/(lo+1) + hi/3 }\n' > fused/a.go
+for f in middle assigned apart cut unknown never; do
+  printf '//go:build holdsup\n\npackage fused\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(%s, holdsup.Spec{Inputs: holdsup.Inputs{"lo": holdsup.Float(0, 9), "hi": holdsup.Float(0, 9)}, Ensures: holdsup.Rules{"not negative": func(r, lo, hi float64) bool { return r >= 0 }}})\n' $f > fused/${f}_holdsup_test.go
+done
+fuses=$(go env GOARCH)
+if [ "$fuses" = amd64 ]; then
   fused() { GOAMD64=$1 "$HOLDSUP_BIN" check --json fused 2>&1 | grep -c "$2" || true; }
   case "$(fused v1 'x/8 + z') $(fused v3 'join this product or quotient')" in 0* | *" 0") echo "WRONG: fused divisions"; GOAMD64=v3 "$HOLDSUP_BIN" check fused; exit 1 ;; esac
-  for f in middle assigned cut; do GOAMD64=v3 noted "a sum that is rounded once in $f" "UNKNOWN on amd64 with GOAMD64=v3, " fused/${f}_holdsup_test.go; done
-  GOAMD64=v3 noted "and one that isn't" "PROVEN  not negative" fused/apart_holdsup_test.go
-  rm -r ./fused
+  fuses='amd64 with GOAMD64=v3'
 fi
+for f in middle assigned cut unknown; do (export GOAMD64=v3; noted "a sum that is rounded once in $f" "UNKNOWN on $fuses, " fused/${f}_holdsup_test.go) || exit 1; done
+for f in apart never; do (export GOAMD64=v3; noted "and one that isn't in $f" "PROVEN  not negative" fused/${f}_holdsup_test.go) || exit 1; done
+rm -r ./fused
 
 # Two tests can check one folder at the same time.
 project 'max(0, price-cut)' ''

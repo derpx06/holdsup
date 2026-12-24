@@ -2,7 +2,7 @@
 //! what is on the lists here, and what is on them was compared with gcc and clang by the programs in `tests/c/fuzz`.
 //! clang says what the code is made of. It reads the same preprocessed text, with the meanings from `look.h`.
 
-use crate::cpp::Names;
+use crate::cpp::{Names, Scopes};
 use crate::effects::{Effects, binds};
 use crate::text::{self, Line, user_lines};
 use crate::tool::{Stopped, run};
@@ -68,11 +68,12 @@ const BUILTINS: &[&str] = &[
 /// Functions whose CBMC model was read and compared with the real one, or that `models.c` replaces.
 /// Everything else in its library is refused: `fmod` gives wrong results, `sqrt` drops very small numbers, `sin` is only a range.
 pub const LIBRARY: &[&str] = &[
-    "malloc", "calloc", "realloc", "free", "memcpy", "memmove", "memset", "strlen", "strcpy", "strncpy", "strcat", "abs", "labs", "llabs",
+    "malloc", "calloc", "realloc", "free", "strlen", "strcpy", "strncpy", "strcat", "abs", "labs", "llabs",
     "fabs", "fabsf", "floor", "floorf", "ceil", "ceilf", "trunc", "truncf", "round", "roundf", "rint", "rintf", "nearbyint", "nearbyintf",
-    "__builtin_nan", "__builtin_nanf",
+    // Only `models.c` calls these three.
+    "__builtin___memcpy_chk", "__builtin___memmove_chk", "__builtin___memset_chk", "__builtin_nan", "__builtin_nanf",
 ];
-const MODELS: &[&str] = &["strcmp", "strncmp", "memcmp", "fmin", "fmax", "fminf", "fmaxf", "exit", "_Exit", "abort", "__assert_fail"];
+const MODELS: &[&str] = &["memcpy", "memmove", "memset", "strchr", "strrchr", "copysign", "copysignf", "strcmp", "strncmp", "memcmp", "fmin", "fmax", "fminf", "fmaxf", "exit", "_Exit", "abort", "__assert_fail"];
 
 /// Words that no code may have, whatever clang makes of them.
 fn forbidden(word: &str, cpp: bool) -> Option<String> {
@@ -194,12 +195,12 @@ pub fn name(n: &Json) -> &str {
 fn has_body(n: &Json) -> bool {
     kids(n).any(|k| k["kind"] == "CompoundStmt")
 }
-fn start(n: &Json) -> usize {
+pub fn start(n: &Json) -> usize {
     let begin = &n["range"]["begin"]["offset"];
     n["loc"]["offset"].as_u64().or_else(|| begin.as_u64()).unwrap_or(u64::MAX) as usize
 }
 /// Where a node's text starts and ends.
-fn span(n: &Json) -> (usize, usize) {
+pub fn span(n: &Json) -> (usize, usize) {
     let r = &n["range"];
     let get = |v: &Json| v.as_u64().unwrap_or(0) as usize;
     (get(&r["begin"]["offset"]), get(&r["end"]["offset"]) + get(&r["end"]["tokLen"]))
@@ -288,6 +289,15 @@ pub struct Look<'a> {
     /// The user's functions that a compiler takes for its own.
     builtin: &'a BTreeSet<String>,
     effects: Effects<'a>,
+    /// Whether a pointer to `char` can lead to something else than a `char`.
+    bytes: bool,
+    /// For each file in C++, and the places where CBMC takes a name for something else.
+    scopes: Vec<Scopes<'a>>,
+    /// Whether no standard is named, so that what is proven has to be right for all of them.
+    any_std: bool,
+    misread: Vec<Vec<Refused>>,
+    /// Constants in C of an enum that has one that is no `int`. Only some versions of gcc and clang give all of them the same type then.
+    large: BTreeSet<(usize, &'a str)>,
 }
 
 /// What a contract says beyond its rules, and whether it divides floats where `checks` can't hide them from CBMC.
@@ -295,7 +305,7 @@ pub struct Look<'a> {
 pub struct Notes(pub Vec<String>, pub bool);
 
 impl<'a> Look<'a> {
-    pub fn new(units: &'a [Unit], cpp: bool, key: &'a str, builtin: &'a BTreeSet<String>) -> Self {
+    pub fn new(units: &'a [Unit], cpp: bool, any_std: bool, key: &'a str, builtin: &'a BTreeSet<String>) -> Self {
         let lines: Vec<_> = units.iter().map(|u| user_lines(&u.text, &u.own)).collect();
         let (mut functions, mut globals, mut types) = (BTreeMap::<&str, Vec<_>>::new(), BTreeMap::<&str, Vec<_>>::new(), BTreeMap::<&str, Vec<_>>::new());
         for (i, u) in units.iter().enumerate() {
@@ -317,7 +327,32 @@ impl<'a> Look<'a> {
             });
         }
         let effects = Effects::new(&units.iter().map(|u| &u.ast).collect::<Vec<_>>(), &functions);
-        Look { cpp, units, key, lines, functions, globals, types, builtin, effects }
+        let mut bytes = false;
+        for u in units {
+            each(&u.ast, &mut |n| {
+                let to = if n["castKind"] == "BitCast" { pointee(ty(n)).filter(|p| byte(&p.0) && p.0 != "void") } else { None };
+                let from = to.and_then(|_| kids(n).last());
+                bytes |= from.is_some_and(|e| !matches!(callee(core(e)), Some("malloc" | "calloc" | "realloc")) && !pointee(ty(e)).is_some_and(|p| byte(&p.0) && p.0 != "void"));
+            });
+        }
+        let scopes: Vec<Scopes> = units.iter().filter(|_| cpp).map(|u| Scopes::of(&u.ast)).collect();
+        let misread = scopes.iter().zip(&lines).map(|(s, lines)| {
+            let words: Vec<(usize, &str)> = lines.iter().filter(|l| !l.text.trim_start().starts_with('#')).flat_map(|l| text::tokens(l.text).into_iter().map(|(o, t)| (o + l.start, t))).collect();
+            s.misread(&words).into_iter().filter_map(|(p, w)| {
+                let l = at(lines, p)?;
+                Some(Refused { file: l.file.clone(), line: l.line, reason: format!("there is more than one `{w}`, and the prover would take another one here than the compiler, because it also sees what is declared later. Move that one up, write which one you mean, such as `::{w}`, or give one of them another name") })
+            }).collect()
+        }).collect();
+        let mut large = BTreeSet::new();
+        for (i, u) in units.iter().enumerate().filter(|_| !cpp) {
+            each(&u.ast, &mut |n| {
+                let constants = || kids(n).filter(|c| c["kind"] == "EnumConstantDecl");
+                if n["kind"] == "EnumDecl" && constants().any(|c| ty(c) != "int") {
+                    large.extend(constants().filter_map(|c| Some((i, c["id"].as_str()?))));
+                }
+            });
+        }
+        Look { cpp, units, key, lines, functions, globals, types, builtin, effects, bytes, scopes, any_std, misread, large }
     }
 
     /// Whether everything that this contract reaches is on the lists.
@@ -338,13 +373,14 @@ impl<'a> Look<'a> {
             steps: BTreeSet::new(),
             lasting: BTreeSet::new(),
             notes: Notes::default(),
+            proof: self.functions.get(format!("{}contract_{label}", self.key).as_str()).and_then(|ds| self.file(ds[0])).unwrap_or_default().to_owned(),
         };
         let stop = |w: &Walk, reason: String| Refused { file: w.at.0.clone(), line: w.at.1, reason };
         w.whole(label).map_err(|why| stop(&w, why))?;
         for i in 0..self.units.len() {
             w.unit = i;
             w.text().map_err(|why| stop(&w, why))?;
-            if let Some(r) = self.units[i].unclear.iter().find(|r| w.reaches(r)) {
+            if let Some(r) = self.units[i].unclear.iter().chain(self.misread.get(i).into_iter().flatten()).find(|r| w.reaches(r)) {
                 return Err(Refused { file: r.file.clone(), reason: r.reason.clone(), ..*r });
             }
         }
@@ -354,6 +390,11 @@ impl<'a> Look<'a> {
             w.note(&format!("no other code changed {} before, so that the values are still those from the source", names.join(", ")));
         }
         Ok(w.notes)
+    }
+
+    /// The file that something is written in, if it is one of the user's.
+    fn file(&self, (i, d): (usize, &Json)) -> Option<&str> {
+        at(&self.lines[i], start(d)).map(|l| l.file.as_str())
     }
 
     /// Two files that each say something else about one name. The compiler never sees both.
@@ -366,12 +407,18 @@ impl<'a> Look<'a> {
             Some(Refused { file: l.map_or(String::new(), |l| l.file.clone()), line: l.map_or(0, |l| l.line), reason })
         };
         let mine = |(i, d): &(usize, &Json)| at(&self.lines[*i], start(d)).is_some();
-        let text = |(i, d): (usize, &'a Json)| {
-            let (a, b) = span(d);
-            text::tokens(self.units[i].text.get(a..b).unwrap_or("")).into_iter().map(|t| t.1).collect::<Vec<_>>().join(" ")
-        };
+        // The enum that a constant is in.
+        let mut enums: BTreeMap<(usize, &str), &Json> = BTreeMap::new();
+        for (i, u) in self.units.iter().enumerate() {
+            each(&u.ast, &mut |n| {
+                if n["kind"] == "EnumDecl" {
+                    enums.extend(kids(n).filter_map(|k| Some(((i, k["id"].as_str()?), n))));
+                }
+            });
+        }
+        let text = |d: (usize, &'a Json)| self.meaning(d, &enums, &mut BTreeSet::new());
         for (n, ds) in &self.types {
-            let whole: Vec<_> = ds.iter().copied().filter(|d| mine(d) && !n.is_empty() && kids(d.1).next().is_some()).collect();
+            let whole: Vec<_> = ds.iter().copied().filter(|d| mine(d) && !n.is_empty() && (kids(d.1).next().is_some() || ["TypedefDecl", "TypeAliasDecl"].contains(&kind(d.1)))).collect();
             if let Some(d) = whole.iter().skip(1).find(|d| d.0 != whole[0].0 && text(**d) != text(whole[0])) {
                 return place(*d, format!("the type `{n}` is something else in another file of this proof, and the prover mixes them up"));
             }
@@ -381,12 +428,49 @@ impl<'a> Look<'a> {
             if let Some(d) = shared.iter().skip(1).find(|d| !self.cpp && self.canonical(d.1) != self.canonical(shared[0].1)) {
                 return place(*d, format!("`{n}` has another type in another file of this proof: `{}` and `{}`", self.canonical(d.1), self.canonical(shared[0].1)));
             }
-            let bodies: Vec<_> = shared.iter().copied().filter(|d| has_body(d.1) && d.1["mangledName"] == shared[0].1["mangledName"]).collect();
-            if let Some(d) = bodies.iter().skip(1).find(|d| d.0 != bodies[0].0 && text(**d) != text(bodies[0])) {
+            // Those that a file has for itself are `static` for CBMC, see `checks`.
+            let bodies: Vec<_> = shared.iter().copied().filter(|d| has_body(d.1) || d.1["init"].is_string() && !self.own(*d)).collect();
+            if let Some(d) = bodies.iter().find(|d| bodies.iter().any(|o| o.0 < d.0 && o.1["mangledName"] == d.1["mangledName"] && text(*o) != text(**d))) {
                 return place(*d, format!("`{n}` is defined differently in two files of this proof"));
             }
         }
         None
+    }
+
+    /// The text, and what the names in it stand for. What only this file can see is a part of that.
+    fn meaning(&self, (i, d): (usize, &'a Json), enums: &BTreeMap<(usize, &str), &'a Json>, seen: &mut BTreeSet<usize>) -> String {
+        let (a, b) = span(d);
+        let mut all = text::tokens(self.units[i].text.get(a..b).unwrap_or("")).into_iter().map(|t| t.1).collect::<Vec<_>>().join(" ");
+        let mut more: Vec<&'a Json> = Vec::new();
+        each(d, &mut |n| {
+            // `struct (unnamed at a.c:3:1)`
+            all += &format!(" {}", ty(n).split(" at ").enumerate().map(|(i, t)| if i == 0 { t } else { t.split_once(')').map_or("", |t| t.1) }).collect::<String>());
+            let to = &n["referencedDecl"];
+            all += self.scopes.get(i).and_then(|s| s.home(&to["id"])).unwrap_or("");
+            more.extend(enums.get(&(i, to["id"].as_str().unwrap_or(""))));
+            let here = || [&self.functions, &self.globals].into_iter().filter_map(|m| m.get(name(to))).flatten().filter(|o| o.0 == i);
+            if let Some(one) = here().find(|o| o.1["id"] == to["id"]) {
+                let same: Vec<_> = here().filter(|o| o.1["mangledName"] == one.1["mangledName"]).collect();
+                if same.iter().any(|o| o.1["storageClass"] == "static" || self.own(**o)) {
+                    more.extend(same.iter().map(|o| o.1).filter(|d| has_body(d) || d["init"].is_string()));
+                }
+            }
+        });
+        for m in more {
+            if seen.insert(std::ptr::from_ref(m) as usize) {
+                all += &self.meaning((i, m), enums, seen);
+            }
+        }
+        all
+    }
+
+    /// Whether a variable outside of functions belongs to one file without the word `static`, as a `const` in C++ does. CBMC doesn't know that.
+    fn own(&self, (i, d): (usize, &Json)) -> bool {
+        let (n, linked) = (name(d), d["mangledName"].as_str().unwrap_or(""));
+        // `x` in a namespace `modeL` is `_ZN5modeL1xE`, and has nothing to do with this.
+        let fixed = ty(d).contains("const");
+        self.cpp && d["storageClass"].is_null() && fixed && [linked, linked.strip_suffix('E').unwrap_or("")].iter().any(|l| l.ends_with(&format!("L{}{n}", n.len())))
+            && !self.globals[n].iter().any(|o| o.0 == i && o.1["storageClass"] == "extern" && o.1["mangledName"] == linked)
     }
 
     /// Text to put into what CBMC reads, so that it checks more. Each with the line of the user's code, counted from the first one, and the place in it.
@@ -401,6 +485,14 @@ impl<'a> Look<'a> {
             out.insert(at, new);
             true
         };
+        // Several of them can start with the same `const`.
+        let own: BTreeSet<usize> = self.globals.values().flatten().filter(|d| d.0 == unit && at(lines, start(d.1)).is_some() && !name(d.1).contains(self.key) && self.own(**d)).map(|d| span(d.1).0).collect();
+        for from in own {
+            if !add(from, "static ".into(), true) {
+                let l = at(lines, from);
+                return Err(Refused { file: l.map_or(String::new(), |l| l.file.clone()), line: l.map_or(0, |l| l.line), reason: "a constant is written over places that holdsup can't follow".into() });
+            }
+        }
         for (i, d) in self.functions.values().flatten().filter(|(i, d)| *i == unit && has_body(d)) {
             let Some(line) = at(&self.lines[*i], start(d)) else { continue };
             let body = kids(d).find(|k| k["kind"] == "CompoundStmt").unwrap_or(&Json::Null);
@@ -414,6 +506,9 @@ impl<'a> Look<'a> {
                 // CBMC divides two constants by itself, and can be one bit off, as in `1 / 0.49999999999999994`. So it must not know one of them.
                 if let Some((by, t)) = divides(n).filter(|_| !contract && !fixed.iter().any(|(a, b)| (*a..*b).contains(&start(n)))) {
                     wrap.push((by, format!("holdsup_{t}(("), "))".to_owned()));
+                }
+                if let (false, Some((name, which))) = (contract, self.memory(*i, n)) {
+                    wrap.push((name, format!("holdsup_{which}_"), String::new()));
                 }
                 if !self.cpp {
                     return;
@@ -482,6 +577,44 @@ impl<'a> Look<'a> {
         Ok(out)
     }
 
+    /// The name of the function in a call of `memcpy`, `memmove` or `memset`, and which one of those in `models.c` CBMC gets for it. The one with
+    /// the plain name is right for everything, but slow.
+    fn memory(&self, unit: usize, call: &'a Json) -> Option<(&'a Json, String)> {
+        let f = callee(call).filter(|f| call["kind"] == "CallExpr" && ["memcpy", "memmove", "memset"].contains(f))?;
+        let name = core(kids(call).next()?);
+        let (a, b) = span(name);
+        let args: Vec<&Json> = kids(call).skip(1).collect();
+        let &[to, from, length] = &args[..] else { return None };
+        if self.units[unit].text.get(a..b) != Some(f) {
+            return None; // `std::memcpy`
+        }
+        let items: Vec<String> = [to, from].iter().take(if f == "memset" { 1 } else { 2 }).map(|e| ty(core(e))).map(|t| pointee(t).map_or_else(|| t.split('[').next().unwrap_or(t).to_owned(), |p| p.0)).collect();
+        let chars = !self.bytes && items.iter().all(|t| byte(t) && t != "void");
+        if chars || written(length) {
+            return Some((name, "fixed".into()));
+        }
+        let sizes = items.iter().map(|t| self.unit(t, 0)).collect::<Option<Vec<_>>>()?;
+        Some((name, sizes.iter().min()?.to_string()))
+    }
+
+    /// The largest number of bytes that all numbers in a type can be made of, which is where its items start and end.
+    fn unit(&self, t: &str, depth: u32) -> Option<u32> {
+        let t = self.whole_type(t.split('[').next().unwrap_or(t)).replace("const", "");
+        Some(match t.trim() {
+            "char" | "signed char" | "unsigned char" | "_Bool" | "bool" => 1,
+            "short" | "unsigned short" => 2,
+            "int" | "unsigned int" | "float" => 4,
+            "long" | "unsigned long" | "long long" | "unsigned long long" | "double" => 8,
+            t if t.ends_with('*') => 8,
+            t => {
+                let of = t.rsplit([' ', ':']).next().filter(|n| !n.is_empty() && depth < 9 && !t.contains(['*', '(']))?;
+                let whole = |d: &&(usize, &Json)| kind(d.1).ends_with("RecordDecl") && kids(d.1).next().is_some();
+                let fields = kids(self.types.get(of)?.iter().find(whole)?.1).filter(|f| f["kind"] == "FieldDecl");
+                fields.map(|f| self.unit(ty(f), depth + 1)).collect::<Option<Vec<_>>>()?.into_iter().max()?
+            }
+        })
+    }
+
     /// The type of a function or variable without typedefs, and `()` as `(void)`.
     fn canonical(&self, d: &Json) -> String {
         let t = self.whole_type(ty(d));
@@ -505,6 +638,18 @@ impl<'a> Look<'a> {
     pub fn small(&self, t: &str) -> bool {
         ["char", "signed char", "short", "short int", "signed short int"].contains(&t)
             || self.types.get(t).is_some_and(|ds| ds.iter().all(|d| ["TypedefDecl", "TypeAliasDecl"].contains(&kind(d.1)) && self.small(ty(d.1))))
+    }
+
+    /// Whether every `-` in the functions of this name is between two pointers. CBMC takes a negative result for an overflow there.
+    pub fn only_distances(&self, function: &str) -> bool {
+        let mut other = false;
+        for (_, d) in self.functions.get(function).into_iter().flatten() {
+            each(d, &mut |n| {
+                let op = n["opcode"].as_str().unwrap_or("");
+                other |= op == "-=" || op == "--" || op == "-" && !(n["kind"] == "BinaryOperator" && kids(n).all(|k| ty(k).ends_with('*')));
+            });
+        }
+        !other
     }
 
     fn is_enum(&self, t: &str) -> bool {
@@ -569,6 +714,39 @@ struct Formed<'a> {
     items: Option<u64>,
 }
 
+/// Whether a number is written in the code, so that CBMC knows it too.
+fn written(n: &Json) -> bool {
+    let n = core(n);
+    match kind(n) {
+        "IntegerLiteral" | "CharacterLiteral" | "UnaryExprOrTypeTraitExpr" => true,
+        "BinaryOperator" => kids(n).all(written),
+        "DeclRefExpr" => n["referencedDecl"]["kind"] == "EnumConstantDecl",
+        _ => false,
+    }
+}
+
+/// An index into an array of known length that something leads to, instead of a variable that has it. CBMC only checks there that the address is
+/// inside of the whole variable or memory, and not of the array.
+fn into_array(n: &Json) -> Option<Formed<'_>> {
+    fn led_to(e: &Json) -> bool {
+        let e = bare(e);
+        let first = kids(e).next();
+        match kind(e) {
+            "DeclRefExpr" => ty(&e["referencedDecl"]).contains('&'),
+            "MemberExpr" => e["isArrow"] == true || first.is_none_or(led_to),
+            "ArraySubscriptExpr" => first.is_none_or(|b| bare(b)["castKind"] != "ArrayToPointerDecay" || kids(bare(b)).next().is_none_or(led_to)),
+            _ => true,
+        }
+    }
+    let mut all = Vec::new();
+    let array = kids(n).next().map(bare).filter(|b| n["kind"] == "ArraySubscriptExpr" && b["castKind"] == "ArrayToPointerDecay").and_then(|b| kids(b).next());
+    if array.is_some_and(led_to) {
+        formed(n, false, &mut all);
+    }
+    let index = kids(n).nth(1)?;
+    all.into_iter().find(|f| std::ptr::eq(f.of, index))
+}
+
 /// All of these in an expression that names a place. `last` if nothing follows the item of an array, which then may be the one past the end.
 fn formed<'a>(e: &'a Json, last: bool, out: &mut Vec<Formed<'a>>) {
     let e = bare(e);
@@ -620,7 +798,7 @@ fn each_formed<'a>(n: &'a Json, around: Option<&Json>, cpp: bool, out: &mut Vec<
     if n["kind"] == "UnaryExprOrTypeTraitExpr" || fixed_start(n, cpp) {
         return;
     }
-    for f in addresses(n, around) {
+    for f in addresses(n, around).into_iter().chain(into_array(n)) {
         if !out.iter().any(|o| std::ptr::eq(o.of, f.of)) {
             out.push(f);
         }
@@ -683,6 +861,8 @@ struct Walk<'a, 'l> {
     /// Variables that live longer than a call, and can change.
     lasting: BTreeSet<String>,
     notes: Notes,
+    /// The file with the contract.
+    proof: String,
 }
 
 type Checked = Result<(), String>;
@@ -760,6 +940,34 @@ impl<'a> Walk<'a, '_> {
         let on = |(a, b): (usize, usize)| lines.iter().any(|x| x.start < b && a < x.start + x.text.len());
         let mut around = l.functions.values().flatten().filter(|(i, d)| *i == self.unit && has_body(d) && on(span(d))).peekable();
         around.peek().is_none() || around.any(|(i, d)| self.done.contains(&(*i, start(d))) || l.cpp && kind(d) != "FunctionDecl")
+    }
+
+    /// Whether some code of the user's means what it does only because of the proof file, which is not there in the real program.
+    fn borrowed(&mut self, d: &Json) -> Checked {
+        let (l, n) = (self.l, name(d));
+        if self.at.0 == self.proof {
+            return Ok(());
+        }
+        let all = if d["kind"] == "VarDecl" { &l.globals } else { &l.functions };
+        let all = all.get(n).map_or(&[][..], |v| v);
+        let Some(one) = all.iter().find(|o| o.0 == self.unit && o.1["id"] == d["id"]) else { return Ok(()) };
+        let same = || all.iter().filter(|o| o.1["mangledName"] == one.1["mangledName"]);
+        let whole = |o: &Json| has_body(o) || o["kind"] == "VarDecl" && o["storageClass"] != "extern";
+        if !same().any(|o| l.file(*o) == Some(&self.proof) && (o.0 == self.unit || whole(o.1))) {
+            return Ok(());
+        }
+        let mut others = same().filter(|o| o.0 == self.unit && l.file(**o).is_some_and(|f| f != self.proof)).peekable();
+        let file = self.proof.rsplit('/').next().unwrap_or("").to_owned();
+        if others.peek().is_none() {
+            return Err(format!("this code uses `{n}`, which only `{file}` declares, so it is something else, or nothing, where this file is compiled without that. Declare it here, or in a header"));
+        }
+        if d["kind"] == "VarDecl" && others.any(|o| whole(o.1)) {
+            return Err(format!("`{n}` gets another first value in `{file}` than the one that it has in the real program. Set it inside the contract, or in a function there"));
+        }
+        if same().any(|o| l.file(*o) == Some(&self.proof) && whole(o.1)) {
+            self.note(&format!("`{n}` does what `{file}` says. The real one was not looked at"));
+        }
+        Ok(())
     }
 
     /// Remembers where a node is. False if that is not in the user's own code.
@@ -873,6 +1081,9 @@ impl<'a> Walk<'a, '_> {
             if (self.contract || constant) && !addresses(n, Some(self.parent())).is_empty() && !self.stack.iter().any(|p| p["kind"] == "UnaryExprOrTypeTraitExpr") {
                 return no(format!("an address like this one {}", if self.contract { "in a contract, other than of a whole variable or of an item with a number. Make it in a function of its own" } else { "outside of functions" }));
             }
+            if self.contract && into_array(n).is_some() && !self.stack.iter().any(|p| p["kind"] == "UnaryExprOrTypeTraitExpr") {
+                return no("an index that is not a number, or is too large, for an array that a pointer or a reference leads to, in a contract. Do that in a function of its own");
+            }
             if self.l.cpp && addresses(n, Some(self.parent())).iter().any(row) {
                 return no("the address of an item of a list of lists that came through a pointer, such as `&grid[i][j]`, in C++");
             }
@@ -907,6 +1118,9 @@ impl<'a> Walk<'a, '_> {
                 if self.l.cpp && inside && n["storageClass"] == "static" && !own && n["constexpr"] != true {
                     return no("a `static` variable inside a function");
                 }
+                if t.ends_with('&') && kids(n).any(|k| { let mut made = false; each(k, &mut |x| made |= kind(x) == "MaterializeTemporaryExpr"); made }) {
+                    return no("a reference to a value that is in no variable, such as `const int &r = x + 1`. Leave the `&` out");
+                }
                 if n["tls"].is_string() {
                     return no("a `thread_local` variable");
                 }
@@ -929,7 +1143,21 @@ impl<'a> Walk<'a, '_> {
                     self.lasting.insert(name(n).to_owned());
                 }
             }
-            "ParmVarDecl" => self.default_value(n)?,
+            "ParmVarDecl" => {
+                self.default_value(n)?;
+                let size: Vec<&str> = text::tokens(self.source(n)).into_iter().map(|t| t.1).skip_while(|t| *t != "[").skip(1).take_while(|t| *t != "]").collect();
+                if size.contains(&"static") {
+                    return no("`static` in the size of a parameter, because the prover ignores it. Leave it out");
+                }
+                let fixed = |t: &str| {
+                    let mut constant = false;
+                    each(&self.l.units[self.unit].ast, &mut |d| constant |= d["kind"] == "EnumConstantDecl" && name(d) == t);
+                    constant
+                };
+                if size.len() > 1 && size.iter().any(|t| t.starts_with(|c: char| c.is_alphabetic() || c == '_') && !fixed(t)) {
+                    return no("a calculation in the size of a parameter, because the prover leaves it out. Write only `[]`");
+                }
+            }
             "FieldDecl" => {
                 if n["isBitfield"] == true {
                     return no("a bit-field");
@@ -1008,6 +1236,32 @@ impl<'a> Walk<'a, '_> {
     }
 
     /// With NDEBUG, the condition of an `assert` is not worked out.
+    /// In C++, `? :` can be a variable. If there is a call in one of its sides, also one from `checks`, CBMC changes a copy. If it needs the address, it makes the calls of both sides.
+    fn choice_is_read(&self, n: &Json) -> bool {
+        let around = ["ParenExpr", "ConstantExpr", "ExprWithCleanups", "ConditionalOperator"];
+        let p = self.stack.iter().rev().skip(1).find(|p| !(around.contains(&kind(p)) || kind(p) == "MemberExpr" && p["isArrow"] != true)).copied().unwrap_or(&Json::Null);
+        if n["valueCategory"] == "prvalue" || kind(p).ends_with("Stmt") && kind(p) != "ReturnStmt" || ["LValueToRValue", "ToVoid"].contains(&p["castKind"].as_str().unwrap_or("")) {
+            return true;
+        }
+        // Nobody can change it through this.
+        let fixed = [n, p].iter().any(|e| ty(e).starts_with("const ") && !ty(e).contains('*'));
+        let mut plain = true;
+        kids(n).skip(1).for_each(|side| {
+            each(side, &mut |x| {
+                plain &= match kind(x) {
+                    "DeclRefExpr" | "ParenExpr" | "ImplicitCastExpr" | "CXXThisExpr" | "ConditionalOperator" | "IntegerLiteral" => true,
+                    "MemberExpr" => fixed || x["isArrow"] != true,
+                    "ArraySubscriptExpr" => fixed,
+                    "UnaryOperator" => fixed && !["++", "--"].contains(&x["opcode"].as_str().unwrap_or("")),
+                    // `checks` puts a call into divisions.
+                    "BinaryOperator" => !["=", "/"].contains(&x["opcode"].as_str().unwrap_or("=")),
+                    _ => false,
+                }
+            });
+        });
+        plain
+    }
+
     fn assertion(&mut self, n: &'a Json) -> Checked {
         let fails = |x: &Json| callee(core(x)) == Some("__assert_fail");
         let condition = kids(n).next();
@@ -1091,6 +1345,9 @@ impl<'a> Walk<'a, '_> {
                 if self.l.cpp && wrong && (self.contract || !NUMBERS.contains(&t.trim_start_matches("const "))) {
                     return no("`? :` whose last side gets another type, or with a `bool` or another small type on one side, in a contract or with something else than numbers. Convert one of them, for example with `0.0` or `0L` instead of `0`");
                 }
+                if self.l.cpp && !self.choice_is_read(n) {
+                    return no("`? :` that chooses the variable to change or to refer to, with more than names on its sides. Use `if`");
+                }
                 self.assertion(n)?;
             }
             "IntegerLiteral" | "FloatingLiteral" | "CharacterLiteral" => {
@@ -1156,6 +1413,7 @@ impl<'a> Walk<'a, '_> {
                     return Ok(()); // `call` looks at these
                 }
                 self.named(r);
+                self.borrowed(r)?;
                 if !self.l.body(self.unit, name).is_empty() || kind(r) == "CXXMethodDecl" {
                     return Ok(());
                 }
@@ -1168,18 +1426,19 @@ impl<'a> Walk<'a, '_> {
                 if name.starts_with("str") {
                     self.steps.insert("char".to_owned());
                 }
-                if LIBRARY.contains(&name) || MODELS.contains(&name) {
+                // C++ has two of these under one name.
+                if LIBRARY.contains(&name) || MODELS.contains(&name) && !(self.l.cpp && ["strchr", "strrchr"].contains(&name)) {
                     return if mine { Err(format!("`{name}` is declared here instead of in the C library's own header. Include that")) } else { Ok(()) };
                 }
                 Err(if mine { crate::decide::no_code(name) } else { format!("`{name}` from the {} library is not supported, because the prover has no exact model of it", if self.l.cpp { "C or C++" } else { "C" }) })
             }
             "VarDecl" => {
                 self.named(r);
-                Ok(())
+                self.borrowed(r)
             }
             "ParmVarDecl" => Ok(()),
             "EnumConstantDecl" => {
-                if !self.l.cpp && ty(r) != "int" {
+                if !self.l.cpp && (ty(r) != "int" || r["id"].as_str().is_some_and(|id| self.l.large.contains(&(self.unit, id)))) {
                     return no("a constant of an enum that doesn't fit an `int`");
                 }
                 Ok(())
@@ -1194,7 +1453,16 @@ impl<'a> Walk<'a, '_> {
         if ty(core(f)).ends_with("()") && !args.is_empty() && !self.l.cpp && !callee(n).is_some_and(|f| f.starts_with("__builtin_")) {
             return Err("this function was declared with `()`, so nobody checks what it gets. Write the types of its parameters".into());
         }
+        if kind(core(f)) == "ConditionalOperator" {
+            return no("a call of what `? :` chooses. Use `if`, or put the function in a variable");
+        }
         match callee(n).unwrap_or("") {
+            "operator==" | "operator!=" if self.l.any_std && kind(n) == "CXXOperatorCallExpr" && args.len() == 2 => {
+                let of = |e: &Json| ty(core(e)).replace("const ", "").trim_end_matches(['&', ' ']).to_owned();
+                if of(args[0]) != of(args[1]) {
+                    return Err("since C++20, this comparison can also use the operator of the other side. Say which standard you use in a comment in the proof file, such as `// holdsup: -std=gnu++17`".into());
+                }
+            }
             name if name.starts_with(self.l.key) => {
                 if !self.contract {
                     return Err(MISPLACED.into());
@@ -1460,7 +1728,9 @@ impl<'a> Walk<'a, '_> {
 
     /// Every word of a type has to be known.
     fn a_type(&mut self, t: &str, field: bool) -> Checked {
-        if self.good.contains(&(self.unit, t.to_owned())) {
+        // Types that only the proof file declares are fine only there.
+        let known = (self.unit, format!("{t}{}", if self.at.0 == self.proof { "" } else { " in the code" }));
+        if self.good.contains(&known) {
             return Ok(());
         }
         let tokens: Vec<&str> = text::tokens(t).into_iter().map(|w| w.1).collect();
@@ -1488,8 +1758,8 @@ impl<'a> Walk<'a, '_> {
                 "std" if next == ":" && self.l.cpp => {}
                 "nullptr_t" => {}
                 "struct" | "enum" | "class" if self.l.cpp => {}
-                // `struct (unnamed at a.c:3:1)`, or `struct Bits::(anonymous at a.c:3:1)`
-                "unnamed" | "anonymous" if next == "at" => {
+                // `struct (unnamed at a.c:3:1)`, `struct Bits::(anonymous at a.c:3:1)`, or in clang 18 `struct (unnamed struct at a.c:3:1)`
+                "unnamed" | "anonymous" if next == "at" || tokens.get(i + 1) == Some(&"at") => {
                     while i < tokens.len() && tokens[i] != ")" {
                         i += 1;
                     }
@@ -1506,7 +1776,7 @@ impl<'a> Walk<'a, '_> {
             }
         }
         if !field {
-            self.good.insert((self.unit, t.to_owned()));
+            self.good.insert(known);
         }
         Ok(())
     }
@@ -1515,6 +1785,10 @@ impl<'a> Walk<'a, '_> {
         let l = self.l;
         if l.cpp && next_is_scope(whole, n) {
             return Ok(());
+        }
+        let files: BTreeSet<&str> = l.types.get(n).into_iter().flatten().filter(|d| d.0 == self.unit).filter_map(|d| l.file(*d)).collect();
+        if self.at.0 != self.proof && !self.at.0.is_empty() && !n.is_empty() && files.len() == 1 && files.contains(self.proof.as_str()) {
+            return Err(format!("this code uses the type `{n}`, which only the proof file declares, so it is something else, or nothing, where this file is compiled without that. Declare it here, or in a header"));
         }
         let key = (self.unit, format!("type {n}"));
         if !self.good.insert(key) {
@@ -1594,12 +1868,17 @@ impl<'a> Walk<'a, '_> {
                 // The one that CALL makes is looked at in `call`.
                 let own = i > 5 && all[i - 5].1.starts_with(l.key);
                 let mut depth = 0;
-                for &(_, x, _) in &all[i..] {
+                for (j, &(o, x, _)) in all.iter().enumerate().skip(i) {
                     depth += i32::from(x == "(") - i32::from(x == ")");
                     if own || depth == 0 {
                         break;
                     }
-                    if !(["(", ")", "[", "]", "*", ".", "-", ">"].contains(&x) || x.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')) {
+                    // For anything that is a place, it is a reference.
+                    if w.contains("decltype") && (depth > 1 || ["[", "*"].contains(&x)) {
+                        return no(format!("`{w}` with more than a name or a member, such as `decltype(items[0])` or `decltype((x))`. Write the type"));
+                    }
+                    let arrow = x != ">" || all[j - 1].1 == "-" && all[j - 1].0 + 1 == o;
+                    if !(arrow && ["(", ")", "[", "]", "*", ".", "-", ">"].contains(&x) || x.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')) {
                         return no(format!("`{w}` with an expression other than a variable or a part of one"));
                     }
                 }

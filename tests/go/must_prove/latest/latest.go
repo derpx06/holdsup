@@ -20,3 +20,11 @@ type Pair[T any] struct{ A, B T }
 type Twice[T any] = Pair[Row[T]]
 
 func corner(x int8) int8 { return Twice[int8]{B: Row[int8]{2: x}}.B[2] }
+
+func same[T any](x T) T { return x }
+
+func passed(x int) int {
+	var f func(int) int
+	f = same
+	return f(x)
+}

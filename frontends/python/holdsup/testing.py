@@ -15,13 +15,16 @@ Each rule is a test of its own. Only `PROVEN` passes, unless `accept` names `BOU
 Inside a test or a fixture, `check_contracts(...)` checks everything right there, and raises an `AssertionError` if a rule fails.
 `check(...)` only returns the results. One that is not fine raises an `AssertionError` as soon as it is used as true or false,
 so `assert all(check("src"))` works. The tests also fail in the end if there was one that nobody accepted, with `accept` or by
-comparing its `verdict` with what it is, as in `assert result.verdict == "BROKEN"`. To look something up by a verdict is not that.
+saying what its verdict is, as in `assert result.verdict == "BROKEN"`. To look something up by a verdict, or to compare it elsewhere, is not that.
 """
 
 import ast
 import atexit
+import builtins
 import dis
+import functools
 import json
+import linecache
 import os
 import shutil
 import subprocess
@@ -71,9 +74,10 @@ class Result:
 
 
 class _Verdict(str):
-    """The verdict of a result that is not fine. Whoever compares it with the same verdict has accepted it.
+    """The verdict of a result that is not fine. A test that claims `r.verdict == "BROKEN"` has accepted it.
 
-    Python asks for that as well when it looks for a verdict in a dict or a list, and nobody has accepted anything then.
+    Only an `assert` or a method of unittest claims anything. An `if` or a count also compares verdicts, and so does Python when it
+    looks for one in a dict or a list.
     """
 
     result: Result
@@ -85,17 +89,38 @@ class _Verdict(str):
 
     def __eq__(self, other: object) -> bool:
         same = str.__eq__(self, other) is True
-        asked = sys._getframe(1)
-        how = dis.opname[asked.f_code.co_code[asked.f_lasti]]
-        # `assertEqual` compares two sets with `difference`.
-        if same and type(other) is str and (how == "COMPARE_OP" or how != "CONTAINS_OP" and asked.f_globals.get("__name__") == "unittest.case"):
-            _open.pop(id(self.result), None)
+        if same and type(other) is str:
+            asked = sys._getframe(1)
+            how, by = dis.opname[asked.f_code.co_code[asked.f_lasti]], asked.f_code
+            # `assertEqual` compares two sets with `difference`.
+            if how != "CONTAINS_OP" and by.co_name != "assertNotEqual" if asked.f_globals.get("__name__") == "unittest.case" else how == "COMPARE_OP" and asked.f_lineno in _claims(by.co_filename):
+                _open.pop(id(self.result), None)
         return same
 
     def __ne__(self, other: object) -> bool:
-        return not self == other
+        return str.__eq__(self, other) is not True
 
     __hash__ = str.__hash__
+
+
+@functools.lru_cache(None)
+def _claims(file: str) -> set[int]:
+    """The lines of this file where an `assert` says that two things are the same."""
+
+    def lines(n: ast.expr) -> Iterator[int]:
+        if isinstance(n, ast.Compare) and [type(o) for o in n.ops] == [ast.Eq]:
+            yield from range(n.lineno, (n.end_lineno or n.lineno) + 1)
+        elif isinstance(n, ast.BoolOp) and isinstance(n.op, ast.And):
+            for x in n.values:
+                yield from lines(x)
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "all" and len(n.args) == 1 and isinstance(n.args[0], (ast.GeneratorExp, ast.ListComp)):
+            yield from lines(n.args[0].elt)
+
+    try:
+        tree = ast.parse("".join(linecache.getlines(file)))
+    except (SyntaxError, ValueError):
+        return set()
+    return {i for n in ast.walk(tree) if isinstance(n, ast.Assert) for i in lines(n.test)}
 
 
 @dataclass
@@ -160,7 +185,7 @@ def check(*paths: str, accept: Sequence[str] = (), options: Sequence[str] = ()) 
     """Checks every contract in these files and folders, or in the whole project, and returns a result for each rule.
 
     A result that is not fine raises an `AssertionError` when it is used as true or false, and the tests fail in the end if nobody
-    accepted it: name its verdict in `accept`, or compare `verdict` with what it is. `check_contracts` is simpler for most tests.
+    accepted it: name its verdict in `accept`, or say `assert r.verdict == "BROKEN"`. `check_contracts` is simpler for most tests.
     Raises a `RuntimeError` if the check itself could not be done, and also if there are no contracts.
     """
     results = Results(_check(paths, accept, options))
@@ -191,18 +216,36 @@ def _keep(results: list[Result], read: bool = False) -> "_Plugin | None":
 
             test.addCleanup(after)
         elif running:
+            if threading.current_thread() is not threading.main_thread():
+                # The error below may get lost there. unittest runs this after the tests of a file, whatever they are.
+                def later() -> None:
+                    if message := _settle(bad, False):
+                        raise AssertionError(message)
+
+                unittest.addModuleCleanup(later)
             # Nothing here could fail later, if no test looks at them.
             raise AssertionError("\n\n".join(["`check` is not inside a test here, and these rules are not fine:", *(c.result.message for c in bad)]))
     return plugin
 
 
 def _check(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]) -> list[Result]:
+    try:
+        return _checked(paths, accept, options)
+    except RuntimeError as e:
+        if _apart():
+            _keep([Result("holdsup", "check", "ERROR", False, f"the check could not be done: {e}")], read=True)
+        raise
+
+
+def _checked(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]) -> list[Result]:
     if sys.flags.optimize:
         raise RuntimeError("Python runs with -O or PYTHONOPTIMIZE here, which removes every `assert`, and a proof counts on them. Run the tests without -O")
     # One of them needs no list.
     paths, accept, options = ((x,) if isinstance(x, (str, os.PathLike)) else x for x in (paths, accept, options))
     if some := sorted({"--changed", "--base", "--language"} & {*options}):
         raise RuntimeError(f"`{some[0]}` leaves out contracts, so the tests would pass without them. Use it with `holdsup check` on the command line")
+    if not isinstance(builtins.__import__, type(len)):
+        raise RuntimeError(f"`builtins.__import__` was replaced by `{getattr(builtins.__import__, '__qualname__', '?')}` in the tests, so what holdsup read is not what runs")
     command, env = _engine()
     if not sys.executable:
         raise RuntimeError("it isn't clear which Python runs the tests, because `sys.executable` is empty")
@@ -244,6 +287,12 @@ def _check(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]) 
     return [Result(r["id"], r["rule"], r["verdict"], r["ok"] is True, r["message"]) for r in report["results"]]
 
 
+def _apart() -> bool:
+    """Whether an error may get lost here: in another thread, or in a task, as with `gather(..., return_exceptions=True)`."""
+    loops = sys.modules.get("asyncio.events")
+    return threading.current_thread() is not threading.main_thread() or bool(loops and loops._get_running_loop())
+
+
 def check_contracts(*paths: str, accept: Sequence[str] = (), options: Sequence[str] = ()) -> Callable[..., None]:
     """Returns a pytest test with one case for each rule. See `check`.
 
@@ -254,8 +303,7 @@ def check_contracts(*paths: str, accept: Sequence[str] = (), options: Sequence[s
     plugin = _plugin(sys._getframe())
     if not plugin or plugin.collected():
         if failed := [r.message for r in results if not r.ok]:
-            if threading.current_thread() is not threading.main_thread():
-                # This error may get lost there.
+            if _apart():
                 _keep(results, read=True)
             raise AssertionError("\n\n".join(failed))
         return lambda: None
@@ -288,7 +336,7 @@ class _Plugin:
         self.taken: list[object] = []
         self.results: list[Any] = []
         self.unseen: list[str] = []
-        # The files with tests, and whether this process runs all of those.
+        # The files with tests, and whether all of those run, here or in another worker of pytest-xdist.
         self.modules: dict[str, dict[str, Any]] = {}
         self.all = True
 
@@ -318,7 +366,6 @@ class _Plugin:
             def runtest(self) -> None:
                 pytest.fail(self.message, pytrace=False)
 
-        self.all = self.all and not hasattr(config, "workerinput")
         for message in self.problems(config):
             if not hasattr(config, "workerinput"):
                 raise pytest.UsageError(message)
@@ -364,7 +411,7 @@ class _Plugin:
             for r in [r for ref in self.results if (r := ref()) is not None and not r.seen]:
                 r.seen = True
                 # The test that looks at it may be one that didn't run here. `left` warns about what isn't fine, and with pytest-xdist that is an error.
-                if r.early and not self.all and (r.fine or not hasattr(item.config, "workerinput")):
+                if r.early and (r.fine if hasattr(item.config, "workerinput") else not self.all):
                     continue
                 problems.append("nobody looked at the results of `check`, which are still there after the last test. Look at `ok` of each")
             problems += filter(None, [self.left(item.session)])
@@ -507,6 +554,7 @@ def _changed(names: list[list[Any]]) -> str | None:
     if what := _fresh.replaced(wanted):
         return f"`{what}` is not Python's own, so what holdsup read is not what runs"
 
+    _fresh.settle(names, sys.modules.get)
     files = {os.path.realpath(file) for _, file, *_ in names}
     of = {module: os.path.realpath(file) for module, file, *_ in names}
     # The tests can load a file more than once, and under any name.
@@ -581,8 +629,10 @@ def _same_file(a: object, b: str) -> bool:
 
 def _exe(own: str | None) -> str | None:
     """The engine on Windows. There, cmd.exe reads the arguments of a .cmd or .bat file again, so a folder called `x&calc&y` would run `calc`."""
+    from ._project import on_path
+
     if not own:
-        return next((f for d in os.get_exec_path() if d and os.path.isfile(f := os.path.join(d, "holdsup.exe"))), None)
+        return on_path("holdsup.exe")
     own = shutil.which(own) or own
     # Windows leaves out dots and spaces at the end of a name.
     if own.rstrip(". ").lower().endswith((".cmd", ".bat")):

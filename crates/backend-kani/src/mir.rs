@@ -2,6 +2,7 @@
 
 use crate::trace;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 
 /// Crates whose functions the compiler brings along.
 pub const OWN: &[&str] = &["std", "core", "alloc", "kani", "holdsup"];
@@ -87,15 +88,32 @@ struct Item<'a> {
     facts: Facts,
     /// The first line of each, and the others.
     bodies: Vec<(&'a str, Vec<&'a str>)>,
+    /// A `const fn`. The compiler can call it too, and then the program only has the result.
+    is_const: bool,
+}
+
+impl Items<'_> {
+    /// `a::f` for `const a::f::promoted`, which only matters to a program that has `f`. Everything else that starts with `const ` can have
+    /// left its value anywhere, and so can a `const fn`: `const fn a::f`.
+    fn matters(&self, name: &str) -> String {
+        let plain = name.trim_start_matches("const ");
+        let function = plain.trim_end_matches("::promoted");
+        match self.all.get(function) {
+            Some(f) if f.is_const => format!("const fn {function}"),
+            Some(_) => plain.to_owned(),
+            None => name.to_owned(),
+        }
+    }
 }
 
 /// Two versions of Rust translate a loop or `vec!` differently, but not `x.width()` or `7`.
 /// Returns the functions that differ, each with one difference, and constants as `const NAME`. `real` is from the user's compiler, `kani` from
 /// Kani's. `contract` says which contract a function belongs to, if any. Those are different, but have to call the same functions.
-pub fn differences(real: &str, kani: &str, taken: &[String], contract: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+/// `dir` is where the compiler was started.
+pub fn differences(real: &str, kani: &str, dir: &Path, taken: &[String], contract: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     // The user's compiler knows nothing of Kani.
     let without: Vec<&str> = OWN.iter().filter(|o| **o != "kani").copied().collect();
-    let (a, b) = (items(real, Own { crates: &without, taken }), items(kani, Own { crates: OWN, taken }));
+    let (a, b) = (items(real, Own { crates: &without, taken }, Some(dir)), items(kani, Own { crates: OWN, taken }, Some(dir)));
     let calls = |all: &Items| {
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (name, Item { facts, .. }) in &all.all {
@@ -125,7 +143,28 @@ pub fn differences(real: &str, kani: &str, taken: &[String], contract: &dyn Fn(&
 /// What is different in another build of the same crate with the same compiler.
 pub fn changes(real: &str, other: &str, taken: &[String], skip: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
     let own = Own { crates: OWN, taken };
-    compare(&items(real, own), &items(other, own), skip, true)
+    compare(&items(real, own, None), &items(other, own, None), skip, true)
+}
+
+/// The functions that use something from another crate with one of these names. The compiler writes `rates::cut` for what stands behind
+/// `pub use quick::cut;` in `rates`, and also if that is `exact::cut` in another build.
+pub fn mentions(mir: &str, names: &BTreeSet<String>, skip: &dyn Fn(&str) -> bool) -> Vec<(String, String)> {
+    let items = items(mir, ALL, None);
+    let named = |l: &str| l.match_indices("::").find_map(|(i, _)| {
+        let from = l[..i].rfind(|c: char| c != '_' && c != ':' && !c.is_alphanumeric()).map_or(0, |i| i + 1);
+        let word = words(&l[i..]).next().filter(|w| l[i + 2..].starts_with(w) && names.contains(*w))?;
+        (!ALL.has(&l[from..])).then(|| word.to_owned())
+    });
+    let of = |i: &Item| i.bodies.iter().flat_map(|(head, lines)| std::iter::once(head).chain(lines)).filter(|l| !l.trim_start().starts_with("debug ")).find_map(|l| named(l));
+    items.all.iter().filter(|(name, _)| !skip(name.trim_start_matches("const "))).filter_map(|(name, i)| Some((items.matters(name), format!("`{}` is something else there", of(i)?)))).collect()
+}
+
+/// Leaves out the constants that only the other build has, because nothing uses them. `added` has the names of the ones that an `impl` has that
+/// is there in both: they can take the place of what a trait says.
+pub fn without_new(real: &str, added: &BTreeSet<String>, all: Vec<(String, String)>) -> Vec<(String, String)> {
+    let known = items(real, ALL, None).all;
+    let is_new = |n: &str| n.starts_with("const ") && !known.contains_key(n.trim_start_matches("const fn ")) && !(n.contains("<impl ") && added.contains(n.rsplit("::").next().unwrap_or("")));
+    all.into_iter().filter(|(n, _)| !is_new(n)).collect()
 }
 
 fn compare(a: &Items, b: &Items, skip: &dyn Fn(&str) -> bool, same_compiler: bool) -> Vec<(String, String)> {
@@ -134,6 +173,7 @@ fn compare(a: &Items, b: &Items, skip: &dyn Fn(&str) -> bool, same_compiler: boo
         if skip(name.trim_start_matches("const ")) {
             continue;
         }
+        let matters = || Some(a.matters(name)).filter(|m| m != name).unwrap_or_else(|| b.matters(name));
         match (a.all.get(name), b.all.get(name)) {
             (Some(x), Some(y)) => {
                 // Variables that only one of the two has are from macros of the standard library, such as `pin!`, or the compiler's own.
@@ -142,16 +182,16 @@ fn compare(a: &Items, b: &Items, skip: &dyn Fn(&str) -> bool, same_compiler: boo
                 let more = |x: &Facts, y: &Facts| x.iter().find(|(k, n)| y.get(*k).unwrap_or(&0) < *n && !only_here(k, y)).map(|(k, _)| k.clone());
                 let (one, other) = if same_compiler { ("one of them", "the other") } else { ("the real one", "Kani's") };
                 if let Some(d) = more(&x.facts, &y.facts).map(|d| format!("only {one} has {d}")).or_else(|| more(&y.facts, &x.facts).map(|d| format!("only {other} has {d}"))) {
-                    out.push((name.clone(), d));
+                    out.push((matters(), d));
                 } else if let Some(d) = if same_compiler { differ(&exact(x), &exact(y)) } else { differ(&steps(x, &a.statics), &steps(y, &b.statics)) } {
-                    out.push((name.clone(), d));
+                    out.push((matters(), d));
                 }
             }
             // New functions change nothing for the old ones, unless a type gets them from a trait: then they can take the place of others.
             (None, Some(_)) if same_compiler && !name.contains("<impl ") => {}
             // `Drop` is never called by name, so nothing shows who uses it.
             _ if name.ends_with("::drop") => out.push((String::new(), format!("only one of the two has `{name}`"))),
-            _ => out.push((name.clone(), "only one of the two has it".into())),
+            _ => out.push((matters(), "only one of the two has it".into())),
         }
     }
     out
@@ -210,12 +250,14 @@ fn is_foreign(fact: &str, taken: &[String]) -> bool {
     }
 }
 
-fn items<'a>(text: &'a str, own: Own) -> Items<'a> {
+/// `dir` leaves out what is derived, for two versions of the compiler.
+fn items<'a>(text: &'a str, own: Own, dir: Option<&Path>) -> Items<'a> {
     let mut out: BTreeMap<String, Item> = BTreeMap::new();
     // Memory is written down after the function that it belongs to.
     let mut last = String::new();
     let mut now: Option<String> = None;
     let mut types: HashMap<&str, &str> = HashMap::new();
+    let mut is_const = false;
     // `alloc4 (static: TABLE, size: 8, align: 4) {`
     let statics: HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once(" (static: ")).map(|(n, l)| (n, l.split([',', ')']).next().unwrap_or(""))).collect();
     for l in text.lines().filter(|l| !l.is_empty()) {
@@ -240,14 +282,15 @@ fn items<'a>(text: &'a str, own: Own) -> Items<'a> {
             let r = ["const ", "static mut ", "static "].iter().find_map(|p| l.strip_prefix(p))?;
             // Also `const <impl at src/lib.rs:4:1: 4:9>::K: u32 = {`
             let at = r.rfind(">::").unwrap_or(0);
-            Some(r[at..].find(": ").map_or(r, |i| &r[..at + i])).filter(|_| !l.contains("= <"))
-        }).filter(|n| !is_derived(n)).map(|n| if l.starts_with("fn ") { plain_name(n) } else { format!("const {}", plain_name(n)) });
+            Some(r[at..].find(": ").map_or(r, |i| &r[..at + i]))
+        }).filter(|n| !dir.is_some_and(|d| is_derived(n, d))).map(|n| if l.starts_with("fn ") { plain_name(n) } else { format!("const {}", plain_name(n)) });
         if !l.starts_with(['}', 'a']) {
             last.clear();
         }
         if let Some(n) = &now {
             let item = out.entry(n.clone()).or_default();
             item.bodies.push((l, vec![]));
+            item.is_const |= is_const;
             let f = &mut item.facts;
             last.clone_from(n);
             if l.starts_with("fn ") {
@@ -260,6 +303,7 @@ fn items<'a>(text: &'a str, own: Own) -> Items<'a> {
                 facts(value, own, &statics, f);
             }
         }
+        is_const = l == "// MIR FOR CTFE";
     }
     Items { all: out, statics }
 }
@@ -296,13 +340,25 @@ fn plain_name(n: &str) -> String {
     out
 }
 
-/// `#[derive(Eq)]`, `#[derive(PartialOrd)]` and `#[derive(Debug)]` make different code in newer versions. Their place is the word in the list, so
-/// `<impl at src/lib.rs:4:10: 4:12>` can't be written by hand.
-fn is_derived(name: &str) -> bool {
-    let Some((at, method)) = name.rsplit_once(">::").map(|(at, m)| (at, m.split("::").next().unwrap_or(m))) else { return false };
-    let mut ends = at.rsplit(':').map(|n| n.trim().parse::<usize>());
-    let (Some(Ok(c2)), Some(Ok(l2)), Some(Ok(c1)), Some(Ok(l1))) = (ends.next(), ends.next(), ends.next(), ends.next()) else { return false };
-    l1 == l2 && ((c2 == c1 + 2 && method.starts_with("assert_")) || (c2 == c1 + 10 && method == "partial_cmp") || (c2 == c1 + 5 && method == "fmt"))
+/// `#[derive(Eq)]`, `#[derive(PartialOrd)]` and `#[derive(Debug)]` make different code in newer versions. Their place is the word in the
+/// list, `<impl at src/lib.rs:4:10: 4:12>`, and the one of other code starts with `impl`.
+fn is_derived(name: &str, dir: &Path) -> bool {
+    let derived = || {
+        let (at, method) = name.rsplit_once("<impl at ")?.1.rsplit_once(">::")?;
+        let mut place = at.rsplitn(5, ':').map(str::trim);
+        let mut number = || place.next()?.parse::<usize>().ok();
+        let (c2, l2, c1, l1) = (number()?, number()?, number()?, number()?);
+        let text = std::fs::read_to_string(dir.join(place.next()?)).ok()?;
+        let word: String = text.lines().nth(l1.checked_sub(1)?)?.chars().take(c2.checked_sub(1)?).skip(c1.checked_sub(1)?).collect();
+        let method = method.split("::").next()?;
+        Some(l1 == l2 && match &*word {
+            "Eq" => method.starts_with("assert_"),
+            "PartialOrd" => method == "partial_cmp",
+            "Debug" => method == "fmt",
+            _ => false,
+        })
+    };
+    derived().unwrap_or(false)
 }
 
 fn facts(l: &str, own: Own, statics: &HashMap<&str, &str>, out: &mut Facts) {
@@ -439,6 +495,41 @@ pub fn is_basic(w: &str) -> bool {
 // ---------------------------------------------------------------------------------------------------------------------------------------
 // What a proof gets to.
 
+/// The first function that uses a field whose size and place only show while the program runs, and the type of that. Kani 0.68 doesn't leave the
+/// space that some types need in front of them. In the standard library it does no harm, because other fields fill that space, unless the
+/// type needs a lot, or because Kani then finds a wrong address itself.
+pub fn behind_dyn<'a>(all: &[Reached<'a>], program: &str, aligned: bool) -> Option<(&'a str, &'a str)> {
+    const HOLDS: &[&str] = &["Cell", "RefCell", "UnsafeCell", "SyncUnsafeCell", "OnceCell", "Mutex", "RwLock", "ManuallyDrop", "MaybeDangling", "RcInner", "ArcInner"];
+    let by = callers(program);
+    fn head(t: &str) -> &str {
+        t.split('<').next().unwrap_or("")
+    }
+    // Not `Box<dyn Price>`, which is a pointer.
+    let has_dyn = |t: &str| t.split_once('<').is_some_and(|(_, inside)| inside.split(", ").any(|t| t.starts_with("dyn ")) || inside.contains("<dyn ")) && !["*", "&", "("].iter().any(|p| t.starts_with(p));
+    let is_open = |t: &str| t.starts_with("dyn ") || has_dyn(t) && (!is_own(head(t), ALL) || HOLDS.contains(&head(t).rsplit("::").next().unwrap_or("")));
+    all.iter().filter(|r| by.contains_key(r.symbol)).find_map(|r| {
+        let types = r.types();
+        r.body.lines().filter(|l| l.contains("dyn ") && !l.trim_start().starts_with("let ")).flat_map(|l| l.match_indices(": ").map(move |(i, _)| (l, i))).find_map(|(l, i)| {
+            // `((*_1).1: dyn shop::Price)`
+            let place = l[..i].trim_end_matches(|c: char| c.is_ascii_digit());
+            let t = parameter(&l[i + 2..]);
+            if place.len() == i || !place.ends_with('.') || !is_open(t) {
+                return None;
+            }
+            let local = place[place.rfind('_')?..].split(|c: char| c != '_' && !c.is_alphanumeric()).next()?;
+            let owner = types.get(local).map_or("", |t| t.trim_start_matches(['&', '*']).trim_start_matches("mut ").trim_start_matches("const "));
+            (aligned || !is_own(head(owner), ALL) || !t.starts_with("dyn ") && !is_own(head(t), ALL)).then_some((r.name, t))
+        })
+    })
+}
+
+/// The first function that does more with a `TypeId` than to compare two of them.
+pub fn orders_types<'a>(all: &[Reached<'a>], program: &str) -> Option<&'a str> {
+    let by = callers(program);
+    let same = ["Clone", "PartialEq"].map(|t| format!("<std::any::TypeId as std::{}::{t}>", if t == "Clone" { "clone" } else { "cmp" }));
+    all.iter().find(|r| r.path.starts_with("<std::any::TypeId as ") && !same.iter().any(|s| r.path.starts_with(s)) && by.contains_key(r.symbol)).map(|r| r.name)
+}
+
 /// One function with its types filled in, as Kani's compiler lists all that a proof can get to.
 pub struct Reached<'a> {
     /// `std::ptr::const_ptr::<impl *const u8>::addr`
@@ -529,7 +620,6 @@ impl Reached<'_> {
         types
     }
 
-    /// Whether this looks at an address: it makes a number of a pointer, or compares two.
     /// Whether it has `a < b` for two `bool`s, or another way to order them.
     fn orders_bools(&self) -> bool {
         let types = self.types();
@@ -542,11 +632,16 @@ impl Reached<'_> {
         })
     }
 
+    /// Whether this looks at an address: it makes a number of a pointer, or compares two.
     fn looks_at_address(&self) -> bool {
         let types = self.types();
         let lines: Vec<&str> = self.body.lines().map(str::trim_start).filter(|l| !l.starts_with("Storage") && !l.starts_with("let ")).collect();
         lines.iter().any(|l| {
             let Some((to, value)) = l.split_once(" = ") else { return false };
+            // `std::intrinsics::atomic_cxchg::<*mut u8, ...>(...)` compares too, and `atomic_and` calculates with the address.
+            if let Some((op, types)) = value.split_once("::intrinsics::atomic_").and_then(|(_, v)| v.split_once("::<")) {
+                return is_pointer(types) && !["load", "store", "xchg"].contains(&op);
+            }
             let type_of = |x: &str| {
                 let x = x.trim().trim_start_matches("move ").trim_start_matches("copy ");
                 // `((*_1).0: *const u8)`
@@ -656,10 +751,22 @@ fn callers(program: &str) -> HashMap<&str, BTreeSet<&str>> {
     out
 }
 
+/// Whether a function reads one of the tables about letters. The program fills them all in before it starts, also those that nothing reads.
+/// The one for spaces doesn't count, because it stays the same.
+pub fn knows_letters(program: &str) -> bool {
+    let is_table = |w: &str| w.split_once("12unicode_data").is_some_and(|(_, table)| !table.starts_with("11white_space"));
+    callers(program).iter().any(|(w, by)| is_table(w) && by.iter().any(|f| *f != "__CPROVER_initialize"))
+}
+
 /// The first function that asks whether overflow is checked in this build. Kani always answers no, so where a debug build panics, it goes on
 /// as a release build does. Newer versions of the standard library do this instead of a plain `+`.
 pub fn asks_about_overflow<'a>(all: &[Reached<'a>]) -> Option<&'a str> {
     all.iter().find(|r| words(r.body).any(|w| w == "OverflowChecks")).map(|r| r.name)
+}
+
+/// The first function outside of the standard library that calls C's `memcmp`. The platform's own can return another number than Kani's.
+pub fn compares_memory<'a>(all: &[Reached<'a>]) -> Option<&'a str> {
+    all.iter().find(|r| !r.is_own() && words(r.body).any(|w| w == "memcmp")).map(|r| r.name)
 }
 
 /// The first function that orders `bool`s. CBMC doesn't calculate that, and takes any answer for possible.
@@ -712,7 +819,7 @@ mod tests {
 
     #[test]
     fn notices_every_kind_of_change() {
-        let differ = |a: &str, b: &str| differences(BASE, &BASE.replace(a, b), &[], &|_| None).len();
+        let differ = |a: &str, b: &str| differences(BASE, &BASE.replace(a, b), Path::new(""), &[], &|_| None).len();
         assert_eq!(differ("", ""), 0);
         for (a, b) in [("3_u32", "4_u32"), ("Mul(", "Add("), ("Mul(", "MulWithOverflow("), ("shop::price", "shop::cost"), ("[7:", "[8:"), ("5_u32", "6_u32"), ("a::f", "a::g"), ("(copy _2)", "(const 1_u32)"), ("-> u32", "-> u64"), ("(_1: u32", "(_1: u16")] {
             assert!(differ(a, b) > 0, "{a} {b}");
@@ -752,7 +859,7 @@ mod tests {
     }
 }
 ";
-        let both = |other: &str| (differences(code, other, &[], &|_| None).len(), changes(code, other, &[], &|_| false).len());
+        let both = |other: &str| (differences(code, other, Path::new(""), &[], &|_| None).len(), changes(code, other, &[], &|_| false).len());
         assert_eq!(both(code), (0, 0));
         for (a, b) in [
             ("Gt(copy _1, copy _2)", "Gt(copy _2, copy _1)"),
@@ -765,7 +872,7 @@ mod tests {
         }
         // Another compiler has other names for the same.
         let renamed = code.replace("_3", "_9").replace("move _9", "copy _9").replace("bb1", "bb7");
-        assert_eq!(differences(code, &renamed, &[], &|_| None), []);
+        assert_eq!(differences(code, &renamed, Path::new(""), &[], &|_| None), []);
         // Only the number of the memory is another one.
         let memory = |n: &str| format!("fn a() -> &str {{\n    bb0: {{\n        _0 = const {{alloc{n}: &u8}};\n        return;\n    }}\n}}\n\nalloc{n} (size: 1, align: 1) {{\n    01\n}}\n");
         assert_eq!(changes(&memory("4"), &memory("17"), &[], &|_| false), []);
@@ -796,7 +903,7 @@ mod tests {
         let taken = ["kani::any".to_owned(), "kani::twice".into()];
         let differ = |a: &str, b: &str| {
             let of = |n: &str| n.starts_with("a_proof::f::").then(|| "a_proof::f".to_owned());
-            differences(&code("holdsup").replace("CALL", a), &code("proof").replace("CALL", b), &taken, &of)
+            differences(&code("holdsup").replace("CALL", a), &code("proof").replace("CALL", b), Path::new(""), &taken, &of)
         };
         assert_eq!(differ("<u32 as Width>::bit_width", "<u32 as Width>::bit_width"), []);
         assert_eq!(differ("holdsup::fails::<u32>", "kani::assume"), []);
@@ -814,6 +921,36 @@ mod tests {
         assert_eq!(with("other"), [""; 0]);
         assert_eq!(with("<impl at src/lib.rs:1:1: 1:20>::price"), ["<impl at src/lib.rs:1:1: 1:20>::price"]);
         assert_eq!(with("<impl at src/lib.rs:1:1: 1:20>::drop"), [""]);
+    }
+
+    #[test]
+    fn finds_fields_behind_others() {
+        let of = |t: &str, place: &str, aligned: bool| {
+            let mir = format!("// Item: shop::f (_R1)\nfn shop::f(_1: {t}) -> u8 {{\n    let  _2: &dyn shop::Price;\n    bb0: {{\n        _2 = &{place};\n    }}\n}}\n");
+            behind_dyn(&reached(&mir), "x /* _R2 */\n        CALL y := _R1(1)\n", aligned).is_some()
+        };
+        assert!(of("&shop::Tagged<dyn shop::Price>", "((*_1).1: dyn shop::Price)", false));
+        assert!(of("*mut shop::Tagged<dyn shop::Price>", "((*_1).1: std::cell::RefCell<dyn shop::Price>)", false));
+        assert!(of("*mut std::rc::RcInner<shop::Tagged<dyn shop::Price>>", "((*_1).2: shop::Tagged<dyn shop::Price>)", false));
+        assert!(!of("*mut std::rc::RcInner<dyn shop::Price>", "((*_1).2: dyn shop::Price)", false) && of("*mut std::rc::RcInner<dyn shop::Price>", "((*_1).2: dyn shop::Price)", true));
+        assert!(!of("&shop::Tagged<std::boxed::Box<dyn shop::Price>>", "((*_1).1: std::boxed::Box<dyn shop::Price>)", true) && !of("&shop::Tagged<u8>", "((*_1).1: u8)", true));
+    }
+
+    #[test]
+    fn finds_who_knows_letters() {
+        let program = |f: &str, table: &str| knows_letters(&format!("{f} /* {f} */\n        // 1 file unicode_data.rs\n        ASSIGN x := _RNv4core7unicode12unicode_data{table}[1]\n     2: END_FUNCTION\n"));
+        assert!(program("_R5upper", "9uppercase6BITSET") && !program("_R5space", "11white_space3MAP") && !program("__CPROVER_initialize", "9uppercase6BITSET"));
+    }
+
+    #[test]
+    fn finds_who_uses_a_name() {
+        let of = |line: &str| {
+            let code = format!("fn a::f() {{\n    debug cut => _1;\n    {line}\n}}\n// MIR FOR CTFE\nfn a::limit() -> u8 {{\n    _0 = const rates::cut;\n}}\n");
+            mentions(&code, &["cut".to_owned()].into(), &|_| false).into_iter().map(|f| f.0).collect::<Vec<_>>()
+        };
+        assert_eq!(of("_0 = rates::cut(copy _1) -> [return: bb1];"), ["a::f", "const fn a::limit"]);
+        assert_eq!(of("_0 = <rates::S as rates::T>::cut(copy _1) -> [return: bb1];").len(), 2);
+        assert_eq!(of("_0 = std::cut::<rates::cute>(copy _1) -> [return: bb1];"), ["const fn a::limit"]);
     }
 
     #[test]

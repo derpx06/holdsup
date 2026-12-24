@@ -167,6 +167,22 @@ func folder() string {
 	return start.Folder
 }
 
+// throughLink gives a folder that the system named the name that goes through the same link as `started`, if it does. Go names the modules of a
+// go.work after the name of its folder, and builds other programs for other names.
+func throughLink(folder string) string {
+	link, is := started, start.Folder
+	for link != is && filepath.Base(link) == filepath.Base(is) && filepath.Dir(link) != link && filepath.Dir(is) != is {
+		link, is = filepath.Dir(link), filepath.Dir(is)
+	}
+	if rest, ok := strings.CutPrefix(folder, is); ok && link != is && (rest == "" || os.IsPathSeparator(rest[0])) {
+		named, err := os.Stat(link + rest)
+		if real, err2 := os.Stat(folder); err == nil && err2 == nil && os.SameFile(named, real) {
+			return link + rest
+		}
+	}
+	return folder
+}
+
 func onPath(name string) string {
 	for _, dir := range filepath.SplitList(variable("PATH")) {
 		if program, err := exec.LookPath(filepath.Join(dir, name)); err == nil && filepath.IsAbs(program) {
@@ -231,7 +247,7 @@ func sameBuild() ([]string, error) {
 	// Some settings can be in a file of the go command, and setting GOFLAGS would hide those.
 	ask := func(folder string) (flags, work string, err error) {
 		c := *goCommand
-		c.Env, c.Dir = environment, folder
+		c.Env, c.Dir = append(slices.Clone(environment), "PWD="+folder), folder
 		out, err := c.Output()
 		if err != nil {
 			return "", "", fmt.Errorf("can't ask `go` for its settings: %w", err)
@@ -244,6 +260,7 @@ func sameBuild() ([]string, error) {
 		return nil, err
 	}
 	given, folder := goTest()
+	folder = throughLink(folder)
 	env := []string{}
 	if folder != "" && folder != started {
 		// Each folder can have another go.work above it.

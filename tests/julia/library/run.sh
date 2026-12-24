@@ -20,13 +20,55 @@ cp -r "$root/frontends/julia" "$dir/source"
 
 tests() { julia --startup-file=no --project=. -e 'using Pkg; Pkg.test()'; }
 cases "tests passed" "BROKEN: discounted(price: 0, off: 1) returned -1" "nonsense"
+
+# With every rule fine: proof files that were left out, and what the engine says about those that it didn't check.
+fake left '{"schema": 1, "errors": [], "left_out": 2, "results": [{"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "proof files that were left out fail" fail "holdsup left out 2 proof files" PROOFS=good HOLDSUP_BIN="$dir/left$exe"
+if [ -z "$exe" ]; then
+  mkdir "$dir/outside" "$dir/project/links"
+  cp "$dir/project/good/"* "$dir/project/links/"
+  for f in "$dir/project/good/"*roof*; do cp "$f" "$dir/outside/"; done
+  ln -s "$dir/outside" "$dir/project/links/linked"
+  expect "a proof file that is not checked is named" pass "is not checked, because that is a link out of the project" PROOFS=links
+fi
+
+. "$here/../../kotlin/library/windows.sh"
+cat > "$dir/engine.jl" <<'END'
+import Holdsup
+for line in split(ENV["WINDOWS"], '\n')
+    println("engine: ", try Holdsup.windows_engine(error, split(line, '|')...) catch e; e.msg end)
+end
+END
+(tests() { windows julia --startup-file=no --project="$dir/source" "$dir/engine.jl"; }; expect "on Windows, only holdsup.exe would be started" pass "" PROOFS=good)
 expect "each rule is named" pass "good/shop_proof.jl#discounted/never-negative" PROOFS=good
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "tests passed" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN
-expect "two rules with the same id" fail "1 passed, 0 failed, 1 errored" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
+expect "one broken rule of two with the same id fails" fail "a#b/x-0: one" PROOFS=good HOLDSUP_BIN="$dir/twice$exe"
+fake same '{"schema": 1, "errors": [], "results": [{"id": "a#b/x", "ok": true, "message": "fine"}, {"id": "a#b/x", "ok": true, "message": "fine"}]}'
+expect "two rules with the same id are two tests" pass "tests passed" PROOFS=good HOLDSUP_BIN="$dir/same$exe"
 expect "a proof of the package's own code" pass "test/shop_proof.jl#discounted/never-negative" PROOFS=test
+
+# Tests that never look at what the rules say.
+printf '#!/bin/sh\necho too deep >&2\nkill -ABRT $$\n' > "$dir/dies"
+chmod +x "$dir/dies"
+cp "$dir/project/test/runtests.jl" "$dir/"
+plain() {
+  printf 'using Holdsup, Test\n%s\n' "$2" > "$dir/project/test/runtests.jl"
+  expect "$1: every rule passes" pass "tests passed" PROOFS=good
+  expect "$1: a broken rule fails" fail "BROKEN: discounted(price: 0, off: 1) returned -1" PROOFS=broken
+  [ -n "$exe" ] || expect "$1: an engine that crashes fails" fail "holdsup stopped without a result: too deep" PROOFS=good HOLDSUP_BIN="$dir/dies"
+}
+rules='check_contracts([ENV["PROOFS"]])'
+plain "the result is ignored" "$rules"
+plain "a test that is true for any rules" "@testset \"contracts\" begin @test !isempty($rules) end"
+plain "a generator that nobody runs" "checks = (@test(Holdsup.verify(rule)) for rule in $rules)"
+plain "a test set without a test" "@testset \"\$(rule.id)\" for rule in $rules; rule.ok; end"
+printf 'using Holdsup\ncheck = @async %s\nwhile !istaskdone(check) sleep(0.1) end\n' "$rules" > "$dir/project/test/runtests.jl"
+expect "a task whose exception nobody reads says what is broken" pass "BROKEN: discounted(price: 0, off: 1) returned -1" PROOFS=broken
+cp "$dir/runtests.jl" "$dir/project/test/"
+
 sed 's/max(0, price - off)/price - off/' "$here/project/src/Shop.jl" > "$dir/project/src/Shop.jl"
 expect "changed code is checked again" fail "BROKEN: " PROOFS=test
 

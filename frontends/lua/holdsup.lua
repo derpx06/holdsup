@@ -122,7 +122,13 @@ function M.contract(fn, spec)
     if not PARTS[k] then error("`" .. tostring(k) .. "` is not part of a contract", 2) end
   end
   local first = M.source(fn):match("[^\n]*") or ""
-  local label = spec.name or first:match("function%s+[%w_.:]-([%w_]+)%s*%(") or first:match("([%w_]+)%s*=%s*function") or "function"
+  local names = {}
+  for n in first:gmatch("function%s+[%w_.:]-([%w_]+)%s*%(") do names[#names + 1] = n end
+  for n in first:gmatch("([%w_]+)%s*=%s*function") do names[#names + 1] = n end
+  if #names > 1 and not spec.name then
+    error("several functions start on the same line as this one (`" .. table.concat(names, "`, `") .. "`), so its name isn't known. Give it with `name`", 2)
+  end
+  local label = spec.name or names[1] or "function"
   local args = spec.args
   if not args then
     args = {}

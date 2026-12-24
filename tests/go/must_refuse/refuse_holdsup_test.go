@@ -95,13 +95,6 @@ var _ = holdsup.Contract(jumps, holdsup.Spec{
 	},
 })
 
-var _ = holdsup.Contract(functionValue, holdsup.Spec{
-	Inputs: holdsup.Inputs{"x": holdsup.Int(1, 5)},
-	Ensures: holdsup.Rules{
-		"true in Go": func(result int, x int) bool { return result == x+1 },
-	},
-})
-
 var _ = holdsup.Contract(overFunction, holdsup.Spec{
 	Inputs: holdsup.Inputs{"x": holdsup.Int(1, 5)},
 	Ensures: holdsup.Rules{
@@ -158,13 +151,6 @@ var _ = holdsup.Contract(selects, holdsup.Spec{
 	},
 })
 
-var _ = holdsup.Contract(overString, holdsup.Spec{
-	Inputs: holdsup.Inputs{"x": holdsup.Int(1, 5)},
-	Ensures: holdsup.Rules{
-		"true in Go": func(result int, x int) bool { return result == x+3 },
-	},
-})
-
 var _ = holdsup.Contract(cleared, holdsup.Spec{
 	Inputs: holdsup.Inputs{"x": holdsup.Int(1, 5)},
 	Ensures: holdsup.Rules{
@@ -214,20 +200,6 @@ var _ = holdsup.Contract(fused, holdsup.Spec{
 	},
 })
 
-var _ = holdsup.Contract(joined, holdsup.Spec{
-	Inputs: holdsup.Inputs{"x": holdsup.Int(1, 5)},
-	Ensures: holdsup.Rules{
-		"true in Go": func(result bool, x int) bool { return result },
-	},
-})
-
-var _ = holdsup.Contract(library, holdsup.Spec{
-	Inputs: holdsup.Inputs{"x": holdsup.Int(1, 5)},
-	Ensures: holdsup.Rules{
-		"true in Go": func(result bool, x int) bool { return result },
-	},
-})
-
 var _ = holdsup.Contract(comparesErrors, holdsup.Spec{
 	Inputs: holdsup.Inputs{"x": holdsup.Int(1, 5)},
 	Ensures: holdsup.Rules{
@@ -239,13 +211,6 @@ var _ = holdsup.Contract(unwraps, holdsup.Spec{
 	Inputs: holdsup.Inputs{"x": holdsup.Int(1, 5)},
 	Ensures: holdsup.Rules{
 		"true in Go": func(result bool, x int) bool { return result },
-	},
-})
-
-var _ = holdsup.Contract(bytesOf, holdsup.Spec{
-	Inputs: holdsup.Inputs{"on": holdsup.Any()},
-	Ensures: holdsup.Rules{
-		"true in Go": func(result int, on bool) bool { return result == 3 },
 	},
 })
 

@@ -40,6 +40,8 @@ const OPTIONS: &[&str] = &[
     "_OPENACC", "_REENTRANT", "_FORTIFY_SOURCE", "__EXCEPTIONS", "__cpp_exceptions", "__GXX_RTTI", "__cpp_rtti", "__cpp_sized", "__SHSTK", "__CET", "__INCLUDE_LEVEL",
 ];
 
+const TYPE_OF: &[&str] = &["sizeof", "typeof", "__typeof__", "__typeof", "typeof_unqual", "_Generic"];
+
 /// A file's lines without comments, and as the compiler joins them. Each has the line where it starts.
 fn whole_lines(text: &str) -> Vec<(u32, String)> {
     let mut out = vec![(1, String::new())];
@@ -129,14 +131,17 @@ fn macros<'t>(files: impl Iterator<Item = &'t Vec<(u32, String)>>) -> BTreeMap<&
 
 /// What `#if` asks for in these lines, also through macros, and where.
 fn asked<'t>(lines: &'t [(u32, String)], macros: &BTreeMap<&'t str, BTreeSet<&'t str>>) -> BTreeMap<&'t str, u32> {
-    let mut out = BTreeMap::new();
+    let (mut out, mut followed) = (BTreeMap::new(), BTreeSet::new());
     for (n, l) in lines {
-        let Some((_, rest)) = directive(l).filter(|d| d.0.starts_with("if") || d.0.starts_with("elif")) else { continue };
+        let Some((what, rest)) = directive(l).filter(|d| d.0.starts_with("if") || d.0.starts_with("elif")) else { continue };
         let mut todo: Vec<&str> = words(rest).collect();
         while let Some(w) = todo.pop() {
-            if w != "defined" && !w.starts_with("__has_") && !out.contains_key(w) {
-                out.insert(w, *n);
-                todo.extend(macros.get(w).into_iter().flatten());
+            if w != "defined" && !w.starts_with("__has_") {
+                out.entry(w).or_insert(*n);
+                // `#ifdef` only asks for the name itself.
+                if !what.ends_with("def") && followed.insert(w) {
+                    todo.extend(macros.get(w).into_iter().flatten());
+                }
             }
         }
     }
@@ -163,12 +168,27 @@ impl Own<'_> {
 
     /// The first place where two readings of one file differ.
     fn differ(&self, a: &Visit, b: &Visit) -> Option<(u32, String, String)> {
+        // `true` is an `int` in one standard of C and a `bool` in another one, which matters where only the type counts.
+        let for_type = |i: usize| {
+            let mut depth = 0;
+            for j in (0..i).rev() {
+                match a.tokens.get(j).map_or("", |t| t.1) {
+                    t if TYPE_OF.contains(&t) && depth <= 0 => return true,
+                    ")" => depth += 1,
+                    "(" => depth -= 1,
+                    ";" | "{" | "}" => return false,
+                    _ => {}
+                }
+            }
+            false
+        };
         let end = |v: &Visit| (v.tokens.last().map_or(1, |t| t.0), "nothing");
         (0..a.tokens.len().max(b.tokens.len())).find_map(|i| {
             let get = |v: &Visit| v.tokens.get(i).map_or(end(v), |t| (t.0, "")).0;
             let (x, y) = (a.tokens.get(i).map_or("", |t| self.same(t.1)), b.tokens.get(i).map_or("", |t| self.same(t.1)));
             let show = |t: &str| if t.is_empty() { "nothing".to_owned() } else { format!("`{}`", t.chars().take(40).collect::<String>().replace(self.key, "")) };
-            (x != y).then(|| (if x.is_empty() { get(b) } else { get(a) }, show(x), show(y)))
+            let odd = ["true", "false"].iter().any(|t| [a, b].iter().filter(|v| v.tokens.get(i).is_some_and(|w| w.1 == *t)).count() == 1) && for_type(i);
+            (x != y || odd).then(|| (if x.is_empty() { get(b) } else { get(a) }, show(if odd { a.tokens[i].1 } else { x }), show(if odd { b.tokens[i].1 } else { y })))
         })
     }
 
@@ -187,6 +207,11 @@ impl Own<'_> {
             let files: BTreeSet<&str> = seen.iter().map(|v| v.file.as_str()).collect();
             let raw: BTreeMap<&str, Vec<(u32, String)>> = files.iter().map(|f| (*f, self.raw(f))).collect();
             let macros = macros(raw.values());
+            for (file, lines) in &raw {
+                if let Some((part, line)) = asked(lines, &macros).into_iter().find(|(w, _)| ["HOLDSUP_H", "CONTRACT", "REQUIRES", "ENSURES"].contains(w)) {
+                    return Some(((*file).to_owned(), line, format!("an `#if` asks for `{part}`, which only a proof has, so that this file is other code without it. Put the contracts into a file of their own, and take the `#if` out")));
+                }
+            }
             // The user's own macros that have a part of a contract in them.
             let mut wraps: BTreeSet<&str> = BTreeSet::new();
             loop {
@@ -196,6 +221,15 @@ impl Own<'_> {
                 }
                 wraps.extend(more);
             }
+            // Those that lead to one part.
+            let with = |part: &str| {
+                let mut all = BTreeSet::from([part.to_owned()]);
+                while let Some(n) = macros.iter().find(|(n, body)| !all.contains(**n) && body.iter().any(|w| all.contains(*w))) {
+                    all.insert((*n.0).to_owned());
+                }
+                all
+            };
+            let (starts, rules) = (with("CONTRACT"), with("ENSURES"));
             for (file, lines) in &raw {
                 let code = || lines.iter().filter(|l| directive(&l.1).is_none());
                 if !code().any(|l| words(&l.1).any(|w| w == "CONTRACT" || wraps.contains(w))) {
@@ -230,6 +264,16 @@ impl Own<'_> {
                         if depth == 0 {
                             outer = *n;
                         }
+                    }
+                }
+                // The real program answers by name, and nobody would know which of two it means. A loop or a macro has the name only once.
+                let all: Vec<(u32, &str)> = code().flat_map(|(n, l)| tokens(l).into_iter().map(|t| (*n, t.1))).collect();
+                let (mut contract, mut names) = ("", BTreeSet::new());
+                for w in all.windows(3).filter(|w| w[1].1 == "(") {
+                    if starts.contains(w[0].1) {
+                        (contract, names) = (w[2].1, BTreeSet::new());
+                    } else if rules.contains(w[0].1) && w[2].1.starts_with('"') && !names.insert(w[2].1) {
+                        return Some(((*file).to_owned(), w[0].0, format!("two rules of `{contract}` are called `{}`. Give each its own name", w[2].1.trim_matches('"'))));
                     }
                 }
             }
@@ -281,13 +325,16 @@ impl Own<'_> {
             let tops: Vec<usize> = (0..here.len()).filter(|i| top(&here[*i]) && f.as_os_str() == here[*i].file.as_str()).collect();
             let used: Vec<&Visit> = here.iter().enumerate().filter(|(i, v)| tops.contains(i) || tops.iter().any(|t| v.inside(&here[*t], &here))).map(|v| v.1).collect();
             let full = |v: &&Visit| !v.tokens.is_empty();
-            let pairs = used.into_iter().filter(full).map(|v| (v, own.iter().collect::<Vec<_>>(), true)).chain(own.iter().filter(full).map(|v| (v, here.iter().collect(), false)));
+            // A header can have been read before. In the middle of something, it has to be there itself.
+            let inside = used.clone();
+            let there = |v: &Visit| if v.middle { inside.clone() } else { here.iter().collect() };
+            let pairs = used.iter().copied().filter(full).map(|v| (v, own.iter().collect::<Vec<_>>(), true)).chain(own.iter().filter(full).map(|v| (v, there(v), false)));
             for (v, others, proven) in pairs {
                 let others: Vec<&Visit> = others.into_iter().filter(|o| o.file == v.file).collect();
                 if others.iter().any(|o| self.differ(v, o).is_none()) {
                     continue;
                 }
-                let empty = Visit { file: v.file.clone(), within: None, tokens: vec![] };
+                let empty = Visit { file: v.file.clone(), within: None, tokens: vec![], middle: false };
                 let (line, a, b) = self.differ(v, others.iter().find(|o| full(o)).unwrap_or(&&empty)).unwrap_or_default();
                 let (a, b) = if proven { (a, b) } else { (b, a) };
                 return refused(&v.file, line, format!("this line is other code when `{}` is compiled on its own: {b} instead of {a}, which it is here, after `#include <holdsup.h>` and the other lines of the proof file. Only the one here would be checked. Let the file include what it needs, or put what it depends on into a `// holdsup:` comment, with -D, -U or -std", name(&f.display().to_string())));
@@ -296,17 +343,38 @@ impl Own<'_> {
 
         // With other options.
         let fixed = self.flags.iter().find(|f| f.starts_with("-std="));
-        let stds: &[&str] = if self.cpp { &["-std=gnu++20", "-std=gnu++23"] } else { &["-std=gnu17", "-std=gnu23"] };
+        // Each with the name that older compilers have for it.
+        let stds = if self.cpp { [("-std=gnu++20", "-std=gnu++2a"), ("-std=gnu++23", "-std=gnu++2b")] } else { [("-std=gnu17", "-std=gnu18"), ("-std=gnu23", "-std=gnu2x")] };
         let mut settings: Vec<(Vec<String>, u8)> = vec![(vec!["-DNDEBUG".into()], 0), (["-O2", "-fPIC", "-fsanitize=address"].map(str::to_owned).to_vec(), 1), (vec!["-Os".into()], 1)];
-        settings.extend(stds.iter().filter(|_| fixed.is_none()).map(|s| (vec![(*s).to_owned()], 2)));
+        let mut compared = vec![if self.cpp { "-std=gnu++17" } else { "-std=gnu11" }];
+        let mut unknown = Vec::new();
+        for (new, old) in stds.into_iter().filter(|_| fixed.is_none()) {
+            // Only whether the compiler has it. What it makes of the code comes later.
+            let mut known = None;
+            for s in [new, old] {
+                if known.is_none() && !matches!((self.read)(&sources[0], &[s.to_owned()])?, Read::NoOption) {
+                    known = Some(s);
+                }
+            }
+            match known {
+                Some(s) => {
+                    compared.push(s);
+                    settings.push((vec![s.to_owned()], 2));
+                }
+                None => unknown.push(new),
+            }
+        }
         let mut undefined: BTreeSet<String> = BTreeSet::new();
-        let mut unknown: BTreeSet<String> = BTreeSet::new();
+        let mut named = false;
         let programs: Vec<(PathBuf, String)> = [(sources[0].clone(), proof.clone())].into_iter().chain(alone).collect();
         for (f, plain) in &programs {
             let plain = self.visits(plain);
             let raw: Vec<Vec<(u32, String)>> = plain.iter().map(|v| v.file.as_str()).collect::<BTreeSet<_>>().into_iter().map(|f| self.raw(f)).collect();
             let macros = macros(raw.iter());
-            let names: BTreeSet<&str> = raw.iter().flat_map(|r| asked(r, &macros).into_keys()).collect();
+            let mut names: BTreeSet<&str> = raw.iter().flat_map(|r| asked(r, &macros).into_keys()).collect();
+            named |= raw.iter().flatten().any(|l| words(&l.1).any(|w| ["__FILE__", "__FILE_NAME__", "__BASE_FILE__"].contains(&w)));
+            // A macro can also find out what is defined without an `#if`.
+            names.extend(raw.iter().flatten().flat_map(|l| words(&l.1)).filter(|w| OPTIONS.iter().any(|o| w.starts_with(o))));
             let mut settings = settings.clone();
             let mut open: Vec<&str> = Vec::new();
             let example = names.iter().find(|n| OPTIONS.iter().any(|o| n.starts_with(o))).unwrap_or(&"__OPTIMIZE__").to_string();
@@ -322,7 +390,7 @@ impl Own<'_> {
                 let found = match t? {
                     Read::Text(t) => {
                         let other = self.visits(&t);
-                        let empty = Visit { file: String::new(), within: None, tokens: vec![] };
+                        let empty = Visit { file: String::new(), within: None, tokens: vec![], middle: false };
                         (0..plain.len().max(other.len())).find_map(|i| {
                             let (a, b) = (plain.get(i).unwrap_or(&empty), other.get(i).unwrap_or(&empty));
                             let file = if a.file.is_empty() { &b.file } else { &a.file };
@@ -330,10 +398,7 @@ impl Own<'_> {
                         })
                     }
                     Read::Not(why) => Some((f.display().to_string(), (1, "this file".to_owned(), format!("an error ({why})")))),
-                    Read::NoOption => {
-                        unknown.extend(options.iter().cloned());
-                        None
-                    }
+                    Read::NoOption => return refused(&f.display().to_string(), 1, format!("your compiler doesn't know {option}, so holdsup can't say whether this is the same code with it")),
                 };
                 let Some((file, (line, a, b))) = found else { continue };
                 let how = match sort {
@@ -358,14 +423,18 @@ impl Own<'_> {
         let mut notes = Vec::new();
         let flags = self.flags.iter().map(|f| f.replace(&format!("{}/", self.root.display()), "")).collect::<Vec<_>>().join(" ");
         notes.push(if fixed.is_some() {
-            format!("the code is compiled with `{flags}`, as the proof file says, and with no other -D or -U")
+            format!("the code is compiled with `{flags}`, as the proof file says, and with no other -D, -U or -I")
         } else {
-            let mut all = vec![if self.cpp { "-std=gnu++17" } else { "-std=gnu11" }];
-            all.extend(stds.iter().filter(|s| !unknown.contains(**s)));
-            let last = all.pop().unwrap_or_default();
-            let also = if flags.is_empty() { "with no -D or -U".to_owned() } else { format!("with `{flags}`, as the proof file says, and with no other -D or -U") };
-            format!("the code is compiled with {} or {last}, which all make the same of it, and {also}", all.join(", "))
+            let last = compared.pop().unwrap_or_default();
+            let which = if compared.is_empty() { last.to_owned() } else { format!("{} or {last}, which all make the same of it", compared.join(", ")) };
+            let also = if flags.is_empty() { "with no -D, -U or -I".to_owned() } else { format!("with `{flags}`, as the proof file says, and with no other -D, -U or -I") };
+            // The proof can travel to a machine with a newer compiler.
+            let not = if unknown.is_empty() { String::new() } else { format!(". It was not compared with {}, which the compiler here doesn't know", unknown.join(" and ")) };
+            format!("the code is compiled with {which}, and {also}{not}")
         });
+        if named {
+            notes.push("the compiler gets the same path for each file. The code has the name of a file in it, through `__FILE__`".to_owned());
+        }
         match undefined.len() {
             0 => {}
             1 => notes.push(format!("{} is not defined. The code asks for it, and can be another one with it", undefined.first().unwrap())),
@@ -390,8 +459,8 @@ mod tests {
 
     #[test]
     fn finds_what_if_asks_for() {
-        let l = whole_lines("#define FAST (__AVX2__ && LEVEL)\n#if FAST\n#elif defined X\n#endif\n#ifndef GUARD_H\n#define GUARD_H\n");
+        let l = whole_lines("#define FAST (__AVX2__ && LEVEL)\n#ifdef FAST\n#endif\n#if FAST\n#elif defined X\n#endif\n#ifndef GUARD_H\n#define GUARD_H\n#ifndef bool\n#define bool char\n#endif\n");
         let m = macros([&l].into_iter());
-        assert_eq!(asked(&l, &m).into_iter().collect::<Vec<_>>(), [("FAST", 2), ("GUARD_H", 5), ("LEVEL", 2), ("X", 3), ("__AVX2__", 2)]);
+        assert_eq!(asked(&l, &m).into_iter().collect::<Vec<_>>(), [("FAST", 2), ("GUARD_H", 7), ("LEVEL", 4), ("X", 5), ("__AVX2__", 4), ("bool", 9)]);
     }
 }

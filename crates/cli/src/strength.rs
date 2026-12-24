@@ -1,5 +1,6 @@
 //! How much does a contract notice? Plants small bugs in the model of the function, one at a time, and checks the contract again.
 
+use crate::langs::Problem;
 use crate::show::{Style, value};
 use crate::work::{Found, Settings};
 use engine::check::{breaks_on_samples, check_contract};
@@ -10,10 +11,10 @@ use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// More than this per contract takes long and says little more.
-const MOST: usize = 60;
+/// How many times the time limit for one change is there for all changes of a contract. That is a minute, if nobody asks for more.
+const PATIENCE: u32 = 20;
 
 pub struct Strength {
     pub id: String,
@@ -22,6 +23,8 @@ pub struct Strength {
     pub skipped: Option<String>,
     pub caught: usize,
     pub undecided: usize,
+    /// Changes that there was no time for.
+    pub untried: usize,
     /// Changes that make no difference for any allowed input.
     pub harmless: usize,
     pub missed: Vec<Missed>,
@@ -36,18 +39,19 @@ impl Strength {
     fn tried(&self) -> usize {
         self.caught + self.missed.len()
     }
-    /// `UNDECIDED` unless most of the changes were decided: a contract that caught 1 of 50 is not known to be strong.
+    /// `UNDECIDED` unless most of the changes were decided: a contract that caught 1 of 50 is not known to be strong. Nor is one that would
+    /// miss a change that nobody tried.
     pub fn answer(&self) -> &'static str {
         match self {
             _ if self.skipped.is_some() => "SKIPPED",
             _ if !self.missed.is_empty() => "WEAK",
-            _ if self.caught > self.undecided => "STRONG",
+            _ if self.caught > self.undecided && self.untried == 0 => "STRONG",
             _ => "UNDECIDED",
         }
     }
     pub fn to_json(&self) -> Json {
         let missed: Vec<Json> = self.missed.iter().map(|m| json!({"line": m.line, "change": m.change, "input": m.example.input, "correct": m.example.results.0, "accepted": m.example.results.1})).collect();
-        json!({"id": self.id, "function": self.function, "answer": self.answer(), "skipped": self.skipped, "caught": self.caught, "missed": missed, "undecided": self.undecided, "harmless": self.harmless})
+        json!({"id": self.id, "function": self.function, "answer": self.answer(), "skipped": self.skipped, "caught": self.caught, "missed": missed, "undecided": self.undecided, "untried": self.untried, "harmless": self.harmless})
     }
     pub fn text(&self, st: Style) -> String {
         if let Some(why) = &self.skipped {
@@ -62,7 +66,9 @@ impl Strength {
         if self.undecided > 0 {
             out += &format!(", {} undecided", self.undecided);
         }
-        if self.answer() == "UNDECIDED" {
+        if self.untried > 0 {
+            out += &format!(". There was no time for {} more, and the contract may miss those. A higher `--timeout` gives more", self.untried);
+        } else if self.answer() == "UNDECIDED" {
             out += ". That says nothing about the contract. Smaller ranges or a higher `--timeout` can help";
         }
         out.push('\n');
@@ -78,46 +84,58 @@ impl Strength {
     }
 }
 
-/// 0 only if something was measured, and all of that is strong.
-pub fn exit_code(all: &[Strength]) -> i32 {
+/// 0 only if something was measured, and all of that is strong. 3 if not all of it could be read.
+pub fn exit_code(all: &[Strength], errors: &[Problem]) -> i32 {
+    if !errors.is_empty() {
+        return 3;
+    }
     let has = |a: &str| all.iter().any(|s| s.answer() == a);
     if has("STRONG") && !has("WEAK") && !has("UNDECIDED") { 0 } else { 2 }
 }
 
-pub fn run(found: Found, set: &Settings) -> Result<Vec<Strength>, String> {
+pub fn run(found: Found, set: &Settings) -> Result<(Vec<Strength>, Vec<Problem>), String> {
     let o = Options { solver: set.solver()?, timeout: Some(set.timeout.unwrap_or(Duration::from_secs(3))), samples: 200, agreement: 1, exhaustive: 20_000, try_unread: 0 };
-    let mut out = Vec::new();
+    let (mut out, mut errors) = (Vec::new(), Vec::new());
     for (lang, files) in found {
         if lang.frontend.is_empty() {
-            out.push(Strength { id: lang.name.into(), function: String::new(), skipped: Some("holdsup can't read this language, so it can't change the code".into()), caught: 0, undecided: 0, harmless: 0, missed: vec![] });
+            out.push(Strength { id: lang.name.into(), function: String::new(), skipped: Some("holdsup can't read this language, so it can't change the code".into()), caught: 0, undecided: 0, untried: 0, harmless: 0, missed: vec![] });
             continue;
         }
         let p = lang.read(&set.root, &files, set.timeout)?;
         for i in 0..p.module.contracts.len() {
             out.push(one(&p.raw, &p.module, i, &o));
         }
+        errors.extend(p.errors);
     }
-    Ok(out)
+    Ok((out, errors))
 }
 
 fn one(raw: &Json, m: &vir::Module, index: usize, o: &Options) -> Strength {
     let c = &m.contracts[index];
-    let mut s = Strength { id: c.id.clone(), function: c.label.clone(), skipped: None, caught: 0, undecided: 0, harmless: 0, missed: vec![] };
+    let mut s = Strength { id: c.id.clone(), function: c.label.clone(), skipped: None, caught: 0, undecided: 0, untried: 0, harmless: 0, missed: vec![] };
     let holds = |v: Verdict| matches!(v, Verdict::Proven | Verdict::Bounded);
     let first = check_contract(m, c, o, &mut ModelProgram(m));
     if let Some(r) = first.iter().find(|r| !holds(r.verdict)) {
         s.skipped = Some(format!("\"{}\" is {}, so there is nothing to measure yet", r.rule, r.verdict.name()));
         return s;
     }
-    let mut changes = mutations(raw, &c.function_name);
-    let step = changes.len().div_ceil(MOST).max(1);
-    changes = changes.into_iter().step_by(step).collect();
+    let changes = mutations(raw, &c.function_name);
+    // From all parts of the code, in case there isn't time for every change.
+    let step = changes.len().div_ceil(50).max(1);
+    let changes: Vec<&Change> = (0..step).flat_map(|i| changes.iter().skip(i).step_by(step)).collect();
 
+    let begun = Instant::now();
+    let limit = o.timeout.expect("set") * PATIENCE;
     let (next, tally) = (AtomicUsize::new(0), Mutex::new(&mut s));
     std::thread::scope(|scope| {
         for _ in 0..3 {
-            scope.spawn(|| {
+            let thread = std::thread::Builder::new().stack_size(engine::STACK);
+            let work = || {
                 while let Some(ch) = changes.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if begun.elapsed() > limit {
+                        tally.lock().expect("no panic").untried += 1;
+                        continue;
+                    }
                     let result = attempt(raw, c, ch, index, o);
                     let mut s = tally.lock().expect("no panic");
                     match result {
@@ -127,11 +145,12 @@ fn one(raw: &Json, m: &vir::Module, index: usize, o: &Options) -> Strength {
                         Outcome::Missed(example) => s.missed.push(Missed { line: ch.line, change: ch.what.clone(), example }),
                     }
                 }
-            });
+            };
+            thread.spawn_scoped(scope, work).expect("the system can start a thread");
         }
     });
     s.missed.sort_by(|a, b| (a.line, &a.change).cmp(&(b.line, &b.change)));
-    if s.tried() + s.undecided == 0 {
+    if s.tried() + s.undecided + s.untried == 0 {
         s.skipped = Some("there is nothing in this function to change that would make a difference".into());
     }
     s
@@ -309,5 +328,21 @@ fn visit(j: &Json, at: String, line: u64, out: &mut Vec<Spot>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_not_tried_is_not_strong() {
+        let mut s = Strength { id: "a#f".into(), function: "f".into(), skipped: None, caught: 55, undecided: 0, untried: 0, harmless: 0, missed: vec![] };
+        assert_eq!((s.answer(), exit_code(std::slice::from_ref(&s), &[])), ("STRONG", 0));
+        s.untried = 1;
+        assert_eq!((s.answer(), s.to_json()["untried"].as_u64()), ("UNDECIDED", Some(1)));
+        let text = s.text(Style { color: false });
+        assert!(text.contains("55 of 55") && text.contains("no time for 1 more"), "{text}");
+        assert_eq!(exit_code(&[s], &[]), 2);
     }
 }

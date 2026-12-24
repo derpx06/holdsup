@@ -40,9 +40,16 @@ fn caught(x: u32) -> u32 {
     std::panic::catch_unwind(|| if x > 3 { panic!() } else { x }).unwrap_or(0)
 }
 
+#[cfg(target_arch = "x86_64")]
 fn simd(x: i32) -> i32 {
     use std::arch::x86_64::*;
     unsafe { _mm_cvtsi128_si32(_mm_sad_epu8(_mm_set_epi32(0, 0, 0, x), _mm_setzero_si128())) }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn simd(x: i32) -> i32 {
+    use std::arch::aarch64::*;
+    unsafe { vget_lane_u8::<0>(vrhadd_u8(vdup_n_u8(x as u8), vdup_n_u8(x as u8))) as i32 }
 }
 
 // Kani 0.68 calculates `%` for floats wrong.

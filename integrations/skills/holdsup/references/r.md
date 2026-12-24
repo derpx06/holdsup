@@ -24,7 +24,7 @@ For the tests, add `holdsup` and `testthat` to `Suggests` in `DESCRIPTION`, and 
 
 ```r
 # tests/testthat/test-contracts.R
-for (rule in holdsup::check_contracts("contracts")) test_that(rule$id, { expect(rule$ok, rule$message) })
+test_that("contracts", { expect_true(length(holdsup::check_contracts("contracts")) > 0) }) # stops unless every rule passes
 ```
 
 Paths start at the folder of `DESCRIPTION`. Run `testthat::test_local()` or `devtools::test()`. Don't put proof files into `tests/`: `R CMD check` would run them as tests.

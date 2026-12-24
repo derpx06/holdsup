@@ -60,6 +60,10 @@ refused function has an empty body there.
 - A stronger contract still needs approval. Asking for one review too many is better than a clever way around it.
 - For languages whose rules holdsup can't read, any edit of a proof file needs approval. A limit in another file only gets a `REVIEW` line: blocking
   each edit of the code would make people approve without reading. [What the gate can't see](CI.md#what-it-cant-see) has the details.
+- In those languages, a name in a proof file counts as known only for a reason that holds at that place. Everything else is named in the `REVIEW` line.
+  Before, holdsup guessed which words are known, and each wrong guess hid a change. A line too many costs a look, and one too few is a hole.
+- A new assumption of a proof is not in the lock, because the lock must not change when a helper does. Instead there is a `REVIEW` line if the assumption
+  is about a file that changed.
 - In TypeScript and Python, the lock keeps the text of a rule that can't be read, together with everything that it calls, and any edit of
   its proof file needs approval too.
 - The gate and the lock never use the cache.
@@ -68,6 +72,10 @@ refused function has an empty body there.
 
 - `STRONG` needs more changes that were caught than changes that stayed undecided, and none that was missed. Before, "0 of 0 caught, 8 undecided" was
   `STRONG`. Now it is `UNDECIDED`, and the exit code is 2. It is also 2 if every contract was skipped, because then nothing was measured.
+- All changes are tried, for up to 20 times the time limit of one, which is a minute per contract by default. Before, only about 60 were tried, spread over the
+  code, and nothing said so: a contract that left out one of 70 cases was `STRONG`. Trying all is better than only saying how many were tried, because
+  it finds the hole: 490 changes of a function with 70 cases took 46 seconds. If the time runs out, the result says how many are left, and it is never `STRONG`.
+- A contract that can't be read is an error, with exit code 3, as for `check`.
 
 ## The cache
 
@@ -77,6 +85,8 @@ caches made its checker accept false statements. It is in the user's cache folde
 
 ## Which files are checked
 
+- A hidden proof file that git has, and a contract in a loop or block of a file that isn't a proof file and that none mentions, get a notice and no error.
+  Both can be meant: somebody hides a file on purpose, and proof files share helpers.
 - A folder that tools write, such as `build` or `target`, is only left out next to the settings of a tool that writes it, and only if git has no
   files of it. Anywhere else it is your code. `node_modules`, `vendor` and `deps` hold other people's code and are left out even then.
   If there is a proof file in a folder that a tool wrote, in a hidden one that git has, or behind a link out of the project, the check names it.

@@ -10,7 +10,8 @@ need java javac mvn gradle
 
 REPO=${HOLDSUP_TEST_REPO:-$root/.tools/scratch/libs1/m2}
 GRADLE_USER_HOME=${GRADLE_USER_HOME:-$root/.tools/scratch/libs1/gradle}
-MAVEN_OPTS=${MAVEN_OPTS:--Xmx512m}
+# Only what Maven itself prints. The tests keep the encoding of the system, which on Windows isn't UTF-8.
+MAVEN_OPTS="${MAVEN_OPTS:--Xmx512m} -Dstdout.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8"
 export REPO GRADLE_USER_HOME MAVEN_OPTS
 # What is already in the usual repository is only read.
 maven() { mvn -B -ntp -Dmaven.repo.local="$REPO" -Dmaven.repo.local.tail="$HOME/.m2/repository" "$@"; }
