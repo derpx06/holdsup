@@ -6,11 +6,12 @@ import { fileURLToPath } from "node:url";
 import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { existsSync, realpathSync } from "node:fs";
-import { bug, GENERIC, Lowerer, ambient, isCommonJs } from "./lower.js";
+import { bug, spotOf, GENERIC, Lowerer, ambient, isCommonJs } from "./lower.js";
 import { isImport, isRequire, isWritten, Modules, WRITES } from "./modules.js";
 import { nameOf } from "./names.js";
 import { searcher } from "./search.js";
-import { BOOL, F64, INT, Refuse, fromTs, isType, only, option, parts, sameType, show, toVir, union } from "./types.js";
+import { UTF16 } from "./texts.js";
+import { BOOL, F64, INT, Refuse, TEXT, fromTs, isType, only, option, parts, sameType, show, toVir, union } from "./types.js";
 
 const LIBRARY = fileURLToPath(new URL("../index.d.ts", import.meta.url));
 const SAFE = Number.MAX_SAFE_INTEGER + 1;
@@ -69,6 +70,15 @@ class Configs {
     return near ? [near, ...this.of(file)] : [];
   }
 
+  /** The config that makes tsc turn a loop over a text into one over its UTF-16 units, if there is one for this file. Before TypeScript 6, that is what it does without a `target`. */
+  old(file) {
+    return this.about(file).find((c) => {
+      const { target, downlevelIteration } = this.read(c).options;
+      const at = target === undefined && ts.findConfigFile(dirname(c), ts.sys.fileExists, "node_modules/typescript/package.json");
+      return !downlevelIteration && (at ? parseInt(ts.readConfigFile(at, ts.sys.readFile).config?.version) < 6 : target < ts.ScriptTarget.ES2015);
+    });
+  }
+
   /** The configs that a file is built with: those that include it, starting from the nearest `tsconfig.json`. */
   of(file) {
     const near = ts.findConfigFile(dirname(file), ts.sys.fileExists);
@@ -108,7 +118,22 @@ function beside(module) {
   return { ...module, resolvedFileName: `${name}.${m}js`, extension: `.${m}js`, resolvedUsingTsExtension: false };
 }
 
-export function translate(root, files) {
+/**
+ * Reads the proof files. Where the stack runs out, all of it is read once more, with a new checker and without that place.
+ * ponytail: this takes the whole time again for each such place. Reading one contract at a time would do, if there ever are many.
+ */
+export function translate(root, files, lost = new Map()) {
+  try {
+    return readAll(root, files, lost);
+  } catch (e) {
+    const [at, why] = e?.lost ?? [];
+    if (!at || lost.has(at)) throw e;
+    lost.set(at, why);
+  }
+  return translate(root, files, lost);
+}
+
+function readAll(root, files, lost) {
   const configs = new Configs();
   const config = configs.main(root, files);
   const opts = options(config, configs);
@@ -134,6 +159,7 @@ export function translate(root, files) {
   const name = (f) => relative(root, f).split(sep).join("/");
   const lowerer = () => {
     const lw = new Lowerer(program, root, name);
+    lw.lost = lost;
     lw.modules = new Modules(program, (from, n) => find(n, from, opts).resolvedModule?.resolvedFileName, (f) => [opts, ...configs.about(f).map((c) => configs.read(c).options)]);
     return lw;
   };
@@ -144,6 +170,9 @@ export function translate(root, files) {
     program = ts.createProgram(files, opts, host, program);
   }
   const lw = lowerer();
+  // Nobody builds the proof files.
+  const old = new Map();
+  lw.old = (f) => (old.has(f) || old.set(f, /\.proof\.[cm]?[jt]sx?$/.test(f) ? undefined : configs.old(f)), old.get(f) && name(old.get(f)));
   // A package can have a tsconfig of its own, by which the same import leads somewhere else when the package is built.
   lw.elsewhere = (from, specifier, to) => {
     for (const near of configs.of(from)) {
@@ -234,13 +263,17 @@ export function translate(root, files) {
       reader.errors.push({ file: name(f), line: 1, message: "the file can't be read" });
       continue;
     }
+    if (lost.has(spotOf(source))) {
+      reader.error(source, lost.get(spotOf(source)));
+      continue;
+    }
     const before = reader.contracts.length;
     try {
       const ids = reader.file(source);
       if (ids) manifest[f] = ids;
     } catch (e) {
       reader.contracts.length = before;
-      reader.error(source, bug(e));
+      reader.error(source, bug(e, source));
     }
   }
   // A proof file can load others, and what they declare is in none of the results.
@@ -293,7 +326,10 @@ function edited(text, changes) {
 /** The pieces of some code, without its layout and comments, so that only a real change shows. */
 function tokens(node) {
   const parts = node.getChildren().filter((n) => !ts.isJSDoc(n));
-  return parts.length ? parts.flatMap(tokens) : [node.getText()].filter(Boolean);
+  const all = parts.length ? parts.flatMap(tokens) : [node.getText()].filter(Boolean);
+  // The `;` that JavaScript adds itself. The parser knows where.
+  const ends = ts.isVariableStatement(node) || ts.isExpressionStatement(node) || ts.isReturnStatement(node) || ts.isThrowStatement(node) || ts.isBreakStatement(node) || ts.isContinueStatement(node);
+  return ends && all.at(-1) !== ";" ? [...all, ";"] : all;
 }
 const code = (node) => tokens(node).reduce((all, t, i, ts) => all + (/^[)\],;.]$/.test(t) || /^[[(.]$/.test(ts[i - 1]) || (t === "(" && /[\w$]$/.test(all)) ? "" : " ") + t);
 
@@ -413,9 +449,11 @@ class Reader {
 
   /** The types of a contract's inputs, or nothing if it is written wrongly, which is reported later. */
   types(call) {
+    if (this.lw.lost.has(spotOf(call))) return [];
     try {
       return [...this.fields(this.fields(call.arguments[1]).get("inputs")).values()].map((d) => this.domain(d).t);
-    } catch {
+    } catch (e) {
+      bug(e, call);
       return [];
     }
   }
@@ -459,9 +497,10 @@ class Reader {
         continue;
       }
       try {
+        if (this.lw.lost.has(spotOf(call))) throw new Mistake(call, this.lw.lost.get(spotOf(call)));
         this.contracts.push(this.contract(call, id));
       } catch (e) {
-        this.error(e.node ?? call, e instanceof Mistake || e instanceof Refuse ? e.message : bug(e));
+        this.error(e.node ?? call, e instanceof Mistake || e instanceof Refuse ? e.message : bug(e, call));
       }
     }
     // An import that fails leaves every type in the file unknown.
@@ -538,6 +577,7 @@ class Reader {
       target: this.declared(fn),
       ...at,
       inputs: inputs.map(([n, d]) => [n, d.vir]),
+      ...this.borrowed(parts.get("inputs")),
       requires: group("requires", false),
       ensures,
       may_fail: parts.has("mayThrow") ? rule("mayThrow", "mayThrow", parts.get("mayThrow"), false) : null,
@@ -589,7 +629,7 @@ class Reader {
     const files = new Map(this.lw.functions.map((f) => [f.name, f.file]));
     const texts = new Map(this.program.getSourceFiles().map((f) => [name(f.fileName), f.text]));
     const folder = (c) => dirname(resolve(root, c.file));
-    const search = searcher([...new Set(this.contracts.map(folder))], this.program.getSourceFiles().map((f) => f.fileName));
+    const search = searcher([...new Set(this.contracts.map(folder))], this.program.getSourceFiles().map((f) => f.fileName), [...this.lw.notes.values()].flatMap((n) => [...n.builtins]));
     const calls = (e) => (typeof e !== "object" || e === null ? [] : [...(typeof e.call === "string" ? [e.call] : []), ...Object.values(e).flatMap(calls)]);
     const about = (c) => {
       const reached = new Set([c.id, c.function, ...[...c.requires, ...c.ensures, c.may_fail].filter(Boolean).map((r) => r.function)]);
@@ -597,6 +637,8 @@ class Reader {
       const noted = (kind) => new Set([...reached].flatMap((f) => [...(this.lw.notes.get(f)?.[kind] ?? [])]).sort());
       const all = noted("said");
       const builtins = [...noted("builtins")];
+      // A file can work out a value with such a loop while it loads.
+      for (const by of new Set([...reached].flatMap((f) => (files.has(f) ? [this.lw.old(resolve(root, files.get(f)))] : [])))) if (by) all.add(`the code does what it says, although ${by} makes tsc turn it into ES5`);
       const looked = noted("looked");
       /** Whether the proof uses this built-in, or can find it in the prototype where something is missing. */
       const uses = (full) => {
@@ -604,7 +646,10 @@ class Reader {
         if (/^\d+$/.test(n)) return looked.has("#") || looked.has("*");
         if (of === "Object") return looked.has(n) || looked.has("*");
         // Methods that make an array ask it for this.
-        if (full === "Array.prototype.constructor") return builtins.some((b) => /^Array\.prototype\.(concat|filter|map|slice|splice)$/.test(b));
+        if (full === "Array.prototype.constructor" || full === "Array[Symbol.species]") return builtins.some((b) => /^Array\.prototype\.(concat|filter|map|slice|splice)$/.test(b));
+        if (/\.prototype\[Symbol\.isConcatSpreadable\]$/.test(full)) return builtins.includes("Array.prototype.concat");
+        // A text has no such method of its own, so the one of all objects would count.
+        full = full.replace(/^Object(?=\.prototype\[Symbol\.(replace|split)\]$)/, "String");
         return builtins.some((b) => b === full || (b.startsWith(`${full}.`) && !b.startsWith(`${full}.prototype`)));
       };
       const read = [c.file, ...[...reached].map((f) => files.get(f))].map((f) => texts.get(f) ?? "");
@@ -622,7 +667,7 @@ class Reader {
         } else if (what === undefined) all.add(`the built-ins are those of Node.js, although ${at} can replace some`);
         else if (parts.has(what) || read.some((t) => new RegExp(`(?<![\\w$])${what.replace(/[^\w]/g, "\\$&")}(?![\\w$])`).test(t))) all.add(`the built-in \`${what}\` is the one of Node.js, although ${at} can replace it`);
       }
-      if (builtins.length) all.add(`nobody replaces the built-ins of JavaScript: ${builtins.join(", ")}`);
+      if (builtins.length) all.add(`nobody replaces the built-ins of JavaScript: ${builtins.map((b) => (b.endsWith("[Symbol.iterator]") ? `${b} and the \`next\` of what it makes` : b)).join(", ")}`);
       const by = new Map();
       for (const [file, n] of [...noted("kept")].map((k) => k.split("\0"))) by.set(file, [...(by.get(file) ?? []), n]);
       if (by.size) all.add(`nobody changes these while the program runs: ${[...by].map(([file, names]) => `${names.join(", ")} (${file})`).join(", ")}`);
@@ -643,17 +688,76 @@ class Reader {
   unread() {
     const functions = new Map(this.lw.functions.map((f) => [f.name, f.body]));
     for (const r of this.lw.refusals) functions.delete(r.function);
+    // The values that a function takes from the code are in its logic as they are now.
+    for (const f of this.lw.functions) {
+      const fn = this.lw.codes.get(f.name);
+      if (!fn) continue;
+      try {
+        const reads = this.once("reads", fn, () => this.borrowed(fn, false).own);
+        if (reads !== undefined) f.reads = reads;
+      } catch (e) {
+        this.error(fn, bug(e));
+      }
+    }
     const names = new Set();
     const open = (e) => typeof e === "object" && e !== null && ("gap" in e || (typeof e.call === "string" && missing(e.call)) || Object.values(e).some(open));
     const missing = (name) => !names.has(name) && (names.add(name), !functions.has(name) || open(functions.get(name)));
     for (const [rule, node] of this.rules) {
       names.clear();
       try {
+        Object.assign(rule, this.borrowed(node));
         if (missing(rule.function)) rule.source = this.source(node);
       } catch (e) {
         this.error(node, bug(e));
       }
     }
+    // For the gate: where it can't read a rule, it compares the proof file, and comments are no part of that.
+    for (const c of this.contracts) {
+      const found = this.rules.find(([r]) => r.source !== undefined && (c.may_fail === r || c.ensures.includes(r) || c.requires.includes(r)));
+      if (found) c.proof = code(found[1].getSourceFile());
+    }
+  }
+
+  /**
+   * What a rule takes from other files of the project, apart from calls of functions, and the code in its own file that does so. The logic of the
+   * rule has those values as they are now, so the gate has to know that they can change. Without `follow`, values in the same file count as well.
+   */
+  borrowed(rule, follow = true) {
+    const { checker } = this.lw;
+    const here = rule.getSourceFile();
+    const uses = new Set();
+    const seen = new Set([rule]);
+    const own = [];
+    for (const node of seen) {
+      own.push(code(node));
+      for (const n of this.leads(node)) {
+        if (!ts.isIdentifier(n)) continue;
+        let symbol = this.named(n);
+        const by = symbol && symbol.flags & ts.SymbolFlags.Alias && symbol.declarations?.[0];
+        if (by) symbol = checker.getAliasedSymbol(symbol);
+        // Nobody knows what this is. It can come from a file without types.
+        if (by && !symbol.declarations?.length) uses.add(n.text);
+        for (const d of symbol?.declarations ?? []) {
+          const file = d.getSourceFile();
+          if (this.program.isSourceFileDefaultLibrary(file) || file.fileName === LIBRARY || /[\\/]node_modules[\\/]/.test(file.fileName)) continue;
+          const name = `${this.lw.relative(file.fileName)}#${ts.isSourceFile(d) ? "*" : symbol.name}`;
+          if (ts.isSourceFile(d)) {
+            // `rates.vip` leads to `vip`, but not in JSON.
+            if (!ts.isPropertyAccessExpression(n.parent) || symbol.exports?.has("export=") || file.fileName.endsWith(".json")) uses.add(name);
+            continue;
+          }
+          let top = d;
+          while (!ts.isSourceFile(top.parent)) top = top.parent;
+          const value = ts.isVariableDeclaration(d) && d.initializer && ts.skipOuterExpressions(d.initializer);
+          // Something inside of a function or an object is reached through that. A part of a pattern is a value, too.
+          const outer = ts.findAncestor(d.parent, (p) => ts.isFunctionLike(p) || ts.isClassLike(p) || ts.isObjectLiteralExpression(p) || ts.isInterfaceDeclaration(p) || ts.isTypeLiteralNode(p));
+          if (outer && (!ts.isBindingElement(d) || (!follow && ts.findAncestor(d, (p) => p === rule)))) continue;
+          if (file === here && follow) seen.has(top) || ts.findAncestor(rule, (p) => p === top) || seen.add(top);
+          else if (!ts.isFunctionLike(d) && !(value && ts.isFunctionLike(value)) && !isType(d)) uses.add(name);
+        }
+      }
+    }
+    return uses.size ? { uses: [...uses].sort(), own: own.join("\n").replace(/\r\n?/g, "\n") } : {};
   }
 
   /** The code of a rule and of everything in the project that it reaches by name. */
@@ -781,6 +885,8 @@ class Reader {
   }
 
   fields(node) {
+    // `{ max: 3 } as any` is the same object.
+    node = ts.skipOuterExpressions(node);
     if (!ts.isObjectLiteralExpression(node)) throw new Mistake(node, "write this in place, as `{ name: value }`");
     const out = new Map();
     for (const p of node.properties) {
@@ -905,6 +1011,23 @@ class Reader {
         if (bad >= 0 || !values.length) throw new Mistake(args[bad] ?? node, "`oneOf` takes one or more strings, or one number or boolean, written out");
         const names = [...new Set(texts)].sort();
         return { t: { k: "enum", values: names }, vir: { union_of: names.map((n) => [nameOf(n), { unit_any: true }]) } };
+      }
+      case "texts": {
+        const parts = args[0] ? this.fields(args[0]) : new Map();
+        const other = [...parts.keys()].find((k) => !["min", "max", "first", "last"].includes(k));
+        if (!parts.has("max") || other) throw new Mistake(node, `\`texts\` takes the greatest length, and if you want also the smallest one and which characters, as in \`texts({ max: 20, min: 1, first: " ", last: "~" })\`${other ? `. It doesn't know \`${other}\`` : ""}`);
+        const size = (k, other) => (parts.has(k) ? this.constant(parts.get(k)) : other);
+        const [min, max] = [size("min", 0), size("max")];
+        if (![min, max].every((x) => Number.isInteger(x) && x >= 0 && x <= 1000)) throw new Mistake(node, "the length of texts must be a whole number from 0 to 1000");
+        const end = (k, other) => {
+          const v = parts.has(k) && this.origin(parts.get(k));
+          if (!v) return other;
+          if (!ts.isStringLiteralLike(v) || v.text.length !== 1) throw new Mistake(parts.get(k), `\`${k}\` must be a string with one UTF-16 unit, written out, such as \`"~"\` or \`"\\uffff"\`. A character above U+FFFF has two`);
+          return String(v.text.charCodeAt(0));
+        };
+        const ends = [end("first", "0"), end("last", "65535")];
+        if (Number(ends[0]) > Number(ends[1])) throw new Mistake(node, "`first` comes after `last`, so no character would be allowed");
+        return { t: TEXT, vir: { array_of: { int_range: ends }, min, max, text: UTF16 }, longest: max };
       }
       case "array": {
         const item = this.domain(args[0]);

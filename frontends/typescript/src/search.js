@@ -13,11 +13,15 @@ const NAME = new RegExp(`^(${NAMES})$`);
 const GLOBAL = /^(globalThis|global|window|self)$/;
 /** The names that these have by themselves. */
 const OWN = new Set(NAMES.split("|").map((n) => globalThis[n]).filter(Boolean).flatMap((o) => [o, o.prototype ?? {}]).flatMap(Object.getOwnPropertyNames));
-/** The names in `globalThis` that are searched for. */
-const WHOLE = new Set([...NAMES.split("|"), "isNaN", "isFinite"]);
-const ANY = [...WHOLE].join("|");
+/** The names in `globalThis` that are searched for: these, and each function there that the proofs use, such as `parseInt`. */
+let WHOLE;
 /** What a file has to have in it before it is worth reading: one of these for something else than to call it or its methods, or as in `.filter(Boolean)`. */
-const HINT = new RegExp(`(?<!\\.\\w+\\((?=\\w+\\)))\\b(${ANY})\\b(?!\\s*(\\(|<|\\??\\.\\s*\\w+\\s*\\())|\\b(globalThis|global|window|self)\\b(?!\\s*\\??\\.\\s*(?!(${ANY})\\b)\\w)|\\b(__proto__|stubGlobal|constructor\\s*\\.\\s*prototype)\\b`);
+let HINT;
+function searchFor(used) {
+  WHOLE = new Set([...NAMES.split("|"), ...used.filter((n) => typeof globalThis[n] === "function")]);
+  const any = [...WHOLE].join("|");
+  HINT = new RegExp(`(?<!\\.\\w+\\((?=\\w+\\)))\\b(${any})\\b(?!\\s*(\\(|<|\\??\\.\\s*\\w+\\s*\\())|\\b(globalThis|global|window|self)\\b(?!\\s*\\??\\.\\s*(?!(${any})\\b)\\w)|\\b(__proto__|stubGlobal|constructor\\s*\\.\\s*prototype)\\b`);
+}
 /** Functions that only look at the object that they get. */
 const LOOKS = /^(Object|Reflect)\.(create|getPrototypeOf|getOwnPropertyNames|getOwnPropertyDescriptors?|getOwnPropertySymbols|ownKeys|keys|values|entries|hasOwn|has|get|is|isFrozen|freeze|seal|preventExtensions)$/;
 // ponytail: a project that takes longer to search than this is only searched in part, and the results say so. An index of names would do.
@@ -34,8 +38,8 @@ const bare = (n) => {
 };
 /** The name in `o.name` or `o["name"]`, if it is written out. */
 const member = (n) => (ts.isPropertyAccessExpression(n) ? n.name.text : textOf(n.argumentExpression));
-/** A name that is written out, or the one symbol that code uses without naming it. */
-const textOf = (n) => (!n ? undefined : ts.isStringLiteralLike(n) || ts.isNumericLiteral(n) ? n.text : n.getText() === "Symbol.iterator" ? "[Symbol.iterator]" : undefined);
+/** A name that is written out, or a symbol of the language, which code uses without naming it. */
+const textOf = (n) => (!n ? undefined : ts.isStringLiteralLike(n) || ts.isNumericLiteral(n) ? n.text : /^Symbol\.[a-z]\w*$/.test(n.getText()) ? `[${n.getText()}]` : undefined);
 /** Which names matter in the prototype of this one. Every object would get what is new in the one of `Object`. */
 const prototypeOf = (e) => (/^(\w+\.)?Object$/.test(e.getText()) ? { has: () => true } : OWN);
 const isAccess = (n) => ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n);
@@ -168,9 +172,11 @@ function places(file) {
 
 /**
  * Searches the package that a folder is in. Gives a place for each built-in that its code can replace, and whether it was too much to look at.
- * `proofs` are all folders with proof files, and `files` is what those load. Both come first, however long that takes.
+ * `proofs` are all folders with proof files, and `files` is what those load. Both come first, however long that takes. `used` are the built-ins that
+ * the proofs use.
  */
-export function searcher(proofs, files) {
+export function searcher(proofs, files, used) {
+  searchFor(used);
   const end = Date.now() + TIME;
   const done = new Map();
   const topOf = (folder) => {

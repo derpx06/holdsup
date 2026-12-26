@@ -42,6 +42,25 @@ contract(max, { inputs: { a: n, b: n }, ensures: { "wrong": (r) => r > 0 } });
     assert!(r[4]["skipped"].is_string());
 }
 
+/// People see texts, and the JSON has the numbers of their characters.
+#[test]
+fn texts_are_shown_as_texts() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strength-texts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pyproject.toml"), "").unwrap();
+    std::fs::write(dir.join("label.py"), "def label(name):\n    return \"<\" + name + \">\"\n").unwrap();
+    std::fs::write(dir.join("label_proof.py"), "from holdsup import contract, texts\nfrom label import label\n\ncontract(label, inputs={\"name\": texts(max=2)}, ensures={\"a text\": lambda result: result != \"\"})\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&dir).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let text = run(&["strength", "label_proof.py"]);
+    assert!(text.contains("name: \"") && text.contains("\"<") && !text.contains("[60"), "{text}");
+    let j: Json = serde_json::from_str(&run(&["strength", "--json", "label_proof.py"])).unwrap();
+    let missed = &j["results"][0]["missed"][0];
+    assert!(missed["input"]["name"].is_array() && missed["correct"][0] == 60, "{missed}");
+}
+
 /// Nothing was caught here, so nothing is strong.
 #[test]
 fn undecided_is_not_strong() {
@@ -98,4 +117,22 @@ fn a_hole_in_a_long_function_is_found() {
     let r = &j["results"][0];
     assert_ne!(r["answer"], "STRONG", "{r}");
     assert!(r["untried"].as_u64().unwrap() > 0 || !r["missed"].as_array().unwrap().is_empty(), "{r}");
+}
+
+/// Mistakes are only planted in the code of the project, and not in what stands for `trim` and the like.
+#[test]
+fn nothing_is_planted_in_what_comes_with_the_language() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strength-built-in");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pyproject.toml"), "").unwrap();
+    std::fs::write(dir.join("c.ts"), "export function clean(code: string): string {\n  return code.trim();\n}\n").unwrap();
+    std::fs::write(dir.join("c.proof.ts"), "import { contract, texts } from \"holdsup\";\nimport { clean } from \"./c\";\ncontract(clean, { inputs: { code: texts({ max: 3, first: \" \", last: \"~\" }) }, ensures: { \"short\": (r, { code }) => r.length <= code.length } });\n").unwrap();
+    std::fs::write(dir.join("s.py"), "def clean(sku):\n    return sku.strip().upper()\n").unwrap();
+    std::fs::write(dir.join("s_proof.py"), "from holdsup import contract, texts\nfrom s import clean\n\ncontract(clean, inputs={\"sku\": texts(max=3, last=\"\\x7f\")}, ensures={\"short\": lambda result, sku: len(result) <= len(sku)})\n").unwrap();
+    for proof in ["c.proof.ts", "s_proof.py"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&dir).args(["strength", "--json", proof]).output().unwrap();
+        let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        let r = &j["results"][0];
+        assert!(r["skipped"].as_str().is_some_and(|s| s.starts_with("there is nothing in this function to change")), "{proof}: {r}");
+    }
 }

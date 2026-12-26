@@ -21,7 +21,17 @@ export XDG_CACHE_HOME="$dir/cache"
 cd "$dir"
 echo '{"name": "shop", "private": true}' > package.json
 # npm goes on without the other systems' engines, which aren't published.
-npm install --silent --no-audit --no-fund --ignore-scripts "$library" "$engine" vitest@4 jest@30
+add() {
+  npm install --loglevel=error --no-audit --no-fund --ignore-scripts "$@" && return
+  # npm only says where it failed in its log.
+  echo "FAIL  npm $(npm --version) with Node $(node --version) can't install $*"
+  log=$(ls -t "$(npm config get cache)"/_logs/*-debug-0.log | head -20 | while read -r f; do if grep -q 'verbose stack' "$f"; then echo "$f"; break; fi; done)
+  grep -E 'verbose stack|warn|http fetch .* (4|5)[0-9][0-9] ' "$log" | tail -25
+  exit 1
+}
+add "$library" "$engine"
+# npm 10 crashes when it looks for the peers of Vitest 4, also without holdsup: "Cannot read properties of null (reading 'edgesOut')".
+add --legacy-peer-deps vitest@4 jest@30
 
 # project BODY EXTENSION
 project() {
@@ -53,6 +63,7 @@ expect() {
     # shellcheck disable=SC2086
     if out=$($with 2>&1); then got=pass; else got=fail; fi
     set +f
+    out=$(printf '%s\n' "$out" | sed 's/\\#/#/g')
     runner=${with#npx } runner=${runner%% *}
     [ "$2" = fail ] && text=$3 || text=
     case $got-$out in
@@ -85,6 +96,7 @@ expect "no contracts at all fails" fail 'there are no proof files in' ''
 elsewhere() {
   name=$1 text=$2; shift 2
   if out=$("$@" 2>&1); then got=pass; else got=fail; fi
+  out=$(printf '%s\n' "$out" | sed -e 's/\\#/#/g' -e "s/\\\\'/'/g")  # Node.js 22 writes `#` and `'` with a `\` in front.
   case $got-$out in "fail-"*"$text"*) echo "ok: $name" ;; *) echo "WRONG: $name: $got, but expected '$text'"; echo "$out"; exit 1 ;; esac
 }
 project 'return Math.max(0, price - cut);' ts
@@ -99,12 +111,12 @@ printf 'import { vi } from "vitest";\nimport { checkContracts } from "holdsup/vi
 elsewhere "a mock in Vitest" 'the tests in this file get a mock instead' npx vitest run mock.test.mjs
 printf 'module.exports = { process: (text) => ({ code: require("typescript").transpileModule(text, { compilerOptions: { module: 1, target: 9 } }).outputText }) };\n' > transform.cjs
 printf 'const base = { rootDir: ".", testMatch: ["**/jest.test.cjs"], transform: { "[.]ts$": "<rootDir>/transform.cjs" } };\nmodule.exports = { ...base, ...JSON.parse(process.env.MORE ?? "{}") };\n' > jest.config.cjs
-MORE='{ "moduleNameMapper": { "^.*/shop$": "<rootDir>/src/broken.ts" } }' elsewhere "moduleNameMapper in Jest" "$other" npx jest
+elsewhere "moduleNameMapper in Jest" "$other" env MORE='{ "moduleNameMapper": { "^.*/shop$": "<rootDir>/src/broken.ts" } }' npx jest
 printf 'const { checkContracts } = require("holdsup/jest");\njest.mock("./src/shop");\ncheckContracts("src");\n' > mock.test.cjs
-MORE='{ "testMatch": ["**/mock.test.cjs"] }' elsewhere "a mock in Jest" 'the tests in this file get a mock instead' npx jest
+elsewhere "a mock in Jest" 'the tests in this file get a mock instead' env MORE='{ "testMatch": ["**/mock.test.cjs"] }' npx jest
 printf 'const { checkContracts } = require("holdsup/jest");\ntest("another", () => {});\ncheckContracts("src");\n' > auto.test.cjs
-MORE='{ "testMatch": ["**/auto.test.cjs"], "automock": true }' elsewhere "automock in Jest" '`checkContracts` never ran' npx jest
-MORE='{ "testMatch": ["**/auto.test.cjs"], "automock": true, "unmockedModulePathPatterns": ["/node_modules/holdsup/"] }' elsewhere "automock in Jest, but not of holdsup" 'the tests in this file get a mock instead' npx jest
+elsewhere "automock in Jest" '`checkContracts` never ran' env MORE='{ "testMatch": ["**/auto.test.cjs"], "automock": true }' npx jest
+elsewhere "automock in Jest, but not of holdsup" 'the tests in this file get a mock instead' env MORE='{ "testMatch": ["**/auto.test.cjs"], "automock": true, "unmockedModulePathPatterns": ["/node_modules/holdsup/"] }' npx jest
 # Jest takes what `__mocks__` has for a package without being told to.
 mkdir -p packages/rate __mocks__ && ln -s ../packages/rate node_modules/rate
 printf '{ "name": "rate", "version": "1.0.0", "main": "index.ts" }' > packages/rate/package.json
@@ -139,7 +151,7 @@ late() {
   printf 'import { afterAll, beforeAll, test } from "vitest";\nimport { checkContracts } from "holdsup/vitest";\n%s\n' "$2" > late.test.mjs
   printf 'const { checkContracts } = require("holdsup/jest");\n%s\n' "$2" > late.test.cjs
   elsewhere "$1 (Vitest)" 'never ran, or ran when it was too late' npx vitest run late.test.mjs
-  MORE='{ "testMatch": ["**/late.test.cjs"] }' elsewhere "$1 (Jest)" 'checkContracts' npx jest
+  elsewhere "$1 (Jest)" 'checkContracts' env MORE='{ "testMatch": ["**/late.test.cjs"] }' npx jest
   # Node's test runner takes tests at any time, also from a hook.
   [ "${3-}" != node ] || elsewhere "$1 (node)" 'never ran, or ran when it was too late' node --test late.node.mjs
 }
@@ -159,11 +171,56 @@ printf 'import { test, vi } from "vitest";\nimport { checkContracts } from "hold
 elsewhere "a later mock in Vitest" 'the tests in this file get a mock instead' npx vitest run mock.test.mjs
 for by in 'jest.resetModules();' 'jest.isolateModules(() => require("./src/shop"));'; do
   printf 'const { checkContracts } = require("holdsup/jest");\ncheckContracts("src");\ntest("x", () => {\n  jest.doMock("./src/shop", () => ({ off: () => -1 }));\n  %s\n});\n' "$by" > mock.test.cjs
-  MORE='{ "testMatch": ["**/mock.test.cjs"] }' elsewhere "a later mock in Jest, $by" 'the tests in this file get a mock instead' npx jest
+  elsewhere "a later mock in Jest, $by" 'the tests in this file get a mock instead' env MORE='{ "testMatch": ["**/mock.test.cjs"] }' npx jest
 done
 printf 'import { mock, test } from "node:test";\nimport { checkContracts } from "holdsup/node";\ncheckContracts("src");\ntest("x", () => {\n  mock.module("./src/shop.ts", { namedExports: { off: () => -1 } });\n});\n' > mock.node.mjs
 elsewhere "a mock in Node" 'the tests in this file get a mock instead' node --experimental-test-module-mocks --test mock.node.mjs
 rm ./mock.node.mjs
+# Node.js says what has failed when all is done, and this ends the program before that.
+printf 'export function off(price: number, cut: number): number {\n  return price - cut;\n}\n' > src/shop.ts
+for by in 'after(() => process.exit());' 'after(() => process.exit(0));' 'test("last", () => process.exit(0));' 'test("a server", () => { setTimeout(() => process.exit(0), 1); });'; do
+  printf 'import { after, test } from "node:test";\nimport { checkContracts } from "holdsup/node";\ncheckContracts("src");\n%s\n' "$by" > exit.node.mjs
+  elsewhere "an early end in Node, $by" 'something called `process.exit()`' node --test exit.node.mjs
+done
+for by in 'afterAll(() => process.exit());' 'test("last", () => process.exit(0));'; do
+  printf 'const { checkContracts } = require("holdsup/jest");\ncheckContracts("src");\n%s\n' "$by" > exit.test.cjs
+  elsewhere "an early end in Jest, $by" 'a test called `process.exit()`' env MORE='{ "testMatch": ["**/exit.test.cjs"] }' npx jest -i
+done
+rm ./exit.test.cjs
+# Node's tests also run there, but the other test runner doesn't hear of them.
+printf 'import { checkContracts } from "holdsup/node";\nimport { test } from "vitest";\ntest("x", () => {});\ncheckContracts("src");\n' > other.test.mjs
+elsewhere "the import for Node in Vitest" 'Import `checkContracts` from "holdsup/vitest"' npx vitest run other.test.mjs
+rm ./other.test.mjs
+# While a test waits for a timer like this one, Node.js says that it is about to end, and then goes on.
+printf 'import { test } from "node:test";\nimport { setTimeout as sleep } from "node:timers/promises";\nimport { checkContracts } from "holdsup/node";\ntest("waits", () => sleep(50, undefined, { ref: false }));\ntest("ends", () => process.exit(0));\ncheckContracts("src");\n' > exit.node.mjs
+# Some versions of Node.js don't wait there, and cancel the tests before anything calls `process.exit()`.
+printf 'import { test } from "node:test";\nimport { setTimeout as sleep } from "node:timers/promises";\ntest("waits", () => sleep(50, undefined, { ref: false }));\n' > probe.node.mjs
+early='something called `process.exit()`'
+case $(node --test probe.node.mjs 2>&1) in *"Promise resolution is still pending"*) early='Promise resolution is still pending' ;; esac
+rm ./probe.node.mjs
+elsewhere "an early end in Node after a quiet timer" "$early" node --test exit.node.mjs
+# With this option, Node.js takes a rule that failed for another one that passed.
+if [ "$(node -p 'process.allowedNodeEnvironmentFlags.has("--test-rerun-failures")')" = true ]; then
+  printf 'import { checkContracts } from "holdsup/node";\ncheckContracts("src");\n' > exit.node.mjs
+  for i in 1 2 3; do elsewhere "running only what failed in Node, $i" 'BROKEN: off(' node --test --test-rerun-failures=state.json exit.node.mjs; done
+  printf 'import { run } from "node:test";\nlet bad = 0;\nconst all = run({ files: ["exit.node.mjs"], isolation: "none", rerunFailuresFilePath: "other.json" });\nall.on("test:fail", (t) => { bad = 1; console.log(t.details.error.cause?.message ?? t.details.error.message); });\nall.on("end", () => (process.exitCode ||= bad));\nall.resume();\n' > own.mjs
+  for i in 1 2 3; do elsewhere "running only what failed in Node with \`run\`, $i" 'BROKEN: off(' node own.mjs; done
+  rm ./own.mjs
+fi
+# Who asks for another test by its name only gets that one.
+printf 'import { test } from "node:test";\nimport { checkContracts } from "holdsup/node";\ncheckContracts("src");\ntest("mine", () => {});\n' > exit.node.mjs
+out=$(node --test --test-name-pattern=mine exit.node.mjs 2>&1) && echo "ok: one test by its name" || { echo "WRONG: one test by its name"; echo "$out"; exit 1; }
+project 'return Math.max(0, price - cut);' ts
+printf 'import { after, test } from "node:test";\nimport { checkContracts } from "holdsup/node";\ncheckContracts("src");\nafter(() => process.exit());\n' > exit.node.mjs
+printf 'const { checkContracts } = require("holdsup/jest");\ncheckContracts("src");\nafterAll(() => process.exit());\n' > exit.test.cjs
+out=$(MORE='{ "testMatch": ["**/exit.test.cjs"] }' npx jest -i 2>&1) && echo "ok: an early end in Jest when all is fine" || { echo "WRONG: an early end in Jest when all is fine"; echo "$out"; exit 1; }
+rm ./exit.test.cjs
+out=$(node --test exit.node.mjs 2>&1) && echo "ok: an early end when all is fine" || { echo "WRONG: an early end when all is fine"; echo "$out"; exit 1; }
+if [ "$(node -p 'process.allowedNodeEnvironmentFlags.has("--test-rerun-failures")')" = true ]; then
+  printf 'import { checkContracts } from "holdsup/node";\ncheckContracts("src");\ncheckContracts("nope");\n' > exit.node.mjs
+  for i in 1 2 3; do elsewhere "a check that can't be done, and running only what failed in Node, $i" './nope' node --test --test-rerun-failures=third.json exit.node.mjs; done
+fi
+rm ./exit.node.mjs
 # In a repository with several projects, a path counts from the one that the test belongs to. The code of the outer one holds, and that of the inner one doesn't.
 mkdir -p packages/a/test && cp -r src packages/a/src
 printf 'export function off(price: number, cut: number): number {\n  return price - cut;\n}\n' > packages/a/src/shop.ts
@@ -175,23 +232,38 @@ printf 'export default { test: { projects: ["packages/*"] } };\n' > projects.con
 printf 'module.exports = { projects: [{ rootDir: `${__dirname}/packages/a`, testMatch: ["**/a.test.cjs"], transform: { "[.]ts$": "<rootDir>/../../transform.cjs" } }] };\n' > projects.config.cjs
 # One process for the test files of two projects: the first one holds, and the second one doesn't.
 printf 'import { checkContracts } from "holdsup/node";\ncheckContracts("src");\n' > node.test.mjs
-elsewhere "two projects in one process" "packages/a/src/shop.proof.ts#off" node --test --test-isolation=none node.test.mjs packages/a/test/a.node.mjs
+# Node.js 22 has another name for it.
+alone=--test-isolation=none; node $alone -e 0 2>/dev/null || alone=--experimental-test-isolation=none
+elsewhere "two projects in one process" "packages/a/src/shop.proof.ts#off" node --test $alone node.test.mjs packages/a/test/a.node.mjs
+printf 'import { test } from "node:test";\nimport { check } from "holdsup/testing";\ntest("x", () => { check("src"); });\n' > packages/a/test/plain.node.mjs
+elsewhere "check() in another project" 'BROKEN: off(' node --test packages/a/test/plain.node.mjs
+printf 'const { check } = require("holdsup/testing");\nrequire("node:test").test("x", () => { check("src"); });\n' > packages/a/test/plain.node.cjs
+elsewhere "check() in another project, CommonJS" 'BROKEN: off(' node --test packages/a/test/plain.node.cjs
+rm ./packages/a/test/plain.node.mjs ./packages/a/test/plain.node.cjs
+printf 'import { test } from "node:test";\nimport { check } from "holdsup/testing";\ntest("x", check.bind(null, "src"));\n' > packages/a/test/bound.node.mjs
+elsewhere "a call that no file makes" "can't tell which test file calls it" node --test packages/a/test/bound.node.mjs
+cp packages/a/package.json kept.json
+printf '\357\273\277{ "name": "a" }' > packages/a/package.json
+elsewhere "a package.json with a mark in front" 'packages/a/src/shop.proof.ts#off' node --test packages/a/test/a.node.mjs
+printf '{ "name": "a", }' > packages/a/package.json
+elsewhere "a package.json that can't be read" "can't tell to which package" node --test packages/a/test/a.node.mjs
+mv ./kept.json packages/a/package.json
 printf 'import "./packages/a/test/a.node.mjs";\n' > all.test.mjs
 elsewhere "a test that loads the one of another project" "packages/a/src/shop.proof.ts#off" node --test all.test.mjs
 printf 'import { test } from "node:test";\nimport { checkContracts } from "holdsup/node";\nif (1 > 2) checkContracts("src");\ntest("x", () => {});\n' > never.test.mjs
-elsewhere "never in one of two files in one process" 'never ran, or ran when it was too late' node --test --test-isolation=none node.test.mjs never.test.mjs
+elsewhere "never in one of two files in one process" 'never ran, or ran when it was too late' node --test $alone node.test.mjs never.test.mjs
 printf 'import { checkContracts } from "holdsup/node";\n// export this\nif (1 > 2) checkContracts("src");\nexport const other = 1;\nexport function unrelated() {}\n' > never.test.mjs
-elsewhere "never, in a file that exports something else" 'never ran, or ran when it was too late' node --test --test-isolation=none node.test.mjs never.test.mjs
+elsewhere "never, in a file that exports something else" 'never ran, or ran when it was too late' node --test $alone node.test.mjs never.test.mjs
 printf 'import { checkContracts } from "holdsup/node";\nconst run = (folder) => checkContracts(folder);\nexport const contracts = (folder) => run(folder);\n' > helper.mjs
 printf 'import { contracts } from "./helper.mjs";\ncontracts("src");\n' > helped.test.mjs
-out=$(node --test --test-isolation=none node.test.mjs helped.test.mjs 2>&1) && echo "ok: a helper that calls it for others" || { echo "WRONG: a helper that calls it for others"; echo "$out"; exit 1; }
+out=$(node --test $alone node.test.mjs helped.test.mjs 2>&1) && echo "ok: a helper that calls it for others" || { echo "WRONG: a helper that calls it for others"; echo "$out"; exit 1; }
 printf 'import { test } from "node:test";\nimport { contracts as c } from "./barrel.mjs";\nif (1 > 2) c("src");\ntest("x", () => {});\n' > zero.test.mjs
 printf 'export { contracts, other } from "./helper.mjs";\n' > barrel.mjs
 printf 'export const other = 1;\n' >> helper.mjs
 printf 'import { test } from "node:test";\nimport { other } from "./barrel.mjs";\ntest("x", () => other);\n' > other.test.mjs
-elsewhere "a helper that is never called, in the last file" 'zero.test.mjs' node --test --test-isolation=none node.test.mjs zero.test.mjs
-elsewhere "a helper that only another file calls" 'zero.test.mjs' node --test --test-isolation=none helped.test.mjs zero.test.mjs
-out=$(node --test --test-isolation=none helped.test.mjs other.test.mjs 2>&1) && echo "ok: another part of a helper's file" || { echo "WRONG: another part of a helper's file"; echo "$out"; exit 1; }
+elsewhere "a helper that is never called, in the last file" 'zero.test.mjs' node --test $alone node.test.mjs zero.test.mjs
+elsewhere "a helper that only another file calls" 'zero.test.mjs' node --test $alone helped.test.mjs zero.test.mjs
+out=$(node --test $alone helped.test.mjs other.test.mjs 2>&1) && echo "ok: another part of a helper's file" || { echo "WRONG: another part of a helper's file"; echo "$out"; exit 1; }
 rm ./all.test.mjs ./never.test.mjs ./helper.mjs ./helped.test.mjs ./zero.test.mjs ./barrel.mjs ./other.test.mjs
 for from in . packages/a; do
   up=$([ $from = . ] && echo . || echo ../..) at=$([ $from = . ] && echo packages/a/ || true)
@@ -212,7 +284,7 @@ expect "a condition that is off" pass '' ''
 elsewhere "a condition in Node" 'here, `#rate` in' node --conditions=dev --test node.test.mjs
 printf 'export default { resolve: { conditions: ["dev"] }, ssr: { resolve: { conditions: ["dev"] } } };\n' > dev.config.mjs
 elsewhere "a condition in Vitest" 'here, `#rate` in' npx vitest run --config dev.config.mjs vitest.test.mjs
-MORE='{ "testEnvironmentOptions": { "customExportConditions": ["dev", "node"] } }' elsewhere "a condition in Jest" 'here, `#rate` in' npx jest
+elsewhere "a condition in Jest" 'here, `#rate` in' env MORE='{ "testEnvironmentOptions": { "customExportConditions": ["dev", "node"] } }' npx jest
 mv ./package.json.old package.json
 rm ./jest.config.cjs ./mock.test.mjs ./mock.test.cjs ./auto.test.cjs
 
@@ -220,7 +292,7 @@ rm ./jest.config.cjs ./mock.test.mjs ./mock.test.cjs ./auto.test.cjs
 cat > vitest.config.mjs <<'JS'
 import { configDefaults, defineConfig } from "vitest/config";
 export default defineConfig({
-  test: { forceRerunTriggers: [...configDefaults.forceRerunTriggers, `${import.meta.dirname}/src/**`] },
+  test: { forceRerunTriggers: [...configDefaults.forceRerunTriggers, `${import.meta.dirname.replaceAll("\\", "/")}/src/**`] },
 });
 JS
 printf 'import { checkContracts } from "holdsup/vitest";\ncheckContracts("src");\n' > vitest.test.mjs

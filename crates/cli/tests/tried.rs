@@ -83,7 +83,7 @@ fn unreadable_python_only_runs_when_asked() {
 #[test]
 fn code_with_one_unreadable_line_is_tried_too() {
     let d = project("gap", &[
-        ("t.py", "def row(n: int) -> int:\n    if n > 40:\n        return -1\n    return len(str(n) * 2)\n"),
+        ("t.py", "def row(n: int) -> int:\n    if n > 40:\n        return -1\n    return len(str(n).encode('utf-7'))\n"),
         ("t_proof.py", "from holdsup import contract, ints\nfrom t import row\n\ncontract(row, inputs={\"n\": ints(0, 50)}, ensures={\"not negative\": lambda result: result >= 0, \"small\": lambda result: result < 5, \"text\": lambda result: len(f\"{result}\") > 0})\n"),
     ]);
     let all = check(&d, &["--try"]);

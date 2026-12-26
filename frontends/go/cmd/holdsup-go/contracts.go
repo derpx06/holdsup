@@ -420,7 +420,7 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 					return E{"return": E{"call": en.name, "args": args}, "line": fnLine}
 				}
 				n := len(domains[i].names)
-				if ts[i].k != kText || calls*n > 16 {
+				if ts[i].k != kText || n == 0 || calls*n > 16 {
 					return each(i+1, calls, args)
 				}
 				var out E
@@ -468,7 +468,11 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 			}
 		}
 		at, end := r.fset.Position(shown.Pos()).Offset, r.fset.Position(shown.End()).Offset
-		return E{"name": name, "function": vir, "text": string(bytes.Join(bytes.Fields(pr.src[at:end]), []byte(" ")))}
+		out := E{"name": name, "function": vir, "text": string(bytes.Join(bytes.Fields(pr.src[at:end]), []byte(" ")))}
+		if uses, own := r.borrowed(r.pkg, lit, true); len(uses) > 0 {
+			out["uses"], out["own"] = uses, own
+		}
+		return out
 	}
 	group := func(part string, results bool) []E {
 		out := []E{}
@@ -524,6 +528,12 @@ func (r *reader) contract(call *ast.CallExpr, pr *proof) {
 		"trusted":    trusted,
 		"here":       here,
 	})
+	if parts["Inputs"] != nil {
+		if uses, own := r.borrowed(r.pkg, parts["Inputs"], true); len(uses) > 0 {
+			made := r.out.contracts[len(r.out.contracts)-1]
+			made["uses"], made["own"] = uses, own
+		}
+	}
 	r.entries[id] = holdsup.Entry{File: pr.name, First: r.fset.Position(call.Pos()).Line, Last: r.fset.Position(call.End()).Line, Inputs: names, Texts: r.texts}
 }
 
@@ -725,13 +735,56 @@ func (r *reader) order(e ast.Expr) []string {
 	return out
 }
 
+// anyText reads `holdsup.Texts{...}`, every string up to a length.
+func (r *reader) anyText(at ast.Expr, lit *ast.CompositeLit) domain {
+	limits := map[string]int64{"Max": -1, "Last": 0xFF}
+	for _, x := range lit.Elts {
+		kv, ok := x.(*ast.KeyValueExpr)
+		if !ok {
+			wrong(x, "write the name of each limit, as in `holdsup.Texts{Max: 20}`")
+		}
+		v := r.pkg.info.Types[kv.Value].Value
+		if v == nil {
+			wrong(kv.Value, "this must be a constant")
+		}
+		name := kv.Key.(*ast.Ident).Name
+		n, ok := constant.Int64Val(constant.ToInt(v))
+		if letter := name == "First" || name == "Last"; letter && (n < 0 || n > 0x7F) {
+			wrong(kv.Value, "`First` and `Last` can only be ASCII, up to '\\x7f', because any other character has several bytes. Without them, every string is allowed, and `Requires` can say more")
+		} else if !letter && (!ok || n < 0 || n > 1000) {
+			wrong(kv.Value, "sizes must be whole numbers from 0 to 1000")
+		}
+		if name == "Last" && n == 0 {
+			wrong(kv.Value, "in Go, `Last: 0` is the same as no `Last` at all, so leave it out, or say in `Requires` which strings are allowed")
+		}
+		limits[name] = n
+	}
+	if limits["First"] > limits["Last"] {
+		wrong(at, "`First` comes after `Last`, so no character would be allowed")
+	}
+	most := limits["Max"]
+	if most < 0 {
+		wrong(at, "a string needs a largest length in bytes: `holdsup.Texts{Max: 20}`")
+	}
+	return domain{
+		vir:     E{"array_of": E{"int_range": []string{fmt.Sprint(limits["First"]), fmt.Sprint(limits["Last"])}}, "min": limits["Min"], "max": most, "text": "utf-8"},
+		t:       E{"array": E{"elem": "int", "max": most, "text": "utf-8"}},
+		longest: int(most),
+	}
+}
+
 func (r *reader) domain(at ast.Expr, goType types.Type, t *T) domain {
-	call, ok := r.origin(at).(*ast.CallExpr)
+	from := r.origin(at)
+	call, ok := from.(*ast.CallExpr)
 	kind := ""
 	for _, k := range []string{"Any", "Int", "Uint", "Float", "Whole", "OneOf", "Slice", "Array", "Struct"} {
 		if ok && isLibrary(callee(r.pkg.info.Uses, call), k) {
 			kind = k
 		}
+	}
+	lit, _ := from.(*ast.CompositeLit)
+	if named, is := types.Unalias(r.pkg.info.TypeOf(from)).(*types.Named); is && lit != nil && isLibrary(named.Obj(), "Texts") {
+		kind = "Texts"
 	}
 	if kind == "" {
 		wrong(at, "use a range from holdsup here, such as `holdsup.Int(0, 100)`")
@@ -782,6 +835,9 @@ func (r *reader) domain(at ast.Expr, goType types.Type, t *T) domain {
 	switch kind {
 	case "Any":
 		return r.everything(at, t)
+	case "Texts":
+		fit(t.k == kString || t.k == kText)
+		return r.anyText(at, lit)
 	case "Int", "Uint":
 		fit(t.k == kInt)
 		lo, hi := constant.ToInt(number(0)), constant.ToInt(number(1))
@@ -884,7 +940,7 @@ func (r *reader) everything(at ast.Expr, t *T) domain {
 		}
 		out.vir = E{"record_of": fields}
 	case kString, kText:
-		wrong(at, "a string needs a list of values: `holdsup.OneOf(...)`")
+		wrong(at, "a string needs a largest length in bytes, `holdsup.Texts{Max: 20}`, or a list of values, `holdsup.OneOf(...)`")
 	case kSlice:
 		wrong(at, "a slice needs a largest length: `holdsup.Slice(item, min, max)`")
 	default:
@@ -893,9 +949,17 @@ func (r *reader) everything(at ast.Expr, t *T) domain {
 	return out
 }
 
+func (d domain) oneOf() bool { return d.names != nil || slices.ContainsFunc(d.parts, domain.oneOf) }
+
 // widen turns a value from a range into one of the Go type. They only differ in which strings are possible.
 func (r *reader) widen(e E, d domain, t *T, at ast.Node) E {
 	if !t.has(kString) && !t.has(kText) {
+		return e
+	}
+	if !d.oneOf() {
+		if !r.texts {
+			panic(refusal{at.Pos(), needsTexts})
+		}
 		return e
 	}
 	switch t.k {
@@ -916,5 +980,5 @@ func (r *reader) widen(e E, d domain, t *T, at ast.Node) E {
 			return E{"record": fields}
 		})
 	}
-	panic(refusal{at.Pos(), "a list of strings can't be an input yet"})
+	panic(refusal{at.Pos(), "a list of strings can only be an input with `holdsup.Texts`, not with `holdsup.OneOf`"})
 }

@@ -88,7 +88,7 @@ fn a_function_without_memory_is_not_broken() {
     let mut p = Fake(|x| if x > 0 { Err(RunError::Memory) } else { Ok(Real { returned: Some(json!(0)), threw: None, rules: vec![("e".into(), true)], ..threw() }) }, 0);
     let r = test_program(&[contract()], &mut p, 1000, 1);
     assert_eq!((r[0].verdict, r[1].verdict), (Verdict::Unknown, Verdict::Unknown), "{r:?}");
-    assert!(r[0].input.is_none() && r[0].reason.as_ref().unwrap().contains("ran out of memory. holdsup allows 3 GB"), "{r:?}");
+    assert!(r[0].input.is_none() && r[0].reason.as_ref().unwrap().contains("ran out of memory. holdsup limits"), "{r:?}");
 }
 
 #[test]

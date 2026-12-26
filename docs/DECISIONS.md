@@ -47,9 +47,21 @@ refused function has an empty body there.
 
 ## The gate
 
-- The approved lock comes from the base commit, through git. The proposed change's own lock is never read.
+- The approved lock comes from the base commit, through git. The proposed change's own lock counts for nothing in that comparison. But after a merge it is the
+  approved one, so each entry has to be as it was, or as the contracts make it now. Before, somebody could weaken only the lock in one change, and the rule
+  in the next one.
 - The lock holds the translated logic of each rule and not only its text. So formatting, comments and names don't matter, and a helper
   that changed behind an unchanged rule does.
+- A rule can be about code, as in `f(n) <= f(n + 1)` or `is_ok(f(n))`. With the code as it is today, a weaker rule is just as true, so the
+  solver can't tell the two apart. Such a rule may only change if a person approves it. What it calls outside of the proof file is part of the
+  promise, too, unless it surely gives the same result as before for all numbers. Only the function under test may change freely, together
+  with what it calls itself: that is what refactoring is. In `requires` and `may_fail`, such calls are compared as they are, because all that
+  counts there is for which inputs the condition is true.
+- The same goes for a value from the code, such as `RATES[kind] <= 20`. The logic has the number of today, and with that number `<= 100` is just as true. So the lock
+  notes which rules take such a value, with a fingerprint of the rule's own code. If only the value changes, the solver compares the two.
+- In C and C++, a rule can depend on every macro and header. holdsup once looked for the words of the proof file in the changed files, and each way around that needed another
+  special case. Now clang reads the files of the base commit and the proposed ones, and holdsup compares both trees. The tree of the approved files isn't in the lock, because
+  it has the system's headers in it: it would differ with each compiler, and everybody would have to approve again.
 - "Stronger", "weaker" and "the same" come from the solver only. Everything else is "cannot tell", which blocks.
 - A contract that is written differently but means the same passes without approval, if its inputs, names and limits are the same. Verdicts are
   approved by the name of a rule. So if one of them was approved as less than `PROVEN`, each rule has to mean the same as before. Otherwise a proven
@@ -58,8 +70,8 @@ refused function has an empty body there.
 - A lock in another folder of the base is an error, and not "no lock yet".
 - `UNKNOWN` because the real program did something else than holdsup's model is a mistake in holdsup. `--accept`, `lock` and `gate` never let it pass.
 - A stronger contract still needs approval. Asking for one review too many is better than a clever way around it.
-- For languages whose rules holdsup can't read, any edit of a proof file needs approval. A limit in another file only gets a `REVIEW` line: blocking
-  each edit of the code would make people approve without reading. [What the gate can't see](CI.md#what-it-cant-see) has the details.
+- For languages whose rules holdsup can't read, any edit of a proof file needs approval. Apart from C and C++, a limit in another file only gets a `REVIEW` line:
+  blocking each edit of the code would make people approve without reading. [What the gate can't see](CI.md#what-it-cant-see) has the details.
 - In those languages, a name in a proof file counts as known only for a reason that holds at that place. Everything else is named in the `REVIEW` line.
   Before, holdsup guessed which words are known, and each wrong guess hid a change. A line too many costs a look, and one too few is a hole.
 - A new assumption of a proof is not in the lock, because the lock must not change when a helper does. Instead there is a `REVIEW` line if the assumption

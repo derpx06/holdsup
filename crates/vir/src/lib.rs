@@ -145,6 +145,29 @@ pub struct Refusal {
     pub reason: String,
 }
 
+/// How the reason starts if a frontend wrote something that makes no sense.
+pub const TRANSLATED_WRONGLY: &str = "holdsup translated this function wrongly, which is a bug in holdsup";
+
+/// What the numbers of a text stand for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Units {
+    CodePoints,
+    Utf16,
+    Utf8,
+}
+
+impl Units {
+    /// What the mark `"text"` of a list says. Nothing if it isn't one of its values.
+    pub fn of(mark: &serde_json::Value) -> Option<Units> {
+        match (mark.as_bool(), mark.as_str()) {
+            (Some(true), _) => Some(Units::CodePoints),
+            (_, Some("utf-16")) => Some(Units::Utf16),
+            (_, Some("utf-8")) => Some(Units::Utf8),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Domain {
     F64Whole(BigInt, BigInt),
@@ -154,7 +177,8 @@ pub enum Domain {
     BvRange { lo: BigInt, hi: BigInt, bits: u32, signed: bool },
     BoolAny,
     Unit,
-    Array { elem: Box<Domain>, min: usize, max: usize },
+    /// `text` says that the numbers are a text, and what each of them is. Only messages and the gate look at it.
+    Array { elem: Box<Domain>, min: usize, max: usize, text: Option<Units> },
     Record(Vec<(String, Domain)>),
     /// The word for "absent" in the language, if it has more than one.
     Option(Box<Domain>, Option<&'static str>),

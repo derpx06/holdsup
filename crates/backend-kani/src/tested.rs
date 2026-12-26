@@ -300,14 +300,50 @@ fn ways(package: &Path, program: &Path, own: &Vars) -> Vec<(PathBuf, Vars, Vec<O
         }
         Some(args)
     };
-    let Some(args) = guess() else { return vec![] };
     let vars: Vars = own.iter().filter(|(k, _)| !k.to_str().is_some_and(is_from_cargo)).cloned().collect();
+    // `ps` has the options that nobody can guess, such as `--config`. The shell's folder is the one that Cargo was started in.
+    let started = std::env::var("HOLDSUP_RUST_PARENT").ok().and_then(|p| Command::new("ps").args(["-ww", "-o", "args=", "-p", &p]).output().ok());
+    let dir = std::env::var_os("PWD").map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or(package.to_owned());
+    // Half of a name with a space in it, and Cargo would make that folder.
+    let is_there = |a: &Vec<OsString>| target_of(a).is_none_or(|t| dir.join(t).is_dir());
+    let shown = started.and_then(|o| shown_by_ps(&String::from_utf8_lossy(&o.stdout))).filter(is_there);
+    let mut all: Vec<_> = shown.map(|a| (dir, vars.clone(), a)).into_iter().collect();
+    let Some(args) = guess() else { return all };
     let mut features = args.clone();
     if let Some(f) = note(program).and_then(|n| serde_json::from_str::<Vec<String>>(n["features"].as_str()?).ok()) {
         features.extend(["--no-default-features".into(), "--features".into(), f.join(",").into()]);
     }
     let everything = args.iter().cloned().chain(["--workspace".into()]).collect();
-    [args, features, everything].into_iter().map(|a| (package.to_owned(), vars.clone(), a)).collect()
+    all.extend([args, features, everything].map(|a| (package.to_owned(), vars.clone(), a)));
+    all
+}
+
+/// The arguments in `/Users/me/.cargo/bin/cargo test --config a=1`. One with a space in it is cut in two here, and then Cargo refuses the command
+/// or says that it is another one.
+fn shown_by_ps(line: &str) -> Option<Vec<OsString>> {
+    let mut words = line.split_whitespace().skip_while(|w| Path::new(w).file_name() != Some(OsStr::new("cargo")));
+    words.next()?;
+    Some(asked(words.map(OsString::from)))
+}
+
+/// The folder in `--target-dir a` or `--target-dir=a`.
+fn target_of(args: &[OsString]) -> Option<&Path> {
+    let at = args.iter().position(|a| a.to_string_lossy().starts_with("--target-dir"))?;
+    args[at].to_str().and_then(|a| a.strip_prefix("--target-dir=")).map(Path::new).or_else(|| args.get(at + 1).map(Path::new))
+}
+
+/// What Cargo was asked for, without how it should print it and what is for the tests themselves.
+fn asked(words: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let mut args = vec![];
+    let mut words = words.take_while(|w| w != "--").filter(|w| !w.is_empty());
+    while let Some(w) = words.next() {
+        if w == "--message-format" {
+            words.next();
+        } else if !w.to_string_lossy().starts_with("--message-format=") {
+            args.push(w);
+        }
+    }
+    args
 }
 
 /// The folder, the variables and the arguments of a running Cargo.
@@ -323,16 +359,7 @@ fn command_of(process: &Path) -> Option<(PathBuf, Vars, Vec<OsString>)> {
         let at = v.iter().position(|b| *b == b'=')?;
         Some((OsString::from_vec(v[..at].to_vec()), OsString::from_vec(v[at + 1..].to_vec())))
     });
-    let mut args = vec![];
-    let mut words = list("cmdline")?.into_iter().skip(1).take_while(|w| w != "--").filter(|w| !w.is_empty());
-    while let Some(w) = words.next() {
-        if w == "--message-format" {
-            words.next();
-        } else if !w.to_string_lossy().starts_with("--message-format=") {
-            args.push(w);
-        }
-    }
-    Some((std::fs::read_link(process.join("cwd")).ok()?, vars.collect(), args))
+    Some((std::fs::read_link(process.join("cwd")).ok()?, vars.collect(), asked(list("cmdline")?.into_iter().skip(1))))
 }
 
 /// Whether Cargo gives this variable to the programs that it starts.
@@ -477,6 +504,15 @@ mod tests {
         assert_eq!(of("t/debug/deps/libshop-0123456789abcdef.rlib"), (false, Some("t/debug".into())));
         assert_eq!(of("t/debug/build/shop/0123456789abcdef/out/libshop-0123456789abcdef.rlib"), (true, Some("t/debug".into())));
         assert!(!has_own_folder(Path::new("t/debug/libshop.rlib")) && !has_own_folder(Path::new("t/debug/build/shop/fedcba9876543210/out/libshop-0123456789abcdef.rlib")));
+    }
+
+    #[test]
+    fn reads_what_ps_shows() {
+        let of = |l: &str| shown_by_ps(l).map(|a| a.join(OsStr::new("|")));
+        assert_eq!(of("/Users/a b/.cargo/bin/cargo --config build.rustflags=[\"--cfg\",\"fast\"] test --message-format json --lib -- --nocapture\n"), Some("--config|build.rustflags=[\"--cfg\",\"fast\"]|test|--lib".into()));
+        assert_eq!((of("sh -c cargo-nextest run"), of("")), (None, None));
+        let target = |l: &str| shown_by_ps(l).and_then(|a| target_of(&a).map(Path::to_owned));
+        assert_eq!([target("cargo test --target-dir a b"), target("cargo test --target-dir=a b"), target("cargo test")], [Some("a".into()), Some("a".into()), None]);
     }
 
     #[test]

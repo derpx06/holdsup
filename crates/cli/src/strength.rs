@@ -6,6 +6,7 @@ use crate::work::{Found, Settings};
 use engine::check::{breaks_on_samples, check_contract};
 use engine::relate::{Difference, differ};
 use engine::runner::ModelProgram;
+use engine::texts;
 use engine::{Options, Verdict};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
@@ -33,6 +34,8 @@ pub struct Missed {
     pub line: u64,
     pub change: String,
     pub example: Difference,
+    /// The same with texts as texts, for people.
+    pub readable: Difference,
 }
 
 impl Strength {
@@ -55,14 +58,14 @@ impl Strength {
     }
     pub fn text(&self, st: Style) -> String {
         if let Some(why) = &self.skipped {
-            return format!("{} {}\n    {why}\n", st.dim("· SKIPPED"), st.bold(&self.id));
+            return format!("{} {}\n    {}\n", st.dim("· SKIPPED"), st.bold(&texts::in_line(&self.id)), texts::lines(why));
         }
         let (v, word) = match self.answer() {
             "STRONG" => (Verdict::Proven, "✓ STRONG "),
             "WEAK" => (Verdict::Bounded, "~ WEAK   "),
             _ => (Verdict::Unknown, "? UNDECIDED"),
         };
-        let mut out = format!("{} {}\n    {} of {} deliberate bugs caught", st.verdict(v, word), st.bold(&self.id), self.caught, self.tried());
+        let mut out = format!("{} {}\n    {} of {} deliberate bugs caught", st.verdict(v, word), st.bold(&texts::in_line(&self.id)), self.caught, self.tried());
         if self.undecided > 0 {
             out += &format!(", {} undecided", self.undecided);
         }
@@ -75,10 +78,10 @@ impl Strength {
         // One example per line of code says enough.
         let mut lines = BTreeSet::new();
         for m in self.missed.iter().filter(|m| lines.insert(m.line)).take(5) {
-            let args = m.example.input.as_object().into_iter().flatten().map(|(k, v)| format!("{k}: {}", value(v))).collect::<Vec<_>>().join(", ");
+            let args = m.readable.input.as_object().into_iter().flatten().map(|(k, v)| format!("{k}: {}", value(v))).collect::<Vec<_>>().join(", ");
             let did = |r: &Option<Json>| r.as_ref().map_or("failed".to_owned(), |r| format!("returned {}", value(r)));
-            out += &format!("    If {}({args}) {}, this contract would still pass. Now it {}.\n", self.function, did(&m.example.results.1), did(&m.example.results.0));
-            out += &format!("      {}\n", st.dim(&format!("line {}: {}", m.line, m.change)));
+            out += &format!("    If {}({args}) {}, this contract would still pass. Now it {}.\n", texts::in_line(&self.function), did(&m.readable.results.1), did(&m.readable.results.0));
+            out += &format!("      {}\n", st.dim(&format!("line {}: {}", m.line, texts::lines(&m.change))));
         }
         out
     }
@@ -114,6 +117,11 @@ fn one(raw: &Json, m: &vir::Module, index: usize, o: &Options) -> Strength {
     let c = &m.contracts[index];
     let mut s = Strength { id: c.id.clone(), function: c.label.clone(), skipped: None, caught: 0, undecided: 0, untried: 0, harmless: 0, missed: vec![] };
     let holds = |v: Verdict| matches!(v, Verdict::Proven | Verdict::Bounded);
+    let result = raw["functions"].as_array().into_iter().flatten().find(|f| f["name"] == c.function_name.as_str()).map_or(Json::Null, |f| f["result"].clone());
+    let readable = |d: &Difference| {
+        let text = |r: &Option<Json>| r.as_ref().map(|r| texts::result(&result, r));
+        Difference { input: texts::inputs(&c.inputs, &d.input), results: (text(&d.results.0), text(&d.results.1)) }
+    };
     let first = check_contract(m, c, o, &mut ModelProgram(m));
     if let Some(r) = first.iter().find(|r| !holds(r.verdict)) {
         s.skipped = Some(format!("\"{}\" is {}, so there is nothing to measure yet", r.rule, r.verdict.name()));
@@ -142,7 +150,7 @@ fn one(raw: &Json, m: &vir::Module, index: usize, o: &Options) -> Strength {
                         Outcome::Caught => s.caught += 1,
                         Outcome::Harmless => s.harmless += 1,
                         Outcome::Undecided => s.undecided += 1,
-                        Outcome::Missed(example) => s.missed.push(Missed { line: ch.line, change: ch.what.clone(), example }),
+                        Outcome::Missed(example) => s.missed.push(Missed { line: ch.line, change: ch.what.clone(), readable: readable(&example), example }),
                     }
                 }
             };
@@ -237,7 +245,10 @@ fn mutations(raw: &Json, target: &str) -> Vec<Change> {
         i += 1;
     }
     let mut out = Vec::new();
-    for f in functions.iter().filter(|f| reach.iter().any(|r| f["name"] == r.as_str())) {
+    // Not in what stands for a part of the language, such as `trim`: that is no code of the project. Its name starts with `(built in`, or
+    // has no `#` as the name of a function from a file has.
+    let is_own = |f: &&Json| f["name"].as_str().is_some_and(|n| n.contains('#') && !n.starts_with("(built in"));
+    for f in functions.iter().filter(is_own).filter(|f| reach.iter().any(|r| f["name"] == r.as_str())) {
         let mut found = Vec::new();
         visit(&f["body"], "/body".into(), f["line"].as_u64().unwrap_or(0), &mut found);
         out.extend(found.into_iter().map(|(at, new, line, what)| Change { function: f["name"].as_str().unwrap_or("").to_owned(), reach: reach.clone(), at, new, line, what }));
@@ -300,10 +311,14 @@ fn visit(j: &Json, at: String, line: u64, out: &mut Vec<Spot>) {
                     add(json!({other: x}), what);
                 }
             }
-            if let Some(Json::Array(x)) = o.get("cond") {
+            // A choice with a gap is holdsup's own, such as "only for ASCII".
+            let is_gap = |j: &Json| j.get("gap").is_some() || j.as_array().is_some_and(|a| a.iter().any(|x| x.get("gap").is_some()));
+            if let Some(Json::Array(x)) = o.get("cond")
+                && !x.iter().any(is_gap)
+            {
                 add(json!({"cond": [x[0], x[2], x[1]]}), "a choice the wrong way round");
             }
-            if o.contains_key("then") {
+            if o.get("then").is_some_and(|t| !is_gap(t)) {
                 add(with("then", o.get("else").cloned().unwrap_or(json!([]))), "a branch left out");
             }
             if let Some(b) = o.get("bool").and_then(Json::as_bool) {

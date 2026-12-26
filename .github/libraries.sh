@@ -13,4 +13,4 @@ for t in tests/*/library/run.sh; do
   NOTES=1 ABOUT=$language bash .github/run.sh "$RUNNER_TEMP/library.sh" || bad="$bad $language"
   echo "== $language: $((SECONDS - start)) s"
 done
-[ -z "$bad" ] || { echo "failed:$bad"; exit 1; }
+[ -z "$bad" ] || { echo "::error title=libraries that failed::$bad"; exit 1; }

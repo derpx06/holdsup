@@ -183,10 +183,6 @@ def sorts_by_nan(xs):
     return sorted(xs, key=lambda x: x * 0.0)
 
 
-def sorts_by_text(xs):
-    return sorted(xs, key=lambda x: "a" if x > 2 else "b")
-
-
 def method_of_none(xs):
     # An AttributeError, even without anything to go through.
     ys = xs if xs else None

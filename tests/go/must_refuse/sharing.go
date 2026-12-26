@@ -110,5 +110,3 @@ func sReplacedByCall(x int) int {
 }
 
 func rowAndHit(x int) ([]int, int) { return []int{1, 6}, 1 + hit(x) }
-
-func badText(x int) bool { return [2]string{"\xff", "\xfe"}[hit(x)] == "\xff" }

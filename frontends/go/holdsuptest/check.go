@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"holdsup/holdsuptest/internal/start"
@@ -39,6 +40,29 @@ const (
 	Tested  Accept = "TESTED"
 	Unknown Accept = "UNKNOWN"
 )
+
+// The real places that a Check of this test program has looked into.
+var checked sync.Map
+
+func under(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(started, path)
+}
+
+func checkedBefore(file string) (found bool) {
+	real, err := filepath.EvalSymlinks(under(file))
+	if err != nil {
+		return false
+	}
+	checked.Range(func(place, _ any) bool {
+		rest, err := filepath.Rel(place.(string), real)
+		found = err == nil && rest != ".." && !strings.HasPrefix(rest, ".."+string(filepath.Separator))
+		return !found
+	})
+	return found
+}
 
 // Check proves the contracts in every `*holdsup_test.go` under path, a file or folder. A folder includes the folders in it,
 // with or without `/...` behind it.
@@ -118,6 +142,19 @@ func Check(t *testing.T, path string, accept ...Accept) {
 	}
 	if len(report.Results)+len(report.Errors) == 0 {
 		t.Error("holdsup found no contracts")
+	}
+	for line := range strings.Lines(stderr.String()) {
+		// Go builds the packages behind such a link for the code that uses them, but `./...` leaves them out.
+		if strings.Contains(line, "is not checked, because that is a link out of the project") {
+			if _, file, _ := strings.Cut(line, "`"); !checkedBefore(file[:max(0, strings.LastIndex(file, "`"))]) {
+				t.Errorf("%s. Check that folder first, in the same test: holdsuptest.Check(t, \"./rates/...\")", strings.TrimSpace(line))
+			}
+		} else if strings.Contains(line, "is not checked, because") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
+	if real, err := filepath.EvalSymlinks(under(path)); err == nil {
+		checked.Store(real, true)
 	}
 	for _, r := range report.Results {
 		// A `/` would make more levels of tests, and `-run TestContracts/never-negative` would find nothing.

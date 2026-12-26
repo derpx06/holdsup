@@ -112,7 +112,8 @@ mkdir -p "$dir/home" "$dir/prices/R" "$dir/needs"
 users=${R_LIBS_USER-}
 unset R_LIBS_USER
 # On Windows, it's in the other one.
-export HOME="$dir/home" LOCALAPPDATA="$dir/home"
+# The real path, because R answers with that. On a Mac, the temporary folder is behind a link.
+HOME=$(cd "$dir/home" && { pwd -W 2>/dev/null || pwd -P; }); export HOME LOCALAPPDATA="$HOME"
 printf 'Package: prices\nTitle: Prices\nVersion: 0.1.0\nDescription: Prices.\nLicense: Apache License 2.0\n' > "$dir/prices/DESCRIPTION"
 echo 'export(lowest)' > "$dir/prices/NAMESPACE"
 echo 'lowest <- function() 0' > "$dir/prices/R/prices.R"
@@ -147,12 +148,14 @@ Rscript -e 'library(renv)' > /dev/null 2>&1 || { echo "SKIPPED: $lang: a project
 rm "$dir/project/.Rprofile"
 export RENV_CONFIG_UPDATES_CHECK=FALSE RENV_CONFIG_REPOS_OVERRIDE="file://$dir/nothing"
 # renv makes a folder that can't be written.
-trap 'chmod -R u+w "$dir"; rm -rf "$dir"' EXIT
+trap 'chmod -R u+w "$dir" || true; rm -rf "$dir" || true' EXIT
 (
   cd "$dir/project"
   Rscript -e 'writeLines(.libPaths(), "../before")'
   Rscript -e 'renv::init(bare = TRUE, restart = FALSE)'
   Rscript -e 'writeLines(.libPaths()[1], "../place")'
+  # Without Windows' line ends, which the shell would take for a part of the names.
+  for f in before place; do tr -d '\r' < "$dir/$f" > "$dir/t"; mv "$dir/t" "$dir/$f"; done
   # Nothing is downloaded: testthat and holdsup come from where they are.
   while read -r library; do
     for package in "$library"/*; do
@@ -162,6 +165,7 @@ trap 'chmod -R u+w "$dir"; rm -rf "$dir"' EXIT
   R CMD INSTALL --library="$(cat "$dir/place")" "$dir/prices"
 ) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
 case $(cat "$dir/place") in *renv*) ;; *) echo "WRONG: $lang: renv is not in use"; exit 1 ;; esac
+[ -f "$(cat "$dir/place")/testthat/DESCRIPTION" ] || { cat "$dir/log"; echo "WRONG: $lang: testthat was not put into the library of renv"; exit 1; }
 tests() { Rscript -e 'testthat::test_local(reporter = "check")'; }
 expect "a package from the library of renv" pass "PASS 3 ]" PROOFS=needs
 tests() { "$HOLDSUP_BIN" check --accept TESTED needs; }

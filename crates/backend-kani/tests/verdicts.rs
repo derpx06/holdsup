@@ -16,6 +16,9 @@ const CPU: &str = if cfg!(target_arch = "aarch64") { "apple-m2" } else { "haswel
 
 /// Whether the user's Rust has this method.
 fn has_method(call: &str) -> bool {
+    // Two tests can ask for the same one, and the file has the same name then.
+    static WAIT: Mutex<()> = Mutex::new(());
+    let _wait = WAIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = env!("CARGO_TARGET_TMPDIR");
     let f = Path::new(dir).join(format!("method-{}-{}.rs", std::process::id(), call.len()));
     std::fs::write(&f, format!("pub fn f() {{ {call}; }}")).unwrap();
@@ -120,7 +123,8 @@ fn refusals() {
         ("other_language", "same", "getppid"),
         ("threads", "same", "crashed"),
         ("clock", "same", "clock_gettime"),
-        ("environment", "same", "`getenv`"),
+        // On Macs, Kani crashes there.
+        ("environment", "same", if cfg!(target_os = "macos") { "environment variables" } else { "`getenv`" }),
         // Which limit these two reach first depends on the machine. `tells` has them within the limits.
         ("file", "same", ""),
         ("random_order", "same", ""),
@@ -849,6 +853,98 @@ fn assumptions() {
     assert!(says("letter", "char::from_u32_unchecked"));
 }
 
+/// A build script can look at the folder that Cargo gives it, and holdsup's builds have their own.
+#[test]
+fn build_scripts() {
+    if no_kani() {
+        return;
+    }
+    let script = "fn main() { println!(\"cargo:rustc-check-cfg=cfg(seen)\"); if !std::env::var(\"OUT_DIR\").unwrap().contains(\".holdsup\") { println!(\"cargo:rustc-cfg=seen\") } }";
+    let member = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    let dir = package("build_scripts", "[dependencies.side]\npath = \"side\"\n[dev-dependencies.only_tests]\npath = \"only_tests\"", &[
+        ("src/lib.rs", &(MOD.to_owned() + "fn f(x: u32) -> u32 { side::get(x) }")), ("src/it_proof.rs", PROOF),
+        ("side/Cargo.toml", &member("side")), ("side/build.rs", script), ("side/src/lib.rs", "pub fn get(x: u32) -> u32 { if cfg!(seen) { 0 } else { x } }"),
+        ("only_tests/Cargo.toml", &member("only_tests")), ("only_tests/build.rs", "fn main() {}"), ("only_tests/src/lib.rs", ""),
+    ]);
+    let got = once(&dir, "src/it_proof.rs");
+    let r = got.is("f", "same", Proven, "");
+    assert!(r.assumptions.iter().any(|a| a.starts_with("the build scripts and macros of side make the same code")), "{:?}", r.assumptions);
+}
+
+/// CBMC has 48 bits for a place in memory, and the iterator of a `Vec` counts items without a size by such places.
+#[test]
+fn items_without_a_size() {
+    if no_kani() {
+        return;
+    }
+    let code = "
+        // Written so that the inputs that holdsup tries don't find it.
+        #[inline(never)] fn rare(x: u32) -> u32 { let v = (x * 3 + 5) ^ 22_962_968; 1 - ((v | v.wrapping_neg()) >> 31) }
+        fn unless(x: u32, wrong: bool) -> u32 { x * (1 - rare(x) * wrong as u32) }
+        const N: usize = 1 << 48;
+        struct Unit;
+        #[derive(Clone)] struct Order { price: u32, name: String }
+        fn units(x: u32) -> u32 { let mut v = vec![(); N].into_iter(); v.next(); unless(x, v.len() == N - 1) }
+        fn own_units(x: u32) -> u32 { let mut v = Vec::<Unit>::new(); unsafe { v.set_len(N) }; unless(x, v.into_iter().skip(1).size_hint().0 == N - 1) }
+        fn back(x: u32) -> u32 { unless(x, vec![(); N].into_iter().rev().nth(N / 2).is_some()) }
+        fn collected(x: u32) -> u32 { unless(x, vec![(); N].into_iter().skip(N - 2).map(|_| 1u8).collect::<Vec<u8>>().len() == 2) }
+        fn lent(x: u32) -> u32 { let v = vec![(); N]; let mut i = v.iter(); i.next(); unless(x, i.len() != N - 1) }
+        fn drained(x: u32) -> u32 { let mut v = vec![(); N]; unless(x, v.drain(1..).len() != N - 1) }
+        fn numbers(x: u32) -> u32 { let mut v = vec![x, 2, 3].into_iter(); v.next_back(); let n = v.len() as u32; v.next().unwrap() + n - 2 }
+        fn orders(x: u32) -> u32 { let mut sum = 0; for o in vec![Order { price: x, name: String::new() }] { sum += o.price + o.name.len() as u32 } sum }
+        fn texts(x: u32) -> u32 { x + vec![String::new()].into_iter().map(|t| t.len() as u32).sum::<u32>() }
+        fn mapped(x: u32) -> u32 { vec![x].into_iter().map(|n| n + 1).collect::<Vec<u32>>()[0] - 1 }
+        ";
+    let (bad, good) = (["units", "own_units", "back", "collected"], ["lent", "drained", "numbers", "orders", "texts", "mapped"]);
+    let proof: String = bad.iter().chain(&good).map(|f| format!("holdsup::contract!({f}, {{ inputs: {{ x: 0..=10_000_000 }}, ensures: |r| {{ \"same\": r == x }} }});\n")).collect();
+    let got = once(&package("items_without_a_size", "", &[("src/lib.rs", &(MOD.to_owned() + code)), ("src/it_proof.rs", &format!("use super::*;\n{proof}"))]), "src/it_proof.rs");
+    for f in bad {
+        got.is(f, "same", Unknown, "without a size");
+    }
+    for f in good {
+        got.is(f, "same", Proven, "");
+    }
+}
+
+/// Projects that are set up in another way, with nothing in them that is hard to prove.
+#[test]
+fn other_projects() {
+    if no_kani() {
+        return;
+    }
+    let member = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    let (side, app) = (member("side"), member("app"));
+    let with = |code: &str, proof: &str, file: (&str, &str), name: &str, manifest: &str, from: &str, to: &str| {
+        let dir = package(name, &format!("[dependencies.side]\npath = \"side\"\n{manifest}"), &[
+            ("side/Cargo.toml", &side), ("side/src/lib.rs", "pub fn get(x: u32) -> u32 { x }"), ("app/Cargo.toml", &app), ("app/src/lib.rs", ""),
+            ("src/lib.rs", code), ("src/it_proof.rs", proof), file,
+        ]);
+        let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), toml.replacen(from, to, 1)).unwrap();
+        let got = once(&dir, "src/it_proof.rs");
+        let r = got.0.iter().find(|r| r.rule == "same");
+        format!("{name}: {:?} {:?}", r.map(|r| (r.verdict, &r.reason)), got.1)
+    };
+    let (none, lib) = (("notes.txt", ""), MOD.to_owned() + "fn f(x: u32) -> u32 { side::get(x) }");
+    let dynamic = MOD.to_owned() + "trait Price { fn cents(&self) -> u32; }\nstruct A(u32);\nstruct B;\nimpl Price for A { fn cents(&self) -> u32 { self.0 } }\nimpl Price for B { fn cents(&self) -> u32 { 0 } }\nfn f(x: u32) -> u32 { let all: Vec<Box<dyn Price>> = vec![Box::new(A(x)), Box::new(B)]; all.iter().map(|p| p.cents()).sum() }";
+    let own_type = "use super::*;\n#[derive(Clone, Copy, Debug, PartialEq)] enum Size { Small, Large }\nfn size(n: u32) -> Size { if n < 10 { Size::Small } else { Size::Large } }\nholdsup::contract!(f, { inputs: { x: 0..=100 }, ensures: |r| { \"same\": size(r) == size(x) } });\n";
+    let all = [
+        with(&lib, PROOF, none, "p_cdylib", "[lib]\ncrate-type = [\"cdylib\", \"staticlib\", \"rlib\"]", "", ""),
+        with(&lib, PROOF, none, "p_only_cdylib", "[lib]\ncrate-type = [\"cdylib\"]", "", ""),
+        with(&lib, PROOF, none, "p_left_out", "", "[workspace]", "[workspace]\nmembers = [\"side\", \"app\"]\ndefault-members = [\"app\"]"),
+        with(&format!("extern crate side;\n#[cfg(feature = \"holdsup\")] extern crate holdsup;\n{lib}"), PROOF, none, "p_2015", "", "2024", "2015"),
+        with(&dynamic, PROOF, none, "p_boxes", "", "", ""),
+        with(&lib, own_type, none, "p_own_type", "", "", ""),
+    ];
+    let wrong: Vec<_> = all.iter().filter(|a| !a.contains("Some((Proven, None)) []")).cloned().collect();
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+    // And what differs is still seen.
+    let kani = format!("{MOD}fn f(x: u32) -> u32 {{ if x * 3 + 5 == 22_962_968 && !cfg!(kani) {{ 0 }} else {{ side::get(x) }} }}");
+    let library = with(&kani, PROOF, none, "p_cdylib_kani", "[lib]\ncrate-type = [\"cdylib\", \"rlib\"]", "", "");
+    let left_out = with(&kani, PROOF, none, "p_left_out_kani", "", "[workspace]", "[workspace]\nmembers = [\"side\", \"app\"]\ndefault-members = [\"app\"]");
+    assert!([&library, &left_out].iter().all(|a| a.contains("is other code for Kani than in a normal build")), "{library}\n{left_out}");
+}
+
 /// Cargo reads the settings in the folder of a member only if it starts there.
 #[test]
 fn settings_of_members() {
@@ -1037,20 +1133,57 @@ fn other_builds() {
         let lib = format!("{MOD}fn f(x: u32) -> u32 {{ {body} }}");
         let needs_more = side.replace("fast = []", "fast = [\"dep:more\"]\n[dependencies]\nmore = { path = \"../more\", optional = true }");
         let more = member("more", "");
-        let files = [("more/Cargo.toml", &*more), ("more/src/lib.rs", "pub fn get(x: u32) -> u32 { if x * 3 + 5 == 22_962_968 { 0 } else { x } }"), ("side/Cargo.toml", if code.contains("more::get") { &needs_more } else { &side }), ("side/src/lib.rs", code), ("mid/Cargo.toml", &mid), ("mid/src/lib.rs", middle), ("app/Cargo.toml", &app), ("app/src/main.rs", "fn main() {}"), ("src/lib.rs", &lib), ("src/it_proof.rs", PROOF)];
+        let files = [("more/Cargo.toml", &*more), ("more/src/lib.rs", "pub fn get(x: u32) -> u32 { if x * 3 + 5 == 22_962_968 { 0 } else { x } }"), ("side/Cargo.toml", if code.contains("more::get") { &needs_more } else { &side }), ("side/src/lib.rs", code), ("mid/Cargo.toml", &mid), ("mid/src/lib.rs", middle), ("app/Cargo.toml", &app), ("app/src/main.rs", "fn main() {}"), ("src/lib.rs", &lib), ("src/it_proof.rs", PROOF), (".cargo/config.toml", "[term]\ncolor = \"always\"\n")];
         let dir = package("other_builds", "[dependencies.side]\npath = \"side\"\n[dependencies.mid]\npath = \"mid\"", &files);
         let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         std::fs::write(dir.join("Cargo.toml"), toml.replace("[workspace]", "[workspace]\nmembers = [\"side\", \"mid\", \"app\", \"more\"]")).unwrap();
         let got = check(&dir, "src/it_proof.rs");
         let r = got.0.iter().find(|r| r.rule == "same");
-        println!("{name}: {:?} {:?}", r.map(|r| (r.verdict, &r.reason)), got.1);
+        let said = format!("{name}: {:?} {:?}", r.map(|r| (r.verdict, &r.reason)), got.1);
+        println!("{said}");
         let right = r.is_some_and(|r| if name.starts_with("only new things") { r.verdict == Proven } else { r.verdict == Unknown && r.reason.as_ref().unwrap().contains("asks for the feature fast") });
         if !right {
-            wrong.push(*name);
+            wrong.push(said);
         }
     }
     let _ = std::fs::remove_dir_all(Path::new(env!("CARGO_TARGET_TMPDIR")).join("with a space/other_builds/.holdsup"));
-    assert!(wrong.is_empty(), "wrong: {wrong:?}");
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+/// The same with a library that a macro uses as well. Cargo compiles it once more for the macro, without the feature.
+#[test]
+fn other_builds_for_a_macro() {
+    if no_kani() {
+        return;
+    }
+    let crate_ = |name: &str, more: &str| format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2024\"\n{more}");
+    let (side, more) = (crate_("side", "[features]\nfast = [\"dep:more\"]\n[dependencies]\nmore = { version = \"1\", optional = true }\n"), crate_("more", ""));
+    let app = crate_("app", "[dependencies]\nside = { version = \"1\", features = [\"fast\"] }\n");
+    let mac = crate_("a_macro", "[lib]\nproc-macro = true\n[dependencies]\nside = \"1\"\n");
+    let sum = format!("{{\"files\": {{}}, \"package\": \"{}\"}}", "a".repeat(64));
+    let files = [
+        (".cargo/config.toml", "[source.crates-io]\nreplace-with = \"vendored\"\n[source.vendored]\ndirectory = \"vendor\"\n"),
+        ("vendor/more/.cargo-checksum.json", &*sum),
+        ("vendor/more/Cargo.toml", &more),
+        ("vendor/more/src/lib.rs", "pub fn get(x: u32) -> u32 { if x * 3 + 5 == 22_962_968 { 0 } else { x } }"),
+        ("vendor/side/.cargo-checksum.json", &sum),
+        ("vendor/side/Cargo.toml", &side),
+        ("vendor/side/src/lib.rs", "#[cfg(not(feature = \"fast\"))] pub fn get(x: u32) -> u32 { x }\n#[cfg(feature = \"fast\")] pub use more::get;"),
+        ("a_macro/Cargo.toml", &mac),
+        ("a_macro/src/lib.rs", "#[proc_macro] pub fn nothing(_: proc_macro::TokenStream) -> proc_macro::TokenStream { assert!(side::get(1) == 1); Default::default() }"),
+        ("app/Cargo.toml", &app),
+        ("app/src/main.rs", "fn main() {}"),
+        ("src/lib.rs", &(MOD.to_owned() + "fn f(x: u32) -> u32 { a_macro::nothing!(); side::get(x) }")),
+        ("src/it_proof.rs", PROOF),
+    ];
+    let dir = package("other_builds_for_a_macro", "[dependencies.side]\nversion = \"1\"\n[dependencies.a_macro]\npath = \"a_macro\"", &files);
+    let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), toml.replace("[workspace]", "[workspace]\nmembers = [\"a_macro\", \"app\"]")).unwrap();
+    let got = once(&dir, "src/it_proof.rs");
+    let r = got.0.iter().find(|r| r.rule == "same");
+    let said = format!("{:?} {:?}", r.map(|r| (r.verdict, &r.reason)), got.1);
+    println!("{said}");
+    assert!(r.is_some_and(|r| r.verdict == Unknown && r.reason.as_ref().unwrap().contains("asks for the feature fast")), "{said}");
 }
 
 /// What Kani itself gets wrong.

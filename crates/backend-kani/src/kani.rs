@@ -433,7 +433,7 @@ fn one<'a>(d: &Domain, left: &mut impl Iterator<Item = &'a Vec<u8>>) -> Option<V
         Domain::F64Any | Domain::F64Range(..) => Value::F64(f64::from_bits(number()? as u64)),
         Domain::Option(d, _) => Value::Option(if number()? != 0 { Some(Box::new(one(d, left)?)) } else { None }),
         Domain::Record(fs) => Value::Record(fs.iter().map(|f| one(&f.1, left)).collect::<Option<_>>()?),
-        Domain::Array { elem, min, max } => {
+        Domain::Array { elem, min, max, .. } => {
             let size = if min == max { *min } else { number()? as usize };
             // Kani always fills the whole list, and then cuts it.
             let mut all = (0..*max).map(|_| one(elem, left)).collect::<Option<Vec<_>>>()?;

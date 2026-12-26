@@ -55,6 +55,10 @@ pub struct Package {
     pub withheld: Vec<String>,
     /// Packages from here with code that runs while they are compiled.
     scripts: Vec<String>,
+    /// The same for all packages that this one is made of.
+    makers: Vec<String>,
+    /// Cargo's option for this package, if it leaves it out otherwise.
+    pick: Vec<String>,
     /// What stands between Cargo and the compiler in the user's own builds.
     wrappers: Vec<String>,
 }
@@ -87,6 +91,8 @@ const OWN: &[(&str, &str)] = &[
     ("RUSTUP_AUTO_INSTALL", "0"),
     // A second program around the compiler, from `.cargo/config.toml`.
     ("RUSTC_WORKSPACE_WRAPPER", ""),
+    // `CLICOLOR_FORCE`, or a setting for Cargo, puts colors into what is read here.
+    ("CARGO_TERM_COLOR", "never"),
 ];
 
 /// Starts a tool that has nothing to do with the user's code, with few variables.
@@ -109,8 +115,9 @@ pub fn real(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_owned())
 }
 
-/// Features that a package only gets when the whole workspace is built, because another part of it asks for them.
-fn more_features(dir: &Path, vars: &Vars, own: &[String]) -> Result<BTreeMap<String, Vec<String>>, String> {
+/// Features that a package only gets when the whole workspace is built, because another part of it asks for them. `me` is the package in `dir`,
+/// as in `shop v0.1.0`.
+fn more_features(dir: &Path, me: &str, pick: &[String], vars: &Vars, own: &[String]) -> Result<BTreeMap<String, Vec<String>>, String> {
     let list = |args: &[&str], more: &[String]| -> Result<BTreeMap<String, Vec<Vec<String>>>, String> {
         let o = run(with("cargo", vars).args(["tree", "--prefix", "none", "--format", "{p}\t{f}"]).args(args).args(more).current_dir(dir))?;
         if !o.status.success() {
@@ -124,7 +131,11 @@ fn more_features(dir: &Path, vars: &Vars, own: &[String]) -> Result<BTreeMap<Str
         }
         Ok(out)
     };
-    let (own, all) = (list(&["--edges", "normal,build"], own)?, list(&["--workspace", "--edges", "normal,build,dev"], &[])?);
+    let (own, all) = (list(&["--edges", "normal,build"], &[pick, own].concat())?, list(&["--workspace", "--edges", "normal,build,dev"], &[])?);
+    // Without this, a list that nobody can read here would look like one without new features.
+    if !own.contains_key(me) || !all.contains_key(me) {
+        return Err(format!("can't read which features this workspace has: `cargo tree` doesn't list `{me}`"));
+    }
     // A package can be there twice, once for the programs that run while others are compiled.
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, builds) in own {
@@ -201,15 +212,31 @@ impl Package {
         let mine = || packages.iter().filter(|p| p["source"].is_null() && p["name"] != "holdsup");
         let local: Vec<PathBuf> = mine().flat_map(|p| [folder(p)].into_iter().chain(library(p).filter(|l| !l.starts_with(folder(p))))).collect();
         let workspace = real(Path::new(j["workspace_root"].as_str().unwrap_or("")));
+        // As `default-members` says. `cargo build` in this folder doesn't build this package then, but whoever asks for it does.
+        let is_left_out = j["workspace_default_members"].as_array().is_some_and(|m| !m.contains(&me["id"]));
+        let pick = if is_left_out { vec!["--package".to_owned(), me["name"].as_str().unwrap_or("").to_owned()] } else { vec![] };
+        // All that this package is made of, or that runs for it, without what only tests need.
+        let (mut used, mut todo) = (BTreeSet::new(), vec![&me["id"]]);
+        while let Some(id) = todo.pop() {
+            if packages.iter().any(|p| p["id"] == *id && p["name"] != "holdsup") && used.insert(id.as_str()) {
+                let node = j["resolve"]["nodes"].as_array().into_iter().flatten().find(|n| n["id"] == *id);
+                let needs = node.and_then(|n| n["deps"].as_array()).into_iter().flatten();
+                todo.extend(needs.filter(|d| d["dep_kinds"].as_array().is_none_or(|k| k.iter().any(|k| k["kind"] != "dev"))).map(|d| &d["pkg"]));
+            }
+        }
+        let runs = |p: &Json| has(p, "custom-build") || has(p, "proc-macro");
+        let makers: BTreeSet<String> = packages.iter().filter(|p| runs(p) && used.contains(&p["id"].as_str())).filter_map(|p| p["name"].as_str().map(str::to_owned)).collect();
         let package = Package {
+            pick: pick.clone(),
+            makers: makers.into_iter().collect(),
             contracts: vec![],
-            more: if j["workspace_members"].as_array().is_some_and(|m| m.len() > 1) { more_features(dir, &vars, &features(of(&tested, dir), ""))? } else { BTreeMap::new() },
+            more: if j["workspace_members"].as_array().is_some_and(|m| m.len() > 1) { more_features(dir, &version(me), &pick, &vars, &features(of(&tested, dir), ""))? } else { BTreeMap::new() },
             scripted: packages.iter().filter(|p| has(p, "custom-build")).map(|p| version(p)).collect(),
             mine: mine().map(|p| version(p)).collect(),
             configs: local.iter().filter(|d| **d != workspace && d.starts_with(&workspace)).flat_map(|d| [d.join(".cargo/config.toml"), d.join(".cargo/config")]).filter(|f| f.is_file()).collect(),
             rust: line("release:"),
             lock: None,
-            scripts: packages.iter().filter(|p| p["source"].is_null() && (has(p, "custom-build") || has(p, "proc-macro"))).filter_map(|p| p["name"].as_str().map(str::to_owned)).collect(),
+            scripts: packages.iter().filter(|p| p["source"].is_null() && runs(p)).filter_map(|p| p["name"].as_str().map(str::to_owned)).collect(),
             wrappers: wrappers(dir, &vars),
             tested,
             withheld,
@@ -379,7 +406,7 @@ impl Package {
 
     /// Cargo's options for the features that this check is for, and one more.
     pub fn features_with(&self, more: &str) -> Vec<String> {
-        features(of(&self.tested, &self.dir), more)
+        [&*self.pick, &features(of(&self.tested, &self.dir), more)].concat()
     }
 
     /// What a proof says about the build.
@@ -398,6 +425,9 @@ impl Package {
         let mut out = vec![];
         if !self.withheld.is_empty() && !self.scripts.is_empty() {
             out.push(format!("the build scripts and macros of {} don't use these variables, which look like secrets, so holdsup doesn't pass them on: {}", self.scripts.join(", "), self.withheld.join(", ")));
+        }
+        if !self.makers.is_empty() {
+            out.push(format!("the build scripts and macros of {} make the same code in every build, wherever Cargo puts its results", self.makers.join(", ")));
         }
         if !self.configs.is_empty() {
             let names: Vec<String> = self.configs.iter().map(|c| sys::slashed(c.strip_prefix(&self.workspace).unwrap_or(c))).collect();
@@ -514,7 +544,7 @@ impl Package {
     /// The library of this package in a build of the whole workspace. Another part of it doesn't have to compile.
     pub fn whole_workspace(&self) -> Option<PathBuf> {
         let mut c = self.cargo(false);
-        c.args(["check", "--workspace", "--keep-going", "--message-format", "json", "--target-dir"]).arg(self.target.join("release")).args(self.features_with(""));
+        c.args(["check", "--workspace", "--keep-going", "--message-format", "json", "--target-dir"]).arg(self.target.join("release")).args(features(of(&self.tested, &self.dir), ""));
         self.noted(&messages(&run(&mut c).ok()?))
     }
 

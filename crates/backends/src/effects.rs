@@ -26,6 +26,8 @@ pub struct Set<'a> {
     /// Those that are not in a function that is called.
     direct: BTreeSet<Place<'a>>,
     calls: BTreeSet<&'a str>,
+    /// Whether it makes memory, which is new each time.
+    pub allocates: bool,
 }
 
 impl Set<'_> {
@@ -44,6 +46,8 @@ pub struct Effects<'a> {
     addressed: BTreeSet<&'a str>,
     /// Functions that something other than a call names. A call through a pointer can only be one of these.
     pointed: BTreeSet<&'a str>,
+    /// Members that are references or `mutable`, by their number. They can be anything, also in an object that is constant.
+    loose: BTreeSet<&'a str>,
     bodies: BTreeMap<&'a str, Vec<&'a Json>>,
     known: RefCell<BTreeMap<&'a str, Set<'a>>>,
 }
@@ -120,7 +124,7 @@ pub fn binds(n: &Json, k: &Json) -> bool {
 impl<'a> Effects<'a> {
     pub fn new(asts: &[&'a Json], functions: &BTreeMap<&'a str, Vec<(usize, &'a Json)>>) -> Self {
         let bodies = functions.iter().map(|(n, ds)| (*n, ds.iter().filter_map(|d| kids(d.1).any(|k| k["kind"] == "CompoundStmt").then_some(d.1)).collect())).collect();
-        let mut e = Effects { globals: BTreeMap::new(), addressed: BTreeSet::new(), pointed: BTreeSet::new(), bodies, known: RefCell::default() };
+        let mut e = Effects { globals: BTreeMap::new(), addressed: BTreeSet::new(), pointed: BTreeSet::new(), loose: BTreeSet::new(), bodies, known: RefCell::default() };
         asts.iter().for_each(|a| e.outlive(a, true));
         asts.iter().for_each(|a| e.take(a, false));
         e
@@ -130,6 +134,9 @@ impl<'a> Effects<'a> {
         let top = top && !["FunctionDecl", "CXXMethodDecl", "CXXConstructorDecl"].contains(&kind(n));
         if n["kind"] == "VarDecl" && (top || n["storageClass"].is_string()) {
             self.globals.extend(n["id"].as_str().map(|id| (id, name(n))));
+        }
+        if n["kind"] == "FieldDecl" && (n["mutable"] == true || ty(n).contains('&')) {
+            self.loose.extend(n["id"].as_str());
         }
         kids(n).for_each(|k| self.outlive(k, top));
     }
@@ -178,9 +185,10 @@ impl<'a> Effects<'a> {
         let far = !["StringLiteral", "CompoundLiteralExpr", "PredefinedExpr"].contains(&kind(bare(e)));
         all.into_iter()
             .filter_map(|r| match r {
-                Root::Variable(v) if ty(v).ends_with('&') => Some(Memory),
+                Root::Variable(v) if ty(v).contains('&') => Some(Memory),
+                Root::Shared(id) if self.loose.contains(id) => Some(Memory),
                 // Nothing can change it.
-                Root::Variable(v) if ty(v).starts_with("const ") && !ty(v).contains(['*', '&']) => None,
+                Root::Variable(v) if ty(v).starts_with("const ") && !ty(v).contains('*') && self.loose.is_empty() => None,
                 Root::Variable(v) => v["id"].as_str().map(|id| match self.globals.get(id) {
                     Some(name) => global(name),
                     None if self.addressed.contains(id) => Memory,
@@ -208,6 +216,7 @@ impl<'a> Effects<'a> {
             }
             "CallExpr" | "CXXMemberCallExpr" | "CXXOperatorCallExpr" => {
                 s.reads.extend(kids(n).skip(1).filter(|k| k["valueCategory"] == "lvalue").flat_map(|k| self.places(k)));
+                s.allocates |= matches!(callee(n), Some("malloc" | "calloc" | "realloc"));
                 match callee(n) {
                     Some(f) if self.bodies.get(f).is_some_and(|b| !b.is_empty()) => _ = s.calls.insert(f),
                     Some(f) if PURE.contains(&f) || f.starts_with("__builtin_") && !f.ends_with("_overflow") => {}
@@ -248,6 +257,7 @@ impl<'a> Effects<'a> {
         self.collect(n, &mut s);
         for f in s.calls.clone() {
             let of = self.of(f);
+            s.allocates |= of.allocates;
             s.reads.extend(of.reads);
             s.writes.extend(of.writes);
         }
@@ -266,6 +276,7 @@ impl<'a> Effects<'a> {
                 let mut s = Set::default();
                 self.bodies.get(f).into_iter().flatten().for_each(|b| self.collect(b, &mut s));
                 todo.extend(&s.calls);
+                all.allocates |= s.allocates;
                 all.reads.extend(s.reads.into_iter().filter(|p| !matches!(p, Local(_))));
                 all.writes.extend(s.writes.into_iter().filter(|p| !matches!(p, Local(_))));
             }

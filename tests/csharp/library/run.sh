@@ -110,9 +110,14 @@ expect "no home folder" pass "3 tested" PROOFS=.
 # Windows knows the folder without a variable.
 { [ -n "$exe" ] || [ -d "$dir/homeless/.holdsup/home" ]; } && [ ! -e "$dir/nowhere" ] || { echo "WRONG: $lang: it was not without a home folder"; exit 1; }
 
+# Its programs can't be in a folder that has the character in its name which separates paths there.
+[ -z "$exe" ] || odd="odd \$(touch pwned) '& -x"
 cp -r "$here/project/good" "$dir/$odd"
 tests() { cd "$dir/$odd" && "$HOLDSUP_BIN" check --accept TESTED; }
 expect "a project in a folder with spaces and shell characters" pass "3 tested" PROOFS=.
+cp -r "$here/project/good" "$dir/two${sep}folders"
+tests() { cd "$dir/two${sep}folders" && "$HOLDSUP_BIN" check --accept TESTED; }
+expect "a folder that .NET would split is an error" fail ".NET can't run a program in a folder with \`$sep\` in its name" PROOFS=.
 
 # A solution: a library, one that needs it, and a test project with proofs for each.
 make() { mkdir -p "$dir/solution/$1"; sed "$3" "$here/project/$2" > "$dir/solution/$1/$1.csproj"; }

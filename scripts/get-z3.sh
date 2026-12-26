@@ -28,9 +28,17 @@ fetch() {
 fetch "$wheel" "https://github.com/Z3Prover/z3/releases/download/z3-$version/z3_solver-$version.0-py3-none-$file.whl" || true
 if command -v sha256sum >/dev/null; then got=$(sha256sum "$wheel"); else got=$(shasum -a 256 "$wheel"); fi
 [ "${got%% *}" = "$sum" ] || { echo "the download is not complete, or not the file we expect. Try again, and delete $wheel if that does not help" >&2; exit 1; }
-unzip -p "$wheel" "z3_solver-$version.0.data/data/bin/z3$exe" > "$to/z3$exe"
+# Git Bash doesn't always have unzip, but Windows has a tar that reads such files.
+unpack() {
+  if command -v unzip >/dev/null; then unzip -p "$wheel" "$1"; else "${SYSTEMROOT:?unzip is not installed}/System32/tar.exe" -xOf "$wheel" "$1"; fi
+}
+unpack "z3_solver-$version.0.data/data/bin/z3$exe" > "$to/z3$exe"
 chmod +x "$to/z3$exe"
 # Windows doesn't have these of its own. Z3 brings them along for its Python package.
-[ -z "$exe" ] || unzip -q -o -j "$wheel" "z3/lib/msvcp140.dll" "z3/lib/vcruntime140*.dll" -d "$to"
+if [ -n "$exe" ]; then
+  for dll in msvcp140 vcruntime140; do unpack "z3/lib/$dll.dll" > "$to/$dll.dll"; done
+  # Not every processor has these.
+  for dll in vcruntime140_1 vcruntime140_threads; do unpack "z3/lib/$dll.dll" > "$to/$dll.dll" 2>/dev/null || rm -f "$to/$dll.dll"; done
+fi
 rm "$wheel"
 "$to/z3$exe" --version

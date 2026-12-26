@@ -124,7 +124,7 @@ pub fn text(a: &Again) -> String {
         Again::Fails(j) => ("The rule is broken for this input", j),
     };
     match j["failure"].as_str() {
-        Some(f) => format!("{word}. The function failed with {f}"),
+        Some(f) => format!("{word}. The function failed with {}", engine::texts::lines(f)),
         None => format!("{word}. The function returned {}", value(&j["returned"])),
     }
 }

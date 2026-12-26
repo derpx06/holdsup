@@ -5,6 +5,7 @@
 // 1. `holdsup compare` runs every program on both the real code and holdsup's model. Any difference is a bug. So for small functions with
 //    one trap each, which are mostly refused: a change through a second name, a pair where `concat` spreads it, a chain in a changed place.
 // 2. `holdsup check` gets contracts that are false for an input found here by running the code. A PROVEN is a false proof.
+// 3. texts.mjs does the first of these with functions about texts.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -32,7 +33,7 @@ const failures = [];
 
 // One slip in the generator could lose a kind of code, and then "0 differences" says less than it seems to. So these are written down here.
 /** How many different choices the generator has. A run of the usual length takes nearly all of them. */
-const CHOICES = 730;
+const CHOICES = 731;
 /** What the functions have to contain. */
 const KINDS = {
   compare: [
@@ -203,6 +204,11 @@ if (programs) {
   complete();
 }
 if (checks) await check();
+// Texts have a generator of their own.
+if (programs) {
+  const texts = spawnSync(process.execPath, [fileURLToPath(new URL("texts.mjs", import.meta.url)), "--seed", String(seed)], { stdio: "inherit" });
+  if (texts.status !== 0) failures.push({ texts: "see above" });
+}
 for (const f of failures.slice(0, 20)) console.log(JSON.stringify(f, null, 1));
 console.log(`seed ${seed}: ${failures.length ? `${failures.length} FAILURES` : "no failures"} in ${((Date.now() - start) / 1000).toFixed(1)} s`);
 if (failures.length || o.keep) console.log(`the programs are in ${dir}`);

@@ -53,9 +53,11 @@ import ast
 import bisect
 import builtins
 import collections
+import copy
 import dataclasses
 import enum
 import functools
+import importlib.machinery
 import importlib.util
 import itertools
 import marshal
@@ -71,8 +73,9 @@ try:
 except ImportError:
     EXTENSIONS = []
 
+from holdsup import _fresh
 from holdsup._fresh import ASIDE, settle, settled
-from holdsup._types import Unexpected, encode, names_of
+from holdsup._types import Unexpected, encode, has, names_of, quoted
 
 PROOF = "holdsup_proof"
 BUILTINS = dict(vars(builtins))
@@ -383,10 +386,18 @@ def told(e):
 
 def load(manifest):
     tests = where_in_tests(manifest)
+    # What an installed package changed while Python started, before this file noted what is there.
+    early = _fresh.replaced({"builtins": None, **{m.__name__: None for m in LIBRARY}})
     for f in manifest["files"]:
         before = set(sys.modules)
         first = len(holdsup._recorded)
         old_path = list(sys.path)
+        # Before the folder of the package is on the path, where a namesake would be found instead.
+        for name in f["own"]:
+            try:
+                importlib.import_module(name)
+            except BaseException:  # not every one is there on every system
+                pass
         sys.path[:0] = f["path"]
         importlib.invalidate_caches()
         spec = importlib.util.spec_from_file_location(PROOF, f["file"])
@@ -400,13 +411,17 @@ def load(manifest):
             wrong = f"{f['file']} can't be loaded: {told(e)}"
         finally:
             sys.path[:] = old_path
+        for name in [] if wrong or manifest["session"] else f["inner"]:
+            there = importlib.machinery.PathFinder.find_spec(name)
+            if there and there.origin and name in sys.modules:
+                wrong = f"`{name}` is {sys.modules[name].__file__} here, but {there.origin} in a program that isn't started in {f['path'][0]}. Write `from . import {name}` or the full name of the package"
         found = holdsup._recorded[first:]
         if not wrong and len(found) != len(f["contracts"]):
             wrong = f"{f['file']} declares {len(f['contracts'])} contracts but recorded {len(found)} when it ran, so what holdsup read is not what runs"
         if wrong:
             contracts.update({about["id"]: ({**about, "wrong": wrong}, None) for about in f["contracts"]})
             found = []
-        library = replaced()
+        library = early or replaced()
         other = None if wrong else other_files(sorted(set(sys.modules) - before - {PROOF}), f["path"], manifest["session"])
         for about, real in zip(f["contracts"], found):
             about["result"] = as_type(about.get("result"))
@@ -446,9 +461,10 @@ def check(names, proof, library, tests, session):
             old = old_code(file, session["cache"], session["hashes"])
             expect(not old, f"{old} is older than {file}, but Python runs it for the tests until it is removed")
         as_read(m, name, kind, data, lambda n: loaded(n, proof))
+        if kind in ("builtin", "outside"):
+            expect(library is None, f"`{library}` of Python's library was changed")
         if kind == "outside":
             source, there = data[0], sys.modules[data[0]]
-            expect(library is None, f"`{library}` of Python's library was changed")
             if source in tests and tests[source]:
                 expect(getattr(there, "__file__", None) and os.path.samefile(tests[source], there.__file__), f"the tests use {tests[source]} for `{source}`, but {where} is another one")
 
@@ -537,8 +553,11 @@ def compare(about, real, proof):
 
 
 def plain(v):
-    if v is None or type(v) in (bool, str):
+    if v is None or type(v) is bool:
         return v
+    if type(v) is str:
+        # Without quotes, holdsup would take the last two for a number or a boolean.
+        return quoted(v) if v.startswith(('"', "the number ", "the boolean ")) else v
     if type(v) in (int, float):
         return encode(v, ((type(v).__name__,),))
     if type(v) in (list, tuple):
@@ -558,9 +577,9 @@ def call(request):
         # New objects each time, so that code which changes its inputs can't affect the rules.
         return {n: r._make(given[n]) for n, r in c["inputs"].items()}
 
-    def answer(rule, **more):
+    def answer(rule, given=None, **more):
         code = rule.__code__
-        values = {**fresh(), **more}
+        values = {**(fresh() if given is None else given), **more}
         try:
             return rule(**{n: values[n] for n in code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]})
         except Exception:
@@ -576,6 +595,7 @@ def call(request):
     if not all(holds(r) for r in c["requires"].values()):
         return {"allowed": False}
     inputs = fresh()
+    after = {**inputs}
     first = [inputs.pop(n) for n in (about["function"][2] if about.get("function") else []) if n in inputs]
     try:
         result = c["function"](*first, **inputs)
@@ -585,20 +605,37 @@ def call(request):
         except Exception:
             text = type(e).__name__
         return {"allowed": True, "threw": text, "may_fail": c["may_raise"] is not None and holds(c["may_raise"])}
+
+    def unsure(answers):
+        """The rules that give no answer, or another one if the result is one of the inputs, or shares a part with them. They get copies here, so they can't know."""
+
+        def shares(rule):
+            try:
+                together, apart = copy.deepcopy((result, after)), (copy.deepcopy(result), copy.deepcopy(after))
+            except Exception:  # not everything can be copied
+                return False
+            one, two = (answer(rule, given=g, result=r) for r, g in (together, apart))
+            return type(one) is type(two) is bool and one != two
+
+        return [n for n, a in answers.items() if type(a) is not bool or shares(c["ensures"][n])]
+
     if about["result"] is None:
         # The checker could not read the function, so nobody knows its type. This is only shown to a person.
         if hasattr(result, "__await__") or hasattr(result, "__next__"):
             return {"error": f"it returned a {type(result).__name__}, which holdsup can't look into"}
         returned = plain(result)
         answers = {n: answer(r, result=result) for n, r in c["ensures"].items()}
-        return {"allowed": True, "returned": returned, "rules": {n: a is True for n, a in answers.items()}, "unsure": [n for n, a in answers.items() if type(a) is not bool]}
+        return {"allowed": True, "returned": returned, "rules": {n: a is True for n, a in answers.items()}, "unsure": unsure(answers)}
+    shown = {}
     try:
         returned = encode(result, about["result"])
+        if has(about["result"], "str"):
+            shown = {"shown": encode(result, about["result"], shown=True)}
     except Unexpected as e:
         # The translation has the wrong type for the result. No value of that type looks like this.
         returned = {"unexpected result": str(e)}
     answers = {n: answer(r, result=result) for n, r in c["ensures"].items()}
-    return {"allowed": True, "returned": returned, "rules": {n: bool(a) for n, a in answers.items()}, "unsure": [n for n, a in answers.items() if type(a) is not bool]}
+    return {"allowed": True, "returned": returned, **shown, "rules": {n: bool(a) for n, a in answers.items()}, "unsure": unsure(answers)}
 
 
 def main():
@@ -630,7 +667,8 @@ def main():
                 reply = {"error": f"unknown request {request['op']}"}
         except BaseException as e:
             reply = {"error": f"{type(e).__name__}: {e}"}
-        replies.write(json.dumps(reply, allow_nan=False) + "\n")
+        # An error can quote half a character, which JSON can't hold.
+        replies.write(json.dumps(reply, allow_nan=False, ensure_ascii=False).encode("utf-8", "replace").decode() + "\n")
         replies.flush()
 
 

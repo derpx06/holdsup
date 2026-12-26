@@ -80,6 +80,34 @@ impl Program for Model {
     }
 }
 
+/// Fails like the model, except for one input: a list with one item that is absent, next to three empty lists.
+struct AloneIsFine(Model);
+impl Program for AloneIsFine {
+    fn call(&mut self, id: &str, i: &Json) -> Result<Real, RunError> {
+        let real = self.0.call(id, i)?;
+        let alone = *i == json!({"a": [], "b": [], "c": [null], "d": []});
+        Ok(if alone { Real { returned: Some(json!(0)), threw: None, rules: vec![("e".into(), false)], ..real } } else { real })
+    }
+}
+
+#[test]
+fn the_inputs_at_the_edge_all_run_for_real() {
+    let list = json!({"array": {"elem": {"option": "int"}, "max": 3}});
+    let names = ["a", "b", "c", "d"];
+    let params: Vec<Json> = names.iter().map(|n| json!([n, list])).collect();
+    let ranges: Vec<Json> = names.iter().map(|n| json!([n, {"array_of": {"option_of": {"int_range": ["0", "9"]}}, "min": 0, "max": 3}])).collect();
+    let with_result: Vec<Json> = std::iter::once(json!(["r", "int"])).chain(params.iter().cloned()).collect();
+    let c = json!({"var": "c"});
+    let first = json!({"unwrap": {"index": {"int": "0"}, "of": c}});
+    let m = vir::parse_module(&json!({"vir": 1, "language": "t", "frontend": "t", "refusals": [], "functions": [
+        {"name": "f", "file": "a", "line": 1, "params": params, "result": "int", "body": [{"return": {"cond": [{"op": "int.eq", "args": [{"len": c}, {"int": "0"}]}, {"int": "1"}, first]}}]},
+        {"name": "e", "file": "a", "line": 1, "params": with_result, "result": "bool", "body": [{"return": {"bool": true}}]},
+    ], "contracts": [{"id": "c", "function": "f", "file": "a", "line": 1, "inputs": ranges, "requires": [], "ensures": [{"name": "e", "function": "e", "text": ""}]}]}))
+    .unwrap();
+    let rs = check_contract(&m, &m.contracts[0], &options(0), &mut AloneIsFine(Model(m.clone())));
+    assert!(rs.iter().all(|r| r.verdict == Verdict::Unknown && r.tool_bug.is_some()), "{rs:?}");
+}
+
 /// `f(x) = body`, with the locals `k` and `n`, one input rule and one rule about the result.
 fn looping(body: Json, max: &str, requires: Json, rule: Json) -> Vec<Report> {
     let f = |name: &str, params: Json, result: &str, body: Json| json!({"name": name, "file": "a", "line": 1, "params": params, "result": result, "body": with_locals(body)});

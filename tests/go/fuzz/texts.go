@@ -59,6 +59,57 @@ func orSelf[T any](f func(T) T, x T) T {
 	return f(x)
 }
 
+// odd makes broken characters likely: the first and the last byte of each kind, and a few letters.
+func odd(s string) string {
+	bs := []byte(s)
+	for i := range bs {
+		bs[i] = "\x7f\x80\x8f\x90\x9f\xa0\xbf\xc0\xc1\xc2\xdf\xe0\xe1\xec\xed\xee\xef\xf0\xf1\xf3\xf4\xf5\xff\x85aA0-=\v\t "[bs[i]%32]
+	}
+	return string(bs)
+}
+
+// real is a text with a few whole characters, white space among them, and one byte that can break them.
+func real(s string) (out string) {
+	for i := range len(s) {
+		out += [...]string{"é", "\u0085", "\u00a0", "€", "\u2003", "\u200b", "\u3000", "\ud7ff", "\ufffd", "😀", "a", "K", " ", "\xe2", "\x80", "="}[s[i]%16]
+	}
+	return
+}
+
+// edge has the first and the last character of each length, and what is just not one any more.
+func edge(s string) (out string) {
+	for i := range len(s) {
+		out += [...]string{"\xc1\xbf", "\xc2\x80", "\xdf\xbf", "\xe0\x9f\xbf", "\xe0\xa0\x80", "\xec\xbf\xbf", "\xed\x9f\xbf", "\xed\xa0\x80", "\xee\x80\x80",
+			"\xf0\x8f\xbf\xbf", "\xf0\x90\x80\x80", "\xf4\x8f\xbf\xbf", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xe2\x82", "\xf0\x9f\x98"}[s[i]%16]
+	}
+	return
+}
+
+// few has only two letters, so that most of what is looked for is there, and more than once.
+func few(s string) (out string) {
+	for i := range len(s) {
+		out += string("ab"[s[i]%2])
+	}
+	return
+}
+
+// nearly gives what is nearly a number.
+func nearly(s string) (out string) {
+	for i := range len(s) {
+		out += string("0123456789987650+-_x"[s[i]%20])
+	}
+	return
+}
+
+// edges has the first and the last letter or digit of each kind, and what stands next to them.
+const edges = "/09:@AZ[` + "`" + `az{\x7f"
+
+// atLimit gives the last number that fits in some size, or the first one that doesn't.
+func atLimit(n int) string {
+	return [...]string{"127", "128", "-128", "-129", "65535", "65536", "9223372036854775807", "9223372036854775808", "-9223372036854775808",
+		"-9223372036854775809", "18446744073709551615", "18446744073709551616"}[uint(n)%12]
+}
+
 func surround(with string) func(string) string { return func(s string) string { return with + s + with } }
 `
 
@@ -73,11 +124,21 @@ func (g *gen) whole() string {
 	if g.budget < 0 {
 		return g.of("n", "n", "k", "3")
 	}
-	switch g.Intn(12) {
+	switch g.Intn(19) {
 	case 0, 1:
 		return "len(" + g.str() + ")"
+	case 12:
+		return "utf8.RuneCountInString(" + g.str() + ")"
+	case 13, 17:
+		return "strings." + g.of("Count", "Count", "Count", "Index", "LastIndex") + "(" + g.of("few(d)", "few(d)", g.str()) + ", " + g.of(`"a"`, `"é"`, `"aa"`, `"aba"`, `"\x80"`) + ")"
+	case 14:
+		return "strings.Index(" + g.of(g.str(), "d") + ", " + g.of("c", "d[len(d)/2:]", "d", g.str()) + ")"
+	case 15:
+		return "strings." + g.of(`IndexAny(`+g.str()+`, "a=\x7f")`, `IndexRune(`+g.str()+`, 'é')`, `IndexRune(`+g.str()+`, '\x7f')`)
+	case 16, 18:
+		return "len(" + g.of("strings.Split("+g.str()+`, "=")`, "strings.Split("+g.str()+`, "é")`, "strings.Fields("+g.str()+")", "[]rune("+g.str()+")", "[]rune("+g.str()+")", "[]rune("+g.str()+")") + ")"
 	case 2:
-		return "strings.Index(" + g.str() + ", " + g.known() + ")"
+		return "strings." + g.of("Index", "LastIndex") + "(" + g.str() + ", " + g.known() + ")"
 	case 3:
 		return "strings.IndexByte(" + g.str() + ", " + g.of("'a'", "'-'", "0x31") + ")"
 	case 4:
@@ -107,9 +168,19 @@ func (g *gen) letter() string {
 }
 
 func (g *gen) holds() string {
-	switch g.Intn(9) {
+	switch g.Intn(15) {
 	case 0:
 		return "ok"
+	case 9:
+		return g.of("utf8.ValidString("+g.str()+")", "utf8.ValidString("+g.str()+")", "utf8.RuneStart("+g.letter()+")", "utf8.RuneLen(rune(m%0x120000)) > k")
+	case 10:
+		return "strings." + g.of(`ContainsAny(`+g.str()+`, "0 =")`, `ContainsRune(`+g.str()+`, '€')`, `Contains(`+g.str()+`, `+g.str()+`)`)
+	case 11:
+		return "strings.EqualFold(" + g.str() + ", " + g.str() + ")"
+	case 12, 14:
+		return "unicode." + g.of("IsSpace", "IsSpace", "IsDigit", "IsLetter", "IsUpper", "IsLower") + "(rune(" + g.of(g.letter(), "edges[uint(n)%13]", "edges[uint(n)%13]", "n", "n/10-8", "'a'") + "))"
+	case 13:
+		return g.of("d", "c") + g.of(" < ", " == ", " > ") + g.of("c", g.str())
 	case 1:
 		return "n " + g.of("<", ">", "==") + " " + g.whole()
 	case 2:
@@ -136,7 +207,7 @@ func (g *gen) verb() (string, string) {
 	case 3, 6:
 		return g.of("%t", "%v", "%6t"), g.of("ok", "n > 3")
 	case 4:
-		return "%c", g.of("b", "'a'", "'é'", "rune(n)", "0x110000")
+		return "%c", g.of("b", "'a'", "'é'", "rune(n)", "0x110000", "rune(m)", "m%0x120000", "b", "0x7fe+k", "0xd7ff+k", "0xfffe+k", "0x10fffd+k")
 	case 5:
 		return "100%%%s", g.str()
 	}
@@ -156,9 +227,15 @@ func (g *gen) str() string {
 	if g.budget--; g.budget < 0 {
 		return g.of(g.texts...)
 	}
-	switch g.Intn(30) {
+	switch g.Intn(34) {
 	case 0, 1:
 		return g.of(plainTexts...)
+	case 30, 31:
+		return g.of("d", "d", "odd(d)", "real(d)", "edge(d)", "few(d)")
+	case 33:
+		return g.of("min", "max") + "(" + g.str() + ", " + g.str() + ")"
+	case 32:
+		return "string(unicode." + g.of("ToUpper", "ToLower") + "(rune(" + g.of(g.letter(), "edges[uint(n)%13]") + ")))"
 	case 2, 3:
 		return "strconv.Itoa(" + g.whole() + ")"
 	case 4:
@@ -189,7 +266,7 @@ func (g *gen) str() string {
 		v := g.of(g.texts...)
 		return v + g.of("[1:]", "[:1]", "[k:]", "[:len("+v+")/2]", "[len("+v+")/2:]", "[min(1, len("+v+")):]", "[k:n]", "[k:]", "[:]")
 	case 21, 27, 28, 29:
-		return "string(" + g.of("rune(b)", "'a'+rune(b%26)", "rune(n)", "[]byte("+g.str()+")", "[]rune("+g.str()+")", "Name(c)", "append([]byte("+g.str()+"), "+g.str()+"...)", "append([]byte(nil), "+g.letter()+", 'x')") + ")"
+		return "string(" + g.of("rune(b)", "'a'+rune(b%26)", "rune(n)", "rune(m)", "rune(m%0x120000)", "rune(0x7fe+k)", "rune(0xd7ff+k)", "rune(0xdffe+k)", "rune(0xfffe+k)", "rune(0x10fffd+k)", "[]rune{rune(m%0x20000), rune(n)}", "[]byte("+g.str()+")", "[]rune("+g.str()+")", "Name(c)", "append([]byte("+g.str()+"), "+g.str()+"...)", "append([]byte(nil), "+g.letter()+", 'x')") + ")"
 	case 23:
 		return "Name(" + g.str() + ").Twice()"
 	case 24:
@@ -218,8 +295,36 @@ func (g *gen) within(depth int) {
 
 func (g *gen) textStmt(depth int) {
 	g.budget = 4
-	s := g.of(g.texts[2:]...) // The first two are parameters.
-	switch g.Intn(17) {
+	s := g.of(g.texts[3:]...) // The others can't be changed.
+	switch g.Intn(24) {
+	case 17:
+		v := g.fresh()
+		g.line("%s, %sb, ok := strings.Cut(%s, %s)", v, v, g.str(), g.of(`"="`, `"é"`, `"\x80"`, "c", `""`))
+		g.line("if ok {")
+		g.line("%s = %sb + %s", s, v, v)
+		g.line("}")
+	case 18, 21:
+		v := g.fresh()
+		g.line("%s, %se := strconv.%s", v, v, fmt.Sprintf(g.of("Atoi(%s)", "Atoi(%s)", "ParseInt(%s, 10, 64)", "ParseInt(%s, 10, 8)", "ParseUint(%s, 10, 64)", "ParseUint(%s, 10, 16)", "ParseInt(%s, 10, 0)"),
+			g.of("nearly(d)", "nearly(d)", "atLimit(n)", "atLimit(n)", "atLimit(n)", `"12" + nearly(d)`, `"-12" + nearly(d)`, `"6553" + nearly(d)`, `"922337203685477580" + nearly(d)`, `"-92233720368547758" + nearly(d)`, `"1844674407370955161" + nearly(d)`, g.str())))
+		g.line("t += int(%s)", v)
+		g.line("if %se != nil {", v)
+		g.line("t ^= 1")
+		g.line("}")
+	case 22:
+		g.line("t += strings.Count(few(d), %s) * 16", g.of(`"aa"`, `"aba"`))
+	case 23:
+		g.line("if utf8.ValidString(odd(d[:min(%s, len(d))])) {", g.of("1", "1", "2"))
+		g.line("t ^= 32")
+		g.line("}")
+	case 19:
+		v := g.fresh()
+		g.line("%s, %sw := utf8.%s(%s)", v, v, g.of("DecodeRuneInString", "DecodeRuneInString", "DecodeLastRuneInString"), g.of("d", "odd(d)", "edge(d)", g.str()))
+		g.line("t += int(%s)*8 + %sw", v, v)
+	case 20:
+		g.line("for i, x := range strings.%s {", g.of(`Split(odd(d), "=")`, `Split(d, "a")`, "Fields(real(d))", "Fields(odd(d))", "Fields("+g.str()+")"))
+		g.line("%s = x + %s[:min(i, len(%s))]", s, s, s)
+		g.line("}")
 	case 0, 1:
 		g.line("%s += %s", s, g.str())
 	case 2:
@@ -247,7 +352,7 @@ func (g *gen) textStmt(depth int) {
 		}
 		g.line("%s = %s", s, g.str())
 	case 6:
-		g.line("for i, r := range %s {", g.of(s, g.str()))
+		g.line("for i, r := range %s {", g.of(s, "d", "odd(d)", "edge(d)", g.str()))
 		g.line("t += i + int(r)")
 		if g.Intn(2) == 0 {
 			g.line("if r == 'a' {")
@@ -264,7 +369,7 @@ func (g *gen) textStmt(depth int) {
 		g.line(g.of("var %s strings.Builder", "%s := strings.Builder{}"), w)
 		for range 1 + g.Intn(4) {
 			g.budget = 2
-			g.line(g.of("%[1]s.WriteString(%[2]s)", "%[1]s.WriteByte(%[3]s)", "%[1]s.WriteRune(%[4]s)", "fmt.Fprintf(&%[1]s, %[5]s)", "fmt.Fprint(&%[1]s, n, %[2]s)", "%[1]s.Grow(8)", "if ok {\n%[1]s.Reset()\n}"), w, g.str(), g.letter(), g.of("'é'", "'a' + rune(b%3)", "rune(b)"), g.format())
+			g.line(g.of("%[1]s.WriteString(%[2]s)", "%[1]s.WriteByte(%[3]s)", "%[1]s.WriteRune(%[4]s)", "fmt.Fprintf(&%[1]s, %[5]s)", "fmt.Fprint(&%[1]s, n, %[2]s)", "%[1]s.Grow(8)", "if ok {\n%[1]s.Reset()\n}"), w, g.str(), g.letter(), g.of("'é'", "'a' + rune(b%3)", "rune(b)", "rune(m%0x120000)"), g.format())
 		}
 		g.line("t += %s.Len()", w)
 		g.line("%s = %s.String()", s, w)
@@ -334,9 +439,12 @@ func (g *gen) textStmt(depth int) {
 // text gives the code of one such function, and its contract.
 func (g *gen) text(name string) (string, string) {
 	g.out.Reset()
-	g.texts, g.function, g.shares = []string{"c", `"x"`, "s"}, "", false
-	g.line("\nfunc %s(c string, n, k int, m int64, b uint8, ok bool) (string, int) {", name)
+	g.texts, g.function, g.shares = []string{"c", `"x"`, "d", "s"}, "", false
+	g.line("\nfunc %s(c, d string, n, k int, m int64, b uint8, ok bool) (string, int) {", name)
 	g.budget = 6
+	if g.Intn(4) > 0 {
+		g.line("d = %s(d)", g.of("odd", "odd", "real", "edge", "edge", "few"))
+	}
 	g.line("t, s := 0, %s", g.str0())
 	for range g.Intn(5) {
 		g.textStmt(1)
@@ -346,13 +454,13 @@ func (g *gen) text(name string) (string, string) {
 	g.line("return %s, t", g.of("s", g.str()))
 	g.line("}")
 	g.budget = 4
-	g.texts, g.function = []string{"c", "r"}, ""
+	g.texts, g.function = []string{"c", "r", "d"}, ""
 	rule := g.holds()
 	return g.out.String(), strings.ReplaceAll(strings.ReplaceAll(`
 var _ = holdsup.Contract(NAME, holdsup.Spec{
-	Inputs:   holdsup.Inputs{"c": holdsup.OneOf("a", "", "ab", " aAb1 ", "é-"), "n": holdsup.Int(-12, 1200), "k": holdsup.Int(-2, 4), "m": holdsup.Any(), "b": holdsup.Any(), "ok": holdsup.Any()},
-	Ensures:  holdsup.Rules{"rule": func(r string, t int, c string, n, k int, m int64, b uint8, ok bool) bool { return RULE }},
-	MayPanic: func(c string, n, k int, m int64, b uint8, ok bool) bool { return true },
+	Inputs:   holdsup.Inputs{"c": holdsup.OneOf("a", "", "ab", " aAb1 ", "é-"), "d": holdsup.Texts{Max: 6}, "n": holdsup.Int(-12, 1200), "k": holdsup.Int(-2, 4), "m": holdsup.Any(), "b": holdsup.Any(), "ok": holdsup.Any()},
+	Ensures:  holdsup.Rules{"rule": func(r string, t int, c, d string, n, k int, m int64, b uint8, ok bool) bool { return RULE }},
+	MayPanic: func(c, d string, n, k int, m int64, b uint8, ok bool) bool { return true },
 })
 `, "NAME", name), "RULE", rule)
 }
@@ -360,7 +468,7 @@ var _ = holdsup.Contract(NAME, holdsup.Spec{
 // str0 is the first text, which can only read the parameters.
 func (g *gen) str0() string {
 	all := g.texts
-	g.texts = []string{"c", `"x"`}
+	g.texts = []string{"c", `"x"`, "d"}
 	defer func() { g.texts = all }()
 	return g.str()
 }

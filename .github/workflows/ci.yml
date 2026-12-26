@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, try]
   pull_request:
   schedule:
     # New random programs every night.
@@ -28,7 +28,8 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    # Macs with Intel need more than three hours, and the others about one.
+    timeout-minutes: 300
     defaults:
       run:
         # On Windows, this is Git Bash. Only the tests need it, never holdsup.
@@ -61,8 +62,8 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.os && inputs.os != 'all' && format('["{0}"]', inputs.os) || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
-    # Macs with Intel need 1.5 to 2 times as long as the others, which take up to an hour.
-    timeout-minutes: 150
+    # Macs with Intel need up to three hours, and the others up to an hour.
+    timeout-minutes: 240
     env:
       HOLDSUP_EXPECT: typescript python go ruby php lua perl csharp kotlin dart elixir swift julia r scala ocaml haskell zig java ${{ !startsWith(matrix.os, 'windows') && 'rust' || '' }} ${{ startsWith(matrix.os, 'ubuntu') && 'c cpp' || '' }}
       # The name of the package, Rust's name for the system, and Python's.

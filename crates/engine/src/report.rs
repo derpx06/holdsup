@@ -54,6 +54,8 @@ pub struct Report {
     pub line: u32,
     /// Inputs by name.
     pub input: Option<Json>,
+    /// The same for messages, where the numbers of a text are the text, in quotes.
+    pub readable: Option<Json>,
     /// What the function returned, if it did.
     pub actual: Option<Json>,
     /// How it failed, if it did.

@@ -13,15 +13,15 @@ pub struct Line<'a> {
 }
 
 /// `# 12 "file.h" 1 3`: where the lines after it come from.
-struct Marker {
+pub struct Marker {
     line: u32,
-    file: String,
-    enters: bool,
+    pub file: String,
+    pub enters: bool,
     leaves: bool,
-    system: bool,
+    pub system: bool,
 }
 
-fn marker(line: &str) -> Option<Marker> {
+pub fn marker(line: &str) -> Option<Marker> {
     let (number, rest) = line.strip_prefix("# ")?.split_once(" \"")?;
     let number = number.parse().ok()?;
     let (mut file, mut rest) = (Vec::new(), rest.as_bytes());
@@ -45,22 +45,22 @@ fn marker(line: &str) -> Option<Marker> {
 }
 
 /// Follows the markers, and knows whether the current file is the user's.
-struct Files {
+pub struct Files {
     from_user: Vec<bool>,
 }
 
 impl Files {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Files { from_user: vec![true] }
     }
-    fn go(&mut self, m: &Marker) {
+    pub fn go(&mut self, m: &Marker) {
         if m.enters {
             self.from_user.push(!m.system && !m.file.starts_with('<'));
         } else if m.leaves && self.from_user.len() > 1 {
             self.from_user.pop();
         }
     }
-    fn user(&self) -> bool {
+    pub fn user(&self) -> bool {
         self.from_user.last() == Some(&true)
     }
 }
@@ -314,7 +314,8 @@ pub fn plain_literal(s: &str, kind: &str) -> bool {
                 Some(hex) => digits(hex, u8::is_ascii_hexdigit),
                 None if number.starts_with("0b") || number.starts_with("0B") => digits(&number[2..], |c| matches!(c, b'0' | b'1')),
                 None if number.len() > 1 && number.starts_with('0') => digits(number, |c| (b'0'..=b'7').contains(c)),
-                None => digits(number, u8::is_ascii_digit),
+                // gcc takes a larger one for an `__int128`, and clang for an `unsigned long`.
+                None => digits(number, u8::is_ascii_digit) && (suffix.contains(['u', 'U']) || number.parse::<i64>().is_ok()),
             };
             suffix_ok && number_ok
         }

@@ -14,7 +14,7 @@
 use crate::cargo::{Package, real};
 use crate::kani::VERSION;
 use crate::tested::{Built, Vars};
-use crate::mir::{OWN, address, asks_about_overflow, behind_dyn, changes, compares_memory, differences, is_basic, is_plain, mentions, orders_bools, orders_types, parameters, reached, with_std, without_new, words};
+use crate::mir::{OWN, address, asks_about_overflow, behind_dyn, changes, compares_memory, counts_units, differences, is_basic, is_plain, mentions, orders_bools, orders_types, parameters, reached, with_std, without_new, words};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -166,6 +166,11 @@ impl Call {
         self.args.iter().filter(move |a| a.key == key).map(|a| a.value.as_str())
     }
 
+    /// A `cdylib` or a `staticlib` would need the finished libraries of all other crates, and has the same code as a `lib`.
+    fn kind(&self) -> [&str; 2] {
+        ["--crate-type", if self.values("--crate-type").any(|t| t == "proc-macro") { "proc-macro" } else { "lib" }]
+    }
+
     fn name(&self) -> &str {
         self.values("--crate-name").next().unwrap_or("")
     }
@@ -200,7 +205,7 @@ impl Call {
     }
 
     fn run(&self, what: &str, scratch: &Path) -> Option<String> {
-        const OUTPUT: &[&str] = &["--emit", "--out-dir", "--json", "--error-format"];
+        const OUTPUT: &[&str] = &["--emit", "--out-dir", "--json", "--error-format", "--crate-type"];
         let mut c = Command::new(&self.program);
         for a in self.args.iter().filter(|a| !OUTPUT.contains(&&*a.key) && !a.value.starts_with("incremental=")) {
             c.arg(&a.key);
@@ -211,7 +216,7 @@ impl Call {
         // Like Kani: without the code that cleans up after a panic, and with full names. The compiler's own checks of addresses are not
         // the user's.
         c.args([what, "-Zmir-opt-level=0", "-Cpanic=abort", "-Ztrim-diagnostic-paths=no", "-Zmir-enable-passes=-RemoveStorageMarkers,-CheckAlignment,-CheckNull,-CheckEnums"]);
-        c.arg("--out-dir").arg(scratch).env_clear().envs(self.env.iter().map(|(k, v)| (k, v))).env("RUSTC_BOOTSTRAP", "1");
+        c.args(self.kind()).arg("--out-dir").arg(scratch).env_clear().envs(self.env.iter().map(|(k, v)| (k, v))).env("RUSTC_BOOTSTRAP", "1");
         let o = c.current_dir(&self.dir).output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
     }
@@ -232,7 +237,7 @@ impl Call {
     fn show(&self, how: &str, like: &Call, scratch: &Path) -> Option<String> {
         // Kani's own compiler switches on `cfg(kani)` without being asked. This is the one that it is made from.
         let mut c = Command::new(Path::new(&self.program).ancestors().nth(2)?.join("toolchain/bin/rustc"));
-        const OUTPUT: &[&str] = &["--emit", "--out-dir", "--json", "--error-format", "--kani-compiler"];
+        const OUTPUT: &[&str] = &["--emit", "--out-dir", "--json", "--error-format", "--kani-compiler", "--crate-type"];
         let own = self.args.iter().filter(|a| !a.is_setting() && !a.is_source() && !OUTPUT.contains(&&*a.key) && !["incremental=", "llvm-args="].iter().any(|v| a.value.starts_with(v)));
         for a in own.chain(like.args.iter().filter(|a| a.is_setting() || a.is_source())) {
             c.arg(&a.key);
@@ -241,7 +246,7 @@ impl Call {
             }
         }
         // The compiler's own checks of addresses are not the user's.
-        c.arg("--out-dir").arg(scratch).arg(format!("-Zunpretty={how}")).arg("-Zmir-enable-passes=-RemoveStorageMarkers,-CheckAlignment,-CheckNull,-CheckEnums");
+        c.args(self.kind()).arg("--out-dir").arg(scratch).arg(format!("-Zunpretty={how}")).arg("-Zmir-enable-passes=-RemoveStorageMarkers,-CheckAlignment,-CheckNull,-CheckEnums");
         c.env_clear().envs(like.env.iter().map(|(k, v)| (k, v))).envs(["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"].iter().filter_map(|k| Some((*k, self.var(k)?))));
         let o = c.current_dir(&like.dir).output().ok()?;
         o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -460,8 +465,15 @@ impl Crates {
         let mut todo: Vec<PathBuf> = p.whole_workspace().into_iter().collect();
         let mut done = BTreeSet::new();
         while let Some(f) = todo.pop() {
-            let Some(call) = Call::of(&f).filter(|c| p.is_new(c.var("CARGO_PKG_NAME").unwrap_or(""), &f)) else { continue };
+            let Some(call) = Call::of(&f).filter(|c| p.is_new(c.var("CARGO_PKG_NAME").unwrap_or(""), &f)) else {
+                self.everywhere.get_or_insert(format!("can't find how {} is compiled when the whole workspace is built, {DIFFERENT}", f.display()));
+                continue;
+            };
             if !done.insert(f.clone()) {
+                continue;
+            }
+            // What a macro uses can be another build, with fewer features. Only what the program itself uses counts, and that has one build.
+            if call.values("--crate-type").any(|t| t == "proc-macro") {
                 continue;
             }
             todo.extend(call.uses().into_values());
@@ -1000,7 +1012,8 @@ pub fn finds_out(program: &str, mir: &str, aligned: bool) -> Option<String> {
     let how = |how: String| if how.is_empty() { how } else { format!(" ({how})") };
     let types = || orders_types(&all, program).map(|f| format!("`{f}` makes something of the number of a type, and every version of Rust gives other numbers"));
     let compares = || compares_memory(&all).map(|f| format!("`{f}` calls `memcmp`, and only the sign of its result is the same everywhere"));
-    asks.or_else(compares).or_else(|| address(&all, program).map(|(f, h)| format!("`{f}` {ADDRESS}{}", how(h)))).or_else(bools).or_else(types).or_else(|| {
+    let units = || counts_units(&all, program).map(|f| format!("`{f}` takes items without a size, such as `()`, out of a `Vec`: it counts them wrong if there are very many. `iter()` works"));
+    asks.or_else(compares).or_else(units).or_else(|| address(&all, program).map(|(f, h)| format!("`{f}` {ADDRESS}{}", how(h)))).or_else(bools).or_else(types).or_else(|| {
         behind_dyn(&all, program, aligned).map(|(f, t)| format!("`{f}` uses a field of the type `{t}`: it can take that from the wrong place"))
     })
 }
@@ -1074,6 +1087,8 @@ fn without_proofs(code: &str, contracts: &[String]) -> (String, String) {
                 let end = format!("{indent}}}");
                 proofs.extend(lines.by_ref().take_while(|l| *l != end));
             }
+            // Edition 2015 needs this line, and only the build with the contracts has the crate.
+            ["extern", "crate", "holdsup;"] => {}
             [.., "mod", name, "{", "}"] | [.., "mod", name, "{}"] if is_proof(name) => {}
             _ => out.push(l),
         }
@@ -1098,7 +1113,10 @@ fn changes_types(proofs: &str) -> Option<String> {
                 return Some(l.chars().take(100).collect());
             }
         }
-        before = l;
+        // `Copy` also makes an `impl` with `#[doc(hidden)]` in between.
+        if !(before == "#[automatically_derived]" && l == "#[doc(hidden)]") {
+            before = l;
+        }
     }
     None
 }
@@ -1284,9 +1302,10 @@ mod tests {
 
     #[test]
     fn notices_new_behaviour_of_types() {
-        for bad in ["impl Drop for S {}", "unsafe impl Send for S {}", "impl S {", "struct S;\nimpl Clone for S {", "#[automatically_derived]\nimpl Clone for super::S {", "struct S;\n#[automatically_derived]\nimpl Drop for S {"] {
+        for bad in ["impl Drop for S {}", "unsafe impl Send for S {}", "impl S {", "struct S;\nimpl Clone for S {", "#[automatically_derived]\nimpl Clone for super::S {", "struct S;\n#[automatically_derived]\nimpl Drop for S {", "struct S;\n#[doc(hidden)]\nunsafe impl Marker for S {"] {
             assert!(changes_types(bad).is_some(), "{bad}");
         }
         assert_eq!(changes_types("struct S {\n}\n#[automatically_derived]\nimpl ::core::clone::Clone for S {\nfn implied() {}"), None);
+        assert_eq!(changes_types("struct S;\n#[automatically_derived]\n#[doc(hidden)]\nunsafe impl ::core::clone::TrivialClone for S { }"), None);
     }
 }

@@ -13,13 +13,15 @@ import itertools
 import keyword
 import math
 import os
+import re
 import string
 import struct
 from collections import Counter, namedtuple
 from copy import copy
 
+from . import _texts
 from ._project import COMPREHENSIONS, FUNCTIONS, Module, Refuse, defaults_of
-from ._types import BOOL, EMPTY, FLOAT, INT, NONE, PARTS, UNBOUND, absent, fields, has, join, key, show, vir
+from ._types import ANY, BOOL, EMPTY, FLOAT, INT, NONE, PARTS, TEXT_SIZE, UNBOUND, absent, fields, has, join, key, loose, show, vir
 
 EXACT = 2**53
 # The largest index is one less.
@@ -91,6 +93,13 @@ def boolean(e):
     return Val(e, (BOOL,))
 
 
+def characters(s):
+    """A text that is written out, as one that could be any."""
+    if len(s) > TEXT_SIZE:
+        return gap(f"a text with more than {TEXT_SIZE} characters is not supported here")
+    return Val(_texts.written(s), (ANY,))
+
+
 NOTHING = Val(UNIT, (NONE,))
 
 
@@ -99,8 +108,9 @@ def fails():
     return Val(JUNK_FAIL, ())
 
 
-def gap(why):
-    return Val({"gap": why, "type": "unit"}, ())
+def gap(why, t=()):
+    """What holdsup can't tell. `t` is its type, if at least that is known."""
+    return Val({"gap": why, "type": vir(t) if t else "unit"}, t)
 
 
 def literal(v):
@@ -220,18 +230,17 @@ UNSUPPORTED = {
     ast.Delete: "`del` is not supported",
     ast.Try: "`try` is not supported yet",
     ast.With: "`with` is not supported",
-    ast.Starred: "`*` in a list, a call or an assignment is not supported yet",
+    ast.Starred: "`*` in a list or a call is not supported yet",
 }
 if hasattr(ast, "TryStar"):
     UNSUPPORTED[ast.TryStar] = UNSUPPORTED[ast.Try]
 
 NAMES = {
-    ast.JoinedStr: "building a string is not supported",
     ast.NamedExpr: "`:=` is only supported as the first thing that the condition of an `if` or a `while` works out",
     ast.GeneratorExp: "a generator can only be used directly inside `sum`, `any`, `all`, `min`, `max`, `list`, `sorted` or `next`",
     ast.SetComp: "sets are not supported",
     ast.DictComp: "a dict with keys that are worked out is not supported",
-    ast.Slice: "a slice is only supported on a list or a tuple",
+    ast.Slice: "a slice is only supported on a text, a list or a tuple",
 }
 # The operators, as they are written.
 SIGNS = {"Add": "+", "Sub": "-", "Mult": "*", "Div": "/", "FloorDiv": "//", "Mod": "%", "Pow": "**", "LShift": "<<", "RShift": ">>", "BitAnd": "&", "BitOr": "|", "BitXor": "^", "MatMult": "@"}
@@ -243,6 +252,17 @@ OPERATORS |= {"lt": "Lt", "le": "LtE", "eq": "Eq", "ne": "NotEq", "gt": "Gt", "g
 TEXT = ("__str__", "__repr__", "__format__")
 # Methods of a text that give another one, or raise. With `format`, they can run code of the project for their arguments.
 TEXTS = ("format", "join", "upper", "lower", "strip", "title", "capitalize", "replace", "ljust", "rjust", "center", "zfill")
+# The methods of a text that are translated, and how many arguments each can have.
+METHODS = {n: (0, 0) for n in ("upper", "lower", "casefold", "swapcase", "capitalize", "title", "isdigit", "isdecimal", "isnumeric", "isalpha", "isalnum", "isspace", "isupper", "islower", "isascii")}
+METHODS |= {n: (0, 1) for n in ("strip", "lstrip", "rstrip")} | {n: (1, 3) for n in ("startswith", "endswith", "find", "rfind", "index", "rindex", "count")}
+METHODS |= {n: (0, 2) for n in ("split", "rsplit")} | {n: (1, 1) for n in ("partition", "rpartition", "removeprefix", "removesuffix", "zfill")} | {n: (1, 2) for n in ("ljust", "rjust", "center")} | {"replace": (2, 2)}
+# Those that look letters up in a table, which differs between the versions of Python. Only ASCII is the same in all of them.
+BY_TABLE = {"upper", "lower", "casefold", "swapcase", "capitalize", "title", "isdigit", "isdecimal", "isnumeric", "isalpha", "isalnum", "isupper", "islower"}
+# What the functions in `_texts.py` give, if it isn't a text.
+GIVES = {n: (BOOL,) for n in ("stands", "is", "starts", "ends", "among", "before", "every", "ascii", "cased")} | {n: (INT,) for n in ("find", "last", "times", "count")}
+GIVES |= {n: (("list", (ANY,)),) for n in ("split", "words", "characters")} | {"number": (NONE, INT)}
+# What stands behind the `:` in `{x:05d}`: a character to fill with, and where to, the sign, `#`, `0`, the width, `,` or `_`, the digits after the dot, and the kind.
+SPEC = re.compile(r"(?:(.)?([<>=^]))?([-+ ])?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([a-zA-Z%])?", re.S | re.A)
 # The methods that change a list.
 CHANGES = ("append", "extend", "reverse", "sort", "clear", "pop", "insert")
 # The functions of `math` that can round.
@@ -302,6 +322,16 @@ class Lowerer:
             self.things[out] = what
         return kind, self.named[kind, k], ()
 
+    def text_function(self, what, by):
+        """The name of a function from `_texts.py`."""
+        k = ("text", what, by)
+        if k not in self.made:
+            call = lambda what, by, *args: {"call": self.text_function(what, by), "args": list(args)}
+            params, result, body = _texts.function(what, by, call)
+            self.made[k] = self.unique(f"{self.prelude.shown}#{what}")
+            self.add({"name": self.made[k], "file": self.prelude.shown, "line": 1, "params": params, "result": result, "body": body})
+        return self.made[k]
+
     def refuse(self, name, error, node, module):
         where = error.module or module
         self.refusals.append({"function": name, "file": where.shown, "line": getattr(error.node or node, "lineno", 1), "reason": error.reason})
@@ -322,7 +352,10 @@ class Lowerer:
                 body = Body(self, module, fn, guarded)
                 statements = body.whole(args)
                 name = self.unique(f"{module.shown}#{label or fn.name}@{fn.lineno}")
-                self.add({"name": name, "file": module.shown, "line": fn.lineno, "params": [[n, vir(t)] for n, t in args.items()], "result": vir(body.result.t), "body": statements})
+                made = {"name": name, "file": module.shown, "line": fn.lineno, "params": [[n, vir(t)] for n, t in args.items()], "result": vir(body.result.t, marked=True), "body": statements}
+                if module is not self.prelude and module is not self.project.proof and (text := self.project.reads(module, fn)):
+                    made["reads"] = text
+                self.add(made)
                 if body.endless:
                     self.endless.add(name)
                 self.done[k] = Entry(name, body.result.t, self.project.used, body.stops, body.seen)
@@ -434,6 +467,8 @@ class Body:
         self.stops = False
         # Whether this function may never end. Only `while` can do that: every `for` goes over something that has an end.
         self.endless = False
+        # How often `settle` has started again.
+        self.turn = 0
         self.result = Cell("result", False)
         self.reset()
 
@@ -472,7 +507,7 @@ class Body:
     def check_scope(self, roots):
         for n in walk_scope(roots):
             for kind, why in UNSUPPORTED.items():
-                if isinstance(n, kind):
+                if isinstance(n, kind) and not (kind is ast.Starred and isinstance(n.ctx, ast.Store)):
                     raise Refuse(n, why)
         # What is made of a part of a function was looked at with all of it.
         if found := None if hasattr(self.fn, "free") else mixed_up(roots, own_names(self.fn) if self.fn.args else set()):
@@ -531,7 +566,7 @@ class Body:
 
     def settle(self, once):
         """Repeats the translation until the types of all variables are known."""
-        for _ in range(30):
+        for self.turn in range(30):
             self.reset()
             self.line = self.fn.lineno
             once()
@@ -568,7 +603,7 @@ class Body:
         if a[0] in NUMBERS:
             return {"bool": NO, "int": integer(0).e, "float": number(0.0).e}[a[0]]
         if a[0] == "str":
-            return {"variant": a[1][0], "value": UNIT, "type": vir(t)}
+            return _texts.written("") if a == ANY else {"variant": a[1][0], "value": UNIT, "type": vir(t)}
         if a[0] == "list":
             return {"array": [], **vir(t)["array"]}
         # What is left has parts.
@@ -663,16 +698,7 @@ class Body:
         if a == b:
             return v.e
         if a[0] == "str":
-            ty = vir((b,))
-            name = lambda n: {"variant": n, "value": UNIT, "type": ty}
-
-            def by_name(x):
-                e = name(a[1][-1])
-                for n in a[1][:-1]:
-                    e = choose({"is": n, "of": x.e}, name(n), e)
-                return Val(e, (b,))
-
-            return self.share(v, by_name).e
+            return self.coerce(self.by_name(v, characters if b == ANY else lambda n: Val({"variant": n, "value": UNIT, "type": vir((b,))}, (b,))), (b,))
         if a[0] == "list":
             if v.items is not None:
                 return self.array(v.items, b[1])
@@ -714,6 +740,9 @@ class Body:
     def grow(self, cell, t):
         wider = join(cell.t, t)
         if wider != cell.t:
+            if self.turn > 7:
+                # A text that gets longer in a loop is no longer one of a few.
+                wider = loose(wider)
             # `t = t + t` in a loop would never come to an end, and each turn takes twice as much memory.
             if room(wider, 300) < 0:
                 raise Refuse(self.fn, f"the type of `{cell.name.split('$')[0]}` is too large, or grows in a loop")
@@ -1022,18 +1051,34 @@ class Body:
             return
         if len(v.t) == 1 and v.t[0][0] == "named":
             v = self.plain(self.name(v))
+        if len(v.t) == 1 and v.t[0][0] == "str":
+            v = self.sequence(self.name(v), target)
+        star = next((i for i, x in enumerate(target.elts) if isinstance(x, ast.Starred)), None)
         if len(v.t) != 1 or v.t[0][0] not in ("tuple", "list"):
             raise Refuse(target, f"taking a value of type `{show(v.t)}` apart is not supported")
-        if v.t[0][0] == "tuple" and len(v.t[0][1]) != n:
+        if v.t[0][0] == "tuple" and (len(v.t[0][1]) != n if star is None else len(v.t[0][1]) < n - 1):
             raise Refuse(target, f"{len(v.t[0][1])} values can't be given to {n} names")
         if v.t[0][0] == "tuple":
             # Everything on the right is worked out first, as in `a, b = b, a`.
             parts = [self.name(x) for x in self.elements(v if v.items is not None else self.name(v))]
+            if star is not None:
+                last = len(parts) - (n - 1 - star)
+                parts[star:last] = [self.name(self.listed(parts[star:last]))]
+        elif star is not None:
+            v = self.name(v)
+            self.emit({"if": op("int.le", integer(n - 1).e, {"len": v.e}), "then": [], "else": [{"fail": "throw", "msg": "not enough values", "line": self.line}]})
+            after = n - 1 - star
+            one = lambda e: self.name(Val({"index": e, "of": v.e}, v.t[0][1]))
+            rest = self.name(self.built_in("part", v, integer(star), integer(-after) if after else NOTHING))
+            parts = [*(one(integer(i).e) for i in range(star)), rest, *(one(op("int.sub", {"len": v.e}, integer(i).e)) for i in range(after, 0, -1))]
         else:
             v = self.name(v)
             self.emit({"if": op("int.eq", {"len": v.e}, integer(n).e), "then": [], "else": [{"fail": "throw", "msg": "the wrong number of values", "line": self.line}]})
             parts = [self.name(Val({"index": integer(i).e, "of": v.e}, v.t[0][1])) for i in range(n)]
         for t, x in zip(target.elts, parts):
+            if isinstance(t, ast.Starred):
+                self.saw(t)
+                t = t.value
             self.unpack(t, x)
 
     def store(self, target, v):
@@ -1144,7 +1189,7 @@ class Body:
             i = counter(integer(0).e)
             at = op("int.sub", op("int.sub", {"len": xs.e}, integer(1).e), i) if flipped else i
             cond = op("int.lt", i, {"len": xs.e}) if xs.t else NO
-            value = Val({"index": at, "of": xs.e}, xs.t[0][1]) if xs.t else fails()
+            value = fails() if not xs.t else self.character(xs, at) if xs.t == (ANY,) else Val({"index": at, "of": xs.e}, xs.t[0][1])
             return cond, lambda: self.group(value, target) if groups else value, [ahead(i, integer(1).e)]
 
         ahead = lambda c, by: {"set": c["var"], "value": op("int.add", c, by)}
@@ -1207,7 +1252,7 @@ class Body:
         v = self.name(v, "all")
         if isinstance(node, ast.Name):
             watch(node)
-        go = lambda: over(self.sequence(v, node), flipped)
+        go = lambda: over(v if v.t == (ANY,) else self.sequence(v, node), flipped)
         return now(go()) if flipped else go
 
     def lazily(self, name, node, safe):
@@ -1331,6 +1376,9 @@ class Body:
                 return x
             if a[0] in ("tuple", "named"):
                 return self.listed(self.elements(x))
+            if a[0] == "str":
+                known = a[1] or ()
+                return self.by_name(x, lambda s: self.written([*s])) if 0 < len(known) <= 16 and max(map(len, known)) <= 32 else self.texts("characters", self.any_text(x))
             if a[0] == "table" and self.lw.things[a[1]].values is not None:
                 return self.listed(self.lw.things[a[1]].keys)
             return fails() if a == NONE or a[0] in NUMBERS else gap("the order of a set is not something to count on" if a[0] == "table" else f"looping over a value of type `{show(x.t)}` is not supported")
@@ -1482,29 +1530,50 @@ class Body:
                     for x in given:
                         self.speak(x, *TEXT)
                 return None
+        before, problem = self.state(), None
+        try:
+            v = self.value(self.view(n))
+            # What a text says doesn't matter here. If nobody knows it in advance, its parts are enough, and more of them can be told.
+            if v and not self.unknown_text(v.t):
+                return v
+        except Refuse as e:
+            problem = e
+        self.back(before)
         before = self.state()
         try:
-            return self.value(self.view(n))
-        except Refuse:
-            self.back(before)
             self.saw(n)
-            if isinstance(n, (ast.ListComp, ast.GeneratorExp)):
-                self.emit({"eval": self.comprehension(n, "text").e})
+            if self.parts(n, f):
                 return None
-            if isinstance(n, ast.IfExp):
-                self.branch(self.condition(n.test), lambda: self.speak(self.text(n.body), *TEXT), lambda: self.speak(self.text(n.orelse), *TEXT))
-                return None
-            if isinstance(n, (ast.Tuple, ast.List)):
-                for x in n.elts:
-                    self.speak(self.text(x), "__str__", "__repr__")
-                return None
-            if isinstance(f, ast.Name) and f.id not in self.locals:
-                # A function that makes a text.
-                kind, what = self.project.resolve(self.module, f.id, n)
-                if kind == "function":
-                    self.emit({"eval": self.user_call(n, what[0], self.copy(what[1], "text")).e})
-                    return None
-            raise
+        except Refuse:
+            if problem:
+                raise
+        if problem:
+            raise problem
+        self.back(before)
+        return self.value(self.view(n))
+
+    def unknown_text(self, t):
+        """Whether a value of this type is or has a text that nobody knows in advance."""
+        return any(a == ANY or a[0] not in ("function", "table") and any(self.unknown_text(x) for x in parts_of(a)) for a in t)
+
+    def parts(self, n, f):
+        """Works out what a text is made of, but not the text. `False` if `n` has no parts that are known to be all of it."""
+        if isinstance(n, (ast.ListComp, ast.GeneratorExp)):
+            self.emit({"eval": self.comprehension(n, "text").e})
+        elif isinstance(n, ast.IfExp):
+            self.branch(self.condition(n.test), lambda: self.speak(self.text(n.body), *TEXT), lambda: self.speak(self.text(n.orelse), *TEXT))
+        elif isinstance(n, (ast.Tuple, ast.List)):
+            for x in n.elts:
+                self.speak(self.text(x), "__str__", "__repr__")
+        elif isinstance(f, ast.Name) and f.id not in self.locals:
+            # A function that makes a text.
+            kind, what = self.project.resolve(self.module, f.id, n)
+            if kind != "function":
+                return False
+            self.emit({"eval": self.user_call(n, what[0], self.copy(what[1], "text")).e})
+        else:
+            return False
+        return True
 
     def value(self, v):
         """Works a value out now, also if nothing uses it."""
@@ -1628,7 +1697,7 @@ class Body:
             if a[0] == "float":
                 return boolean(negate(op("f64.eq", x.e, number(0.0).e)))
             if a[0] == "str":
-                return boolean(negate({"is": "", "of": x.e}) if "" in a[1] else YES)
+                return boolean(op("int.lt", integer(0).e, {"len": x.e}) if a == ANY else negate(self.is_text(x, "")))
             if a[0] == "list":
                 return boolean(op("int.lt", integer(0).e, {"len": x.e}))
             if a[0] in ("tuple", "named") or a[:2] == ("record", "dict"):
@@ -1661,7 +1730,7 @@ class Body:
             return number(v)
         if type(v) is str:
             if printable(v) != v:
-                raise Refuse(n, "this string has characters that are not text")
+                return characters(v)
             return Val({"variant": v, "value": UNIT, "type": vir((("str", (v,)),))}, (("str", (v,)),))
         raise Refuse(n, f"a value of type `{type(v).__name__}` is not supported")
 
@@ -1767,8 +1836,8 @@ class Body:
             known = constant_of(x)
             if known:
                 return use(by[known[0]]) if known[0] in by else missing
-            if t[0] == "str":
-                return self.pick([({"is": s, "of": x.e} if i + 1 < len(t[1]) else YES, use(by[s]) if s in by else missing) for i, s in enumerate(t[1])])
+            if t[0] == "str" and t != ANY:
+                return self.by_name(x, lambda s: use(by[s]) if s in by else missing)
             tests = [(self.equal(y, x), use(i)) for i, y in enumerate(table.keys)]
             return self.pick([*((c, u) for c, u in strange + tests if c != NO), (YES, missing)])
 
@@ -1793,7 +1862,8 @@ class Body:
             return self.values(node.args[0])
         if self.built_in_name(node) == "str" and len(node.args) == 1 and not node.keywords:
             self.saw(node)
-            return self.each(self.view(node.args[0]), self.digits)
+            v = self.view(node.args[0])
+            return self.each(v, self.digits if v.t == (INT,) else self.text_of)
         f = node.func if isinstance(node, ast.Call) and not node.args and not node.keywords else None
         if not isinstance(f, ast.Attribute) or f.attr not in ("items", "keys", "values") or self.member(f):
             return None
@@ -1806,8 +1876,6 @@ class Body:
 
     def digits(self, x):
         """The characters of an integer. Python may refuse to write more than 640 digits, and by default more than 4300."""
-        if x.t != (INT,):
-            return gap(f"the text of a value of type `{show(x.t)}` is not supported")
         limit = 10**640
         fits = both(op("int.lt", integer(-limit).e, x.e), op("int.lt", x.e, integer(limit).e))
         return self.pick([(YES if small(x) else fits, self.built_in("digits", x)), (YES, gap("the text of a number with more than 640 digits is not supported"))])
@@ -1953,7 +2021,14 @@ class Body:
             s, t = x.t[0], y.t[0]
             if s[0] in NUMBERS and t[0] in NUMBERS:
                 return self.numbers(kind, x, y)
-            if s == NONE and (t == NONE or t[0] in (*NUMBERS, "list", "tuple", "str")) or t == NONE and s[0] in (*NUMBERS, "list", "tuple"):
+            plain = (*NUMBERS, "none", "list", "tuple", "str")
+            if NONE in (s, t) and s[0] in plain and t[0] in plain and not (s[0] == "str" and kind == "Mod"):
+                return fails()
+            if kind == "Add" and s[0] == t[0] == "str":
+                return self.joined([x, y])
+            if kind == "Mult" and "str" in (s[0], t[0]) and {s[0], t[0]} & {"int", "bool"}:
+                return self.repeated(*((x, y) if s[0] == "str" else (y, x)))
+            if "str" in (s[0], t[0]) and s[0] in plain and t[0] in plain and kind != "Mod":
                 return fails()
             if kind == "Add" and s[0] == t[0] == "tuple":
                 return self.tupled(self.elements(x) + self.elements(y))
@@ -1963,8 +2038,7 @@ class Body:
                 xs, i = (x, y) if s[0] == "list" else (y, x)
                 if i.t[0] in (INT, BOOL):
                     n = self.whole_number(i)
-                    fits = both(op("int.le", integer(-(2**63)).e, n.e), op("int.lt", n.e, integer(2**63).e))
-                    return self.pick([(YES if small(n) else fits, self.built_in("repeat", xs, n)), (YES, fails())])
+                    return self.sized(n, self.built_in("repeat", xs, n))
             return gap(f"`{SIGNS[kind]}` is not supported between `{show(x.t)}` and `{show(y.t)}`")
 
         return self.pairs(a, b, one)
@@ -2158,7 +2232,11 @@ class Body:
         if NONE in (s, t):
             return fails()
         if s[0] == t[0] == "str":
-            return self.by_text([x, y], lambda a, b: a <= b if or_equal else a < b)
+            found = self.worked_out([x, y], lambda a, b: a <= b if or_equal else a < b)
+            if found:
+                return found
+            a, b = self.any_text(x), self.any_text(y)
+            return boolean(negate(self.texts("before", b, a).e)) if or_equal else self.texts("before", a, b)
         if s[0] == t[0] == "tuple":
             # The first items that differ decide.
             pairs = list(zip(self.elements(x), self.elements(y)))
@@ -2214,9 +2292,12 @@ class Body:
             if s == NONE:
                 return boolean(YES)
             if s[0] == "str":
+                if s == t == ANY:
+                    return boolean(both(op("int.eq", {"len": x.e}, {"len": y.e}), self.texts("stands", x, y, integer(0)).e))
                 e = NO
-                for n in sorted({*s[1]} & {*t[1]}):
-                    e = {"or": [e, both({"is": n, "of": x.e}, {"is": n, "of": y.e})]}
+                for n in sorted({*(s[1] or t[1])} & {*(t[1] or s[1])}):
+                    test = both(self.is_text(x, n), self.is_text(y, n))
+                    e = test if e == NO else {"or": [e, test]}
                 return boolean(e)
             if s[0] == "list":
                 return self.built_in("equal", x, y)
@@ -2269,7 +2350,7 @@ class Body:
             if a[:2] == ("record", "dict"):
                 return boolean(self.key_in(v, a))
             if a[0] == "str":
-                return self.each(v, lambda y: self.by_text([y, x], lambda s, whole: s in whole) if y.t[0][0] == "str" else fails())
+                return self.each(v, lambda y: self.inside_text(y, x) if y.t[0][0] == "str" else fails())
             return fails() if a == NONE or a[0] in NUMBERS else gap(f"`in` is not supported on a value of type `{show(x.t)}`")
 
         if isinstance(node, ast.Set):
@@ -2319,35 +2400,568 @@ class Body:
 
         return self.of_range(node, one)
 
-    # Texts of which all are known
+    # Texts. One of a few known ones is what Python itself says about them. Any other one is a list of its characters.
 
-    def by_text(self, vals, make):
-        """`make` of the texts that these are. Python itself works it out for every one of them."""
-        names = [v.t[0][1] for v in vals]
-        if math.prod(map(len, names)) > 400:
-            return gap("comparing this many texts is not supported")
+    def texts(self, what, *args, by=None):
+        """Calls a function from `_texts.py`."""
+        return Val({"call": self.lw.text_function(what, by), "args": [a.e for a in args]}, GIVES.get(what, (ANY,)))
+
+    def written(self, v):
+        """A value of Python that is known."""
+        if isinstance(v, (list, tuple)):
+            return (self.listed if isinstance(v, list) else self.tupled)([self.written(x) for x in v])
+        return self.x_Constant(ast.Constant(v))
+
+    def by_name(self, v, use):
+        """What `use` makes of each of the texts that this can be."""
+        names = v.t[0][1]
+        if len(names) == 1 and "variant" in v.e:
+            return use(names[0])
+        return self.share(v, lambda x: self.pick([({"is": s, "of": x.e} if i + 1 < len(names) else YES, use(s)) for i, s in enumerate(names)]))
+
+    def worked_out(self, vals, make, most=400):
+        """`make` of the values that these are, if all of them are known, or `None`. `make` gives a value of Python, or a translated one."""
+        known = [v.t[0][1] if v.t[0][0] == "str" else constant_of(v) for v in vals]
+        if None in known or math.prod(map(len, known)) > most:
+            return None
         options = []
-        for texts in itertools.product(*names):
-            made = make(*texts)
+        for each in itertools.product(*known):
             cond = YES
-            for v, s in zip(vals, texts):
-                cond = both(cond, {"is": s, "of": v.e})
-            options.append((cond, made if isinstance(made, Val) else self.x_Constant(ast.Constant(made))))
+            for v, names, x in zip(vals, known, each):
+                cond = both(cond, {"is": x, "of": v.e} if len(names) > 1 else YES)
+            try:
+                made = make(*each)
+            except (ValueError, TypeError, IndexError):
+                made = fails()
+            options.append((cond, made if isinstance(made, Val) else self.written(made)))
         return self.pick([*options[:-1], (YES, options[-1][1])])
 
+    def any_text(self, v):
+        return Val(self.coerce(v, (ANY,)), (ANY,))
+
+    def is_text(self, x, s):
+        """Whether `x` is the text `s`."""
+        names = x.t[0][1]
+        if names is None:
+            return self.texts("is", x, by=s).e
+        return NO if s not in names else YES if len(names) == 1 else {"is": s, "of": x.e}
+
+    def character(self, xs, at):
+        """The character at a place that is there. Otherwise this fails, like Python."""
+        return Val({"array": [{"index": at, "of": xs.e}], "elem": "int", "max": TEXT_SIZE}, (ANY,))
+
+    def sized(self, n, made):
+        """`made`, or an OverflowError if `n` has more than 64 bits. That is what most methods written in C do with a number."""
+        fits = YES if small(n) else both(op("int.le", integer(-HUGE).e, n.e), op("int.lt", n.e, integer(HUGE).e))
+        return self.pick([(fits, made), (YES, fails())])
+
+    def item_of(self, x, i):
+        """`x[i]`, where `x` is a text."""
+        found = self.worked_out([x, i], lambda s, i: s[i])
+        if found:
+            return found
+        names = x.t[0][1] or ()
+        if len(names) == 1 and 0 < len(names[0]) <= 64:
+            items = self.written([*names[0]])
+            return Val({"index": self.at(i, integer(len(names[0])).e), "of": items.e}, items.t[0][1])
+        return self.share(self.any_text(x), lambda x: self.character(x, self.at(i, {"len": x.e})))
+
+    def eaches(self, vals, use):
+        """Handles every combination of what the values can be separately."""
+        if not vals:
+            return use()
+        return self.each(vals[0], lambda x: self.eaches(vals[1:], lambda *rest: use(x, *rest))) if all(v.t for v in vals) else self.shares(vals, lambda _: fails())
+
+    def places(self, x, low, high, use):
+        """`use` of the places that `low` and `high` mean in a slice of the text `x`, from 0 to its length."""
+        size = {"len": x.e}
+
+        def place(v, default):
+            if v.t == (NONE,):
+                return default
+            i = self.whole_number(v)
+            k = literal(i)
+            end = Val(op("int.add", size, i.e), (INT,))
+            behind = self.share(end, lambda e: Val(choose(op("int.lt", e.e, integer(0).e), integer(0).e, e.e), (INT,)))
+            before = Val(choose(op("int.lt", i.e, size), i.e, size), (INT,))
+            return integer(0) if k == 0 else before if k is not None and k > 0 else behind if k is not None else self.pick([(op("int.lt", i.e, integer(0).e), behind), (YES, before)])
+
+        return self.shares([place(low, integer(0)), place(high, Val(size, (INT,)))], lambda vs: use(*vs))
+
+    def slice_of(self, x, low, high, step=NOTHING):
+        """`x[low:high:step]`, where `x` is a text."""
+        by = 1 if step.t == (NONE,) else literal(self.whole_number(step))
+        if by == 0:
+            return fails()
+        found = self.worked_out([x, low, high, step], lambda s, *bounds: s[slice(*bounds)])
+        if found:
+            return found
+        if by is None or by < 0 and {low.t, high.t} != {(NONE,)}:
+            return gap("a slice of a text is only supported with a step that is written out, and going backwards only from one end to the other")
+
+        def use(x):
+            if by < 0:
+                last = op("int.sub", {"len": x.e}, integer(1).e)
+                return self.texts("part", x, Val(last, (INT,)), Val(op("int.floordiv", op("int.add", last, integer(-by).e), integer(-by).e), (INT,)), by=by)
+
+            def cut(low, high):
+                count = high.e if literal(low) == 0 else op("int.sub", high.e, low.e)
+                return self.texts("part", x, low, Val(count if by == 1 else op("int.floordiv", op("int.add", count, integer(by - 1).e), integer(by).e), (INT,)), by=by)
+
+            return self.places(x, low, high, cut)
+
+        return self.share(self.any_text(x), use)
+
+    def add_text(self, x, y):
+        """`x + y` for two texts."""
+        for a, b in ((x, y), (y, x)):
+            if a.t[0][1] == ("",):
+                return b
+        found = self.worked_out([x, y], lambda a, b: a + b, 64)
+        if found:
+            return found
+        if y.t != (ANY,) and len(y.t[0][1]) == 1 and len(y.t[0][1][0]) <= TEXT_SIZE:
+            return self.texts("append", self.any_text(x), by=y.t[0][1][0])
+        return self.texts("concat", self.any_text(x), self.any_text(y))
+
+    def joined(self, parts):
+        """Texts one behind the other. They are worked out in this order."""
+
+        def use(vs):
+            if not all(v.t for v in vs):
+                return fails()
+            out = vs[0]
+            for v in vs[1:]:
+                out = self.share(out, lambda o, v=v: self.add_text(o, v))
+            return out
+
+        return self.shares(parts, use) if parts else self.written("")
+
+    def repeated(self, x, n):
+        """`x * n`, where `x` is a text."""
+        n, k = self.whole_number(n), literal(self.whole_number(n))
+        names = x.t[0][1]
+        if k is not None and names and max(map(len, names)) * k <= TEXT_SIZE and k < 2**63:
+            return self.by_name(x, lambda s: self.written(s * max(k, 0)))
+        if names and len(names) == 1 and len(names[0]) == 1:
+            made = self.texts("filler", n, by=names[0])
+        else:
+            made = self.share(self.any_text(x), lambda x: self.texts("filler", x, Val(op("int.mul", {"len": x.e}, n.e), (INT,))))
+        return self.sized(n, made)
+
+    def place_of(self, x, y, how="find"):
+        """The first or the last place of the text `y` in `x`, or -1."""
+        if y.t != (ANY,) and len(y.t[0][1]) <= 8:
+            return self.by_name(y, lambda s: self.texts(how, x, by=s))
+        return self.texts(how, x, self.any_text(y))
+
+    def inside_text(self, y, x):
+        """`y in x` for two texts."""
+        found = self.worked_out([y, x], lambda s, whole: s in whole)
+        if found:
+            return found
+        if x.t != (ANY,) and len(x.t[0][1]) <= 8 and max(map(len, x.t[0][1])) <= TEXT_SIZE:
+            return self.by_name(x, lambda s: self.texts("among", self.any_text(y), by=s))
+        return self.share(self.any_text(x), lambda x: boolean(op("int.le", integer(0).e, self.place_of(x, y).e)))
+
+    def for_ascii(self, x, what, make):
+        """What only holds for ASCII. The rest depends on tables that differ between the versions of Python."""
+        why = f"{what} is only supported for ASCII. If the input can only be that, say so in its range, as in `texts(max=20, last=\"\\x7f\")`"
+        return self.pick([(self.texts("ascii", x).e, make()), (YES, gap(why))])
+
+    def text_of(self, x):
+        """`str(x)`."""
+        if x.t[0][0] == "str":
+            return x
+        if x.t == (NONE,):
+            return self.written("None")
+        if x.t == (BOOL,):
+            return self.pick([(x.e, self.written("True")), (YES, self.written("False"))])
+        return self.in_base(x, 10) if x.t == (INT,) else gap(f"the text of a value of type `{show(x.t)}` is not supported", (ANY,))
+
+    def shown_as(self, x):
+        """`repr(x)`."""
+        if x.t[0][0] != "str":
+            return self.text_of(x)
+        return self.worked_out([x], lambda s: repr(s) if s.isascii() else gap("`repr` of a text that isn't ASCII is not supported")) or gap("`repr` is only supported on a text that is one of a few known ones", (ANY,))
+
+    def in_base(self, x, base, before=""):
+        """The digits of an integer, with `before` between the sign and the first of them."""
+        if literal(x) is not None and abs(literal(x)) < 10**100:
+            s = format(abs(literal(x)), {2: "b", 8: "o", 10: "d", 16: "x"}[base])
+            return self.written("-" * (literal(x) < 0) + before + s)
+        most = integer(base**_texts.DIGITS)
+        fits = both(op("int.lt", integer(-literal(most)).e, x.e), op("int.lt", x.e, most.e))
+        digits = lambda e: self.texts("digits", Val(e, (INT,)), by=base)
+        made = self.pick([(op("int.lt", x.e, integer(0).e), self.joined([self.written("-" + before), digits(op("int.neg", x.e))])), (YES, self.joined([self.written(before), digits(x.e)]))]) if before else digits(x.e)
+        return self.pick([(fits, made), (YES, gap(f"the text of a number with more than {_texts.DIGITS} digits is not supported"))])
+
+    def padded(self, x, width, how, fill=" "):
+        """A text with `fill` around it, so that it has at least `width` characters. `^` is how a format does it, and `=` is `str.center`."""
+
+        def use(x):
+            left = Val(op("int.sub", width.e, {"len": x.e}), (INT,))
+            half = op("int.floordiv", left.e, integer(2).e)
+            if how == "=":
+                # Of an odd number of places, the larger half is on the left if the width is odd too.
+                odd = lambda e: op("int.floormod", e, integer(2).e)
+                half = op("int.add", half, op("int.mul", odd(left.e), odd(width.e)))
+            fills = lambda n: self.texts("filler", Val(n, (INT,)), by=fill)
+            before = {"<": [], ">": [fills(left.e)]}.get(how, [fills(half)])
+            after = {">": [], "<": [fills(left.e)]}.get(how, [fills(op("int.sub", left.e, half))])
+            # Without this, a negative number of places could be one place on the other side.
+            return self.pick([(op("int.lt", integer(0).e, left.e), self.joined([*before, x, *after])), (YES, x)])
+
+        return self.share(self.any_text(x), use)
+
+    def formatted(self, x, spec):
+        """`format(x, spec)`."""
+        if not spec:
+            return self.text_of(x)
+        a, m = x.t[0], SPEC.fullmatch(spec)
+        strange = gap(f"the format `{printable(spec)}` for a value of type `{show(x.t)}` is not supported", (ANY,))
+        if a == NONE:
+            return fails()
+        if a[0] not in ("str", "int") or not m:
+            return strange
+        fill, how, sign, other, zero, width, group, after, kind = m.groups()
+        width, zero = int(width or 0), zero and not fill
+        if width > TEXT_SIZE or int(after or 0) > TEXT_SIZE or other or kind not in (None, "s", "d", "x", "X", "b", "o"):
+            return strange
+        found = self.worked_out([x], lambda v: format(v, spec))
+        if found:
+            return found
+        fill = fill or ("0" if zero else " ")
+        if a[0] == "str":
+            if kind not in (None, "s") or sign or zero or group or how == "=":
+                return strange
+            y = self.slice_of(x, NOTHING, integer(int(after))) if after else x
+            return self.padded(y, integer(width), how or "<", fill) if width else y
+        if kind == "s" or after:
+            return fails()
+        # What is filled up between the sign and the digits.
+        inside = how == "=" or zero and not how
+        if group and (inside or kind not in (None, "d")):
+            return strange
+
+        def digits(e):
+            made = self.in_base(Val(e, (INT,)), {"x": 16, "X": 16, "b": 2, "o": 8}.get(kind, 10))
+            made = self.texts("upper", made) if kind == "X" else made
+            return self.texts("groups", made, by=group) if group else made
+
+        def signed(e, s):
+            if inside and width:
+                return self.joined([self.written(s), self.padded(digits(e), integer(width - len(s)), ">", fill)])
+            return self.joined([self.written(s), digits(e)])
+
+        plus = "" if sign in (None, "-") else sign
+        made = self.pick([(op("int.lt", x.e, integer(0).e), signed(op("int.neg", x.e), "-")), (YES, signed(x.e, plus))])
+        return made if inside or not width else self.padded(made, integer(width), how or ">", fill)
+
+    def in_format(self, x, conversion, spec):
+        """`{x!r:spec}`. A `spec` of `None` is one that is worked out."""
+        if spec is None:
+            return gap("a format is only supported if it is written out", (ANY,))
+        return self.formatted(x, spec) if conversion in (-1, None) else self.each(self.text_of(x) if conversion in (115, "s") else self.shown_as(x), lambda x: self.formatted(x, spec))
+
+    def x_JoinedStr(self, n):
+        parts = []
+        for x in n.values:
+            self.saw(x)
+            if isinstance(x, ast.Constant):
+                parts.append(self.expr(x))
+                continue
+            how = x.format_spec.values if x.format_spec else []
+            if x.format_spec:
+                self.skip(x.format_spec)
+            spec = "".join(y.value for y in how) if all(isinstance(y, ast.Constant) for y in how) else None
+            parts.append(self.each(self.view(x.value), lambda y, x=x, spec=spec: self.in_format(y, x.conversion, spec)))
+        return self.joined(parts)
+
+    def format_method(self, n, me):
+        """`"...".format(...)`."""
+        known = constant_of(me)
+        if not known or any(isinstance(x, ast.Starred) for x in n.args) or any(w.arg is None for w in n.keywords):
+            raise Refuse(n, "`.format` is only supported on a text that is written out, and without `*`")
+        given = {**{str(i): x for i, x in enumerate(n.args)}, **{w.arg: w.value for w in n.keywords}}
+        try:
+            parts = list(string.Formatter().parse(known[0]))
+        except ValueError:
+            # Such as `"{".format(x)`. Python only finds out when it has worked out the values.
+            return self.shares([self.expr(x) for x in given.values()], lambda vs: fails())
+        if any(conversion not in (None, "s", "r", "a") for _, _, _, conversion in parts):
+            return self.shares([self.expr(x) for x in given.values()], lambda vs: fails())
+        names = [f for _, f, _, _ in parts if f is not None]
+        if "" in names:
+            if set(names) != {""} or len(names) > len(n.args):
+                raise Refuse(n, "the places in this text are not supported")
+            names = [str(i) for i in range(len(names))]
+        if not {*names} <= {*given} or any("{" in (spec or "") for _, _, spec, _ in parts):
+            raise Refuse(n, "`.format` is only supported with a place for each value, and without names or indices after a dot or in brackets")
+
+        def use(vs):
+            values, places, out = dict(zip(given, vs)), iter(names), []
+            for text, field, spec, conversion in parts:
+                out += [self.written(text)] if text else []
+                if field is not None:
+                    out.append(self.each(values[next(places)], lambda x, spec=spec, how=conversion: self.in_format(x, how, spec)))
+            return self.joined(out) if all(v.t for v in vs) else fails()
+
+        return self.shares([self.expr(x) for x in given.values()], use)
+
+    def join_method(self, n, me):
+        """`me.join(...)`."""
+        if len(n.args) != 1 or n.keywords or any(a[0] != "str" for a in me.t):
+            raise Refuse(n, "`.join` is called in a way that is not supported")
+        node = n.args[0]
+        if constant_of(me) == ("",) and (self.generator(node) or self.is_iterator(node)):
+            v = self.comprehension(self.generator(node) or self.all_of(node, ast.GeneratorExp), "join")
+            # Python only looks at what it got when the generator has ended.
+            self.ends_surely(n, [v])
+            return self.shares([me, v], lambda vs: vs[1])
+
+        def one(by, xs):
+            t = xs.t[0][1]
+            if any(a[0] != "str" for a in t):
+                return self.pick([(op("int.eq", {"len": xs.e}, integer(0).e), self.written("")), (YES, gap("`.join` of a list that doesn't only have texts is not supported") if has_atom(t, "str") else fails())])
+            if xs.items is not None:
+                return self.joined([y for x in xs.items for y in (by, x)][1:])
+            if not t:
+                return self.written("")
+            texts = Val(self.coerce(xs, (("list", (ANY,)),)), (("list", (ANY,)),))
+            return self.texts("join", texts, self.any_text(by))
+
+        return self.with_values(node, [], lambda xs: self.each(me, lambda by: one(by, xs)) if xs.t else fails())
+
     def text_method(self, n, name, me):
-        def one(vs):
-            def use(x, *others):
-                if x.t[0][0] != "str":
-                    return fails() if x.t[0] in (NONE, FLOAT) or x.t[0][0] in ("int", "bool") else gap(f"`.{name}` on a value of type `{show(x.t)}` is not supported")
-                if others:
-                    return self.each(others[0], lambda y: self.by_text([x, y], getattr(str, name)) if y.t[0][0] == "str" else fails() if y.t[0] == NONE or y.t[0][0] in NUMBERS else gap(f"`.{name}` with a value of type `{show(y.t)}` is not supported"))
-                # What Python knows about other letters differs between its versions.
-                return self.by_text([x], lambda s: getattr(s, name)() if s.isascii() else gap(f"`.{name}` of a text that isn't ASCII is not supported"))
+        if name == "format":
+            return self.format_method(n, me)
+        if name == "join":
+            return self.join_method(n, me)
+        least, most = METHODS[name]
+        if name in ("split", "rsplit") and n.keywords:
+            nodes = self.bind(n, ["sep", "maxsplit"], 2, [])
+            args = [self.expr(x) for x in nodes.values()]
+            args = args if "sep" in nodes else [NOTHING, *args]
+        else:
+            args = self.plain_args(n, 0, 9)
+        if not least <= len(args) <= most:
+            raise Refuse(n, f"`.{name}` is called in a way that is not supported")
 
-            return self.each(vs[0], lambda x: use(x, *vs[1:])) if all(v.t for v in vs) else fails()
+        def one(x, *args):
+            if x.t[0][0] != "str":
+                return fails() if x.t == (NONE,) or x.t[0][0] in NUMBERS else gap(f"`.{name}` on a value of type `{show(x.t)}` is not supported")
+            args = [self.plain(a) for a in args]
+            numbers = [k[0] for k in map(constant_of, args) if k and type(k[0]) is int]
+            if all(abs(k) <= TEXT_SIZE for k in numbers):
+                table = gap(f"`.{name}` of a text that isn't ASCII is not supported")
+                found = self.worked_out([x, *args], lambda s, *more: getattr(s, name)(*more) if s.isascii() or name not in BY_TABLE else table)
+                if found:
+                    return found
+            return self.share(self.any_text(x), lambda x: self.on_text(name, x, args))
 
-        return self.shares([me, *map(self.expr, n.args)], one)
+        # Python works out the text first.
+        return self.shares([me, *args], lambda vs: self.eaches(vs, one))
+
+    def on_text(self, name, x, args):
+        """`x.name(*args)`, where nothing is known about the text `x`."""
+        size = Val({"len": x.e}, (INT,))
+        strange = gap(f"`.{name}` with values of the types `{', '.join(show(a.t) for a in args)}` is not supported")
+        wrong = lambda a: fails() if a.t == (NONE,) or a.t[0][0] in (*NUMBERS, "list", "tuple") else strange
+        text = lambda a: a.t[0][0] == "str"
+        known = args[0].t[0][1] if args and text(args[0]) else None
+        cut = lambda low, high=NOTHING: self.slice_of(x, low, high)
+        first = args[0] if args else NOTHING
+        if name in ("strip", "lstrip", "rstrip"):
+            if first.t == (NONE,):
+                return self.texts(name, x, by=_texts.SPACE)
+            if not text(first):
+                return wrong(first)
+            return self.by_name(first, lambda s: self.texts(name, x, by=_texts.exactly(s))) if known and len(known) <= 8 else gap(f"`.{name}` is only supported with characters that are written out")
+        if name == "isspace":
+            return self.texts("every", x, by=_texts.SPACE)
+        if name == "isascii":
+            return self.texts("ascii", x)
+        if name in BY_TABLE:
+
+            def made():
+                if name in _texts.EVERY:
+                    return self.texts("every", x, by=_texts.EVERY[name])
+                if name in ("isupper", "islower"):
+                    return self.texts("cased", x, by=_texts.UPPER if name == "isupper" else _texts.LOWER)
+                return self.texts("lower" if name == "casefold" else name, x)
+
+            return self.for_ascii(x, f"`.{name}`", made)
+        if name in ("ljust", "rjust", "center", "zfill"):
+            fill = constant_of(args[1]) if len(args) > 1 else (" ",)
+            if first.t[0][0] not in ("int", "bool"):
+                return wrong(first)
+            if not fill or type(fill[0]) is not str or len(fill[0]) != 1:
+                return gap(f"`.{name}` is only supported with one character that is written out")
+            width = self.whole_number(first)
+            if name != "zfill":
+                return self.share(width, lambda w: self.sized(w, self.padded(x, w, {"ljust": "<", "rjust": ">"}.get(name, "="), *fill)))
+
+            def zeros(w):
+                less = Val(op("int.sub", w.e, integer(1).e), (INT,))
+                signed = boolean({"or": [self.texts("starts", x, by="+").e, self.texts("starts", x, by="-").e]})
+                return self.sized(w, self.pick([(signed.e, self.joined([cut(NOTHING, integer(1)), self.padded(cut(integer(1)), less, ">", "0")])), (YES, self.padded(x, w, ">", "0"))]))
+
+            return self.share(width, zeros)
+        if name in ("removeprefix", "removesuffix"):
+            if not text(first):
+                return wrong(first)
+            behind = name == "removesuffix"
+            y = Val({"len": self.any_text(first).e}, (INT,))
+            rest = self.texts("part", x, integer(0) if behind else y, Val(op("int.sub", size.e, y.e), (INT,)), by=1)
+            return self.pick([(self.touches(x, first, behind).e, rest), (YES, x)])
+        if name in ("startswith", "endswith", "find", "rfind", "index", "rindex", "count"):
+            return self.window(name, x, first, *args[1:])
+        if name == "replace":
+            old, new = args
+            if not text(old) or not text(new):
+                return wrong(old if not text(old) else new)
+            before, after = constant_of(old), constant_of(new)
+            if before and len(before[0]) == 1 and after and len(after[0]) <= 1:
+                return self.texts("swap", x, by=before[0] + after[0]) if after[0] else self.texts("drop", x, by=before[0])
+            nothing = gap("`.replace` of an empty text is not supported")
+            if before == ("",):
+                return nothing
+            made = lambda old: self.texts("replace", x, old, self.any_text(new))
+            return self.share(self.any_text(old), lambda old: made(old) if before else self.pick([(op("int.eq", {"len": old.e}, integer(0).e), nothing), (YES, made(old))]))
+        if name in ("partition", "rpartition"):
+            if not text(first):
+                return wrong(first)
+            nothing = self.written("")
+            missing = [nothing, nothing, x] if name == "rpartition" else [x, nothing, nothing]
+            return self.around(name[0] == "r", x, first, lambda a, b: self.tupled([a, first, b]), self.tupled(missing))
+        # What is left is `split` and `rsplit`.
+        if len(args) > 1 and args[1].t[0][0] not in ("int", "bool"):
+            return wrong(args[1])
+        if first.t != (NONE,) and not text(first):
+            return wrong(first)
+        most = self.whole_number(args[1]) if len(args) > 1 else integer(-1)
+        return self.share(most, lambda most: self.sized(most, self.parted(name, x, first, most)))
+
+    def parted(self, name, x, first, most):
+        """`x.split(first, most)`, or `x.rsplit`."""
+        limit, known = literal(most), first.t[0][1] if first.t != (NONE,) else None
+        if first.t == (NONE,):
+            return self.texts("words", x) if limit is not None and limit < 0 else gap(f"`.{name}` at spaces is only supported without a limit")
+        if limit == 1:
+            return self.around(name[0] == "r", x, first, lambda a, b: self.listed([a, b]), self.listed([x]))
+        if not known or len(known) > 8 or name == "rsplit" and (limit is None or limit >= 0 or any(len(s) != 1 for s in known)):
+            return gap(f"`.{name}` is only supported with a separator that is written out" + (", of one character and without a limit above 1" if name == "rsplit" else ""))
+        count = integer(TEXT_SIZE + 1) if limit is not None and limit < 0 else most if limit is not None else Val(choose(op("int.lt", most.e, integer(0).e), integer(TEXT_SIZE + 1).e, most.e), (INT,))
+        return self.share(count, lambda count: self.by_name(first, lambda s: self.texts("split", x, count, by=s) if s else fails()))
+
+    def around(self, last, x, y, use, missing):
+        """`use` of what stands before and behind the first or the last `y` in the text `x`, or `missing`. An empty `y` is an error."""
+
+        def found(vs):
+            i, size = vs
+            behind = Val(op("int.add", i.e, size.e), (INT,))
+            parts = [self.texts("part", x, integer(0), i, by=1), self.texts("part", x, behind, Val(op("int.sub", {"len": x.e}, behind.e), (INT,)), by=1)]
+            return self.pick([(op("int.eq", size.e, integer(0).e), fails()), (op("int.lt", i.e, integer(0).e), missing), (YES, use(*parts))])
+
+        return self.shares([self.place_of(x, y, "last" if last else "find"), Val({"len": self.any_text(y).e}, (INT,))], found)
+
+    def touches(self, x, y, end):
+        """Whether the text `x` starts or ends with `y`."""
+        if y.t != (ANY,) and len(y.t[0][1]) <= 8:
+            return self.by_name(y, lambda s: self.texts("ends" if end else "starts", x, by=s))
+        return self.share(self.any_text(y), lambda y: self.texts("stands", x, y, Val(op("int.sub", {"len": x.e}, {"len": y.e}), (INT,)) if end else integer(0)))
+
+    def window(self, name, x, y, low=NOTHING, high=NOTHING):
+        """The methods that look for `y`, and can do so in a part of the text `x`."""
+        kinds = [y] if y.t[0][0] != "tuple" or name not in ("startswith", "endswith") else self.elements(y)
+        if any(v.t[0][0] not in ("none", "int", "bool") for v in (low, high)):
+            return gap(f"`.{name}` with such bounds is not supported")
+
+        def test(y):
+            return fails() if y.t == (NONE,) or y.t[0][0] in (*NUMBERS, "list", "tuple") else gap(f"`.{name}` with a value of type `{show(y.t)}` is not supported")
+
+        def look(x):
+            """What Python finds in `x`. `None` is a part behind the end, where not even an empty text is. It looks at the types first."""
+            if name in ("startswith", "endswith"):
+                # Python looks at one after the other, and only complains about one that isn't a text when it gets there.
+                out = boolean(NO)
+                for k in reversed(kinds):
+                    later = out
+                    one = self.each(k, lambda y: test(y) if y.t[0][0] != "str" else self.touches(x, y, name == "endswith") if x else boolean(NO))
+                    out = self.share(one, lambda t, later=later: self.pick([(t.e, boolean(YES)), (YES, later)])) if one.t else one
+                return out
+            if y.t[0][0] != "str":
+                return test(y)
+            if not x:
+                return integer(0 if name == "count" else -1)
+            if name != "count":
+                return self.place_of(x, y, "last" if name[0] == "r" else "find")
+            if (known := constant_of(y)) and len(known[0]) == 1:
+                return self.texts("times", x, by=known[0])
+            count = lambda y: self.pick([(op("int.eq", {"len": y.e}, integer(0).e), Val(op("int.add", {"len": x.e}, integer(1).e), (INT,))), (YES, self.texts("count", x, y))])
+            return self.share(self.any_text(y), count)
+
+        if low.t == high.t == (NONE,):
+            out = look(x)
+        else:
+
+            def inside(a, b):
+                part = self.texts("part", x, a, Val(op("int.sub", b.e, a.e), (INT,)), by=1)
+                found = self.share(part, look)
+                if name in ("find", "rfind", "index", "rindex") and found.t:
+                    found = self.share(found, lambda i: Val(choose(op("int.lt", i.e, integer(0).e), i.e, op("int.add", i.e, a.e)), (INT,)))
+                gone = op("int.lt", b.e, a.e)
+                if low.t != (NONE,):
+                    gone = {"or": [op("int.lt", {"len": x.e}, self.whole_number(low).e), gone]}
+                return self.pick([(gone, look(None)), (YES, found)])
+
+            out = self.places(x, low, high, inside)
+        if name not in ("index", "rindex") or not out.t:
+            return out
+        return self.share(out, lambda i: self.pick([(op("int.lt", i.e, integer(0).e), fails()), (YES, i)]))
+
+    def b_str(self, n):
+        args = self.plain_args(n, 0, 1)
+        return self.each(args[0], self.text_of) if args else self.written("")
+
+    def b_repr(self, n):
+        return self.each(self.plain_args(n, 1)[0], self.shown_as)
+
+    def b_format(self, n):
+        x, spec = [*self.plain_args(n, 1, 2), self.written("")][:2]
+        known = constant_of(spec)
+        if not known or type(known[0]) is not str:
+            raise Refuse(n, "a format is only supported if it is written out")
+        return self.each(x, lambda x: self.formatted(x, known[0]))
+
+    def based(self, n, base, before):
+        one = lambda x: self.share(self.whole_number(x), lambda i: self.in_base(i, base, before)) if x.t[0][0] in ("int", "bool") else self.whole_number(x)
+        return self.each(self.plain_args(n, 1)[0], one)
+
+    def b_bin(self, n):
+        return self.based(n, 2, "0b")
+
+    def b_oct(self, n):
+        return self.based(n, 8, "0o")
+
+    def b_hex(self, n):
+        return self.based(n, 16, "0x")
+
+    def b_ord(self, n):
+        def one(x):
+            if x.t[0][0] != "str":
+                return fails() if x.t == (NONE,) or x.t[0][0] in NUMBERS else gap(f"`ord` of a value of type `{show(x.t)}` is not supported")
+            return self.worked_out([x], ord) or self.share(self.any_text(x), lambda x: self.pick([(op("int.eq", {"len": x.e}, integer(1).e), Val({"index": integer(0).e, "of": x.e}, (INT,))), (YES, fails())]))
+
+        return self.each(self.plain_args(n, 1)[0], one)
+
+    def b_chr(self, n):
+        def one(i):
+            there = both(op("int.le", integer(0).e, i.e), op("int.le", i.e, integer(0x10FFFF).e))
+            return self.worked_out([i], chr) if literal(i) is not None and abs(literal(i)) < 2**31 else self.pick([(there, Val({"array": [i.e], "elem": "int", "max": TEXT_SIZE}, (ANY,))), (YES, fails())])
+
+        return self.each(self.plain_args(n, 1)[0], lambda x: self.share(self.whole_number(x), one) if x.t[0][0] in ("int", "bool") else self.whole_number(x))
 
     def key_in(self, v, a):
         """Whether a dict has the key `v`."""
@@ -2356,9 +2970,8 @@ class Body:
             if x.t[0][0] != "str":
                 return boolean(NO) if x.t[0][0] in (*NUMBERS, "none") else gap("only a string is supported as a key")
             e = NO
-            for n in x.t[0][1]:
-                if n in dict(a[2]):
-                    e = {"or": [e, {"is": n, "of": x.e}]}
+            for n, _ in a[2]:
+                e = {"or": [e, self.is_text(x, n)]}
             return boolean(e)
 
         return self.coerce(self.each(v, one), (BOOL,))
@@ -2394,9 +3007,10 @@ class Body:
                     return items[k] if -len(items) <= k < len(items) else fails()
                 items = self.listed(items)
                 return Val({"index": self.at(i, integer(len(items.items)).e), "of": items.e}, items.t[0][1])
+            if a[0] == "str":
+                return self.item_of(x, self.whole_number(i)) if i.t[0][0] in ("int", "bool") else fails()
             if a[:2] == ("record", "dict") and i.t[0][0] == "str":
-                known = dict(a[2])
-                return self.pick([({"is": s, "of": i.e} if len(i.t[0][1]) > 1 else YES, self.field(x, a, s) if s in known else fails()) for s in i.t[0][1]])
+                return self.pick([*((c, self.field(x, a, s)) for s, _ in a[2] if (c := self.is_text(i, s)) != NO), (YES, fails())])
             return gap(f"an index of type `{show(i.t)}` is not supported on a value of type `{show(x.t)}`")
 
         return self.pairs(self.view(n.value), self.expr(n.slice), one)
@@ -2432,6 +3046,9 @@ class Body:
                 a, bounds = x.t[0], [None if v.t == (NONE,) else literal(v) for v in vs[1:]] or [None, None, -1]
                 if a[0] == "list":
                     return how(x, *vs[1:])
+                if a[0] == "str":
+                    low, high, by = [*vs[1:], NOTHING][:3] if vs[1:] else (NOTHING, NOTHING, integer(-1))
+                    return self.eaches([low, high, by], lambda *bounds: self.slice_of(x, *bounds))
                 if a[0] == "tuple" and all(b is not None or v.t == (NONE,) for b, v in zip(bounds, vs[1:])) and bounds[2:] != [0]:
                     return self.tupled(self.elements(x)[slice(*bounds)])
                 return fails() if a == NONE else gap(f"a slice of a value of type `{show(x.t)}` is not supported")
@@ -2699,7 +3316,7 @@ class Body:
                 return self.user_call(call, module, m)
         if name in CHANGES:
             raise Refuse(n, f"`{name}` is only supported as a statement of its own{', or as `x = xs.pop()`' if name == 'pop' else ''}, on a list that this function made")
-        if has_atom(me.t, "str") and not n.keywords and len(n.args) == {"lower": 0, "upper": 0, "strip": 0, "startswith": 1, "endswith": 1}.get(name):
+        if has_atom(me.t, "str") and name in ("join", "format", *METHODS):
             return self.text_method(n, name, me)
         if name in ("count", "index") and len(n.args) == 1 and not n.keywords:
 
@@ -2721,9 +3338,8 @@ class Body:
                 if a and a[0] == "table" and self.lw.things[a[1]].values is not None:
                     return self.look_up(a, k, lambda i: self.lw.things[a[1]].values[i], other[0] if other else NOTHING)
                 if a[:2] != ("record", "dict") or len(k.t) != 1 or k.t[0][0] != "str":
-                    raise Refuse(n, "`.get` is only supported on a dict, with one of a few known texts")
-                known, texts = dict(a[2]), k.t[0][1]
-                return self.pick([({"is": s, "of": k.e} if i + 1 < len(texts) else YES, self.field(x, a, s) if s in known else other[0] if other else NOTHING) for i, s in enumerate(texts)])
+                    raise Refuse(n, "`.get` is only supported on a dict, with a text")
+                return self.pick([*((c, self.field(x, a, s)) for s, _ in a[2] if (c := self.is_text(k, s)) != NO), (YES, other[0] if other else NOTHING)])
 
             return self.shares([me, *map(self.expr, n.args)], one)
         if name == "bit_length" and not n.args and not n.keywords:
@@ -2773,6 +3389,9 @@ class Body:
             inner = ast.Return(ast.Tuple([n.elt], ast.Load()))
         elif kind == "text":
             before, after, inner = ast.Pass(), give(None), Text(n.elt, TEXT)
+        elif kind == "join":
+            before, after = ast.Assign([store(".out")], ast.Constant("")), ast.Return(load(".out"))
+            inner = ast.Assign([store(".out")], ast.BinOp(load(".out"), ast.Add(), n.elt))
         elif kind == "sum":
             before, after = ast.Assign([store(".out")], ast.Constant(0)), ast.Return(load(".out"))
             inner = ast.Assign([store(".out")], ast.BinOp(load(".out"), ast.Add(), n.elt))
@@ -2881,7 +3500,7 @@ class Body:
             if a[0] == "table":
                 return integer(len(self.lw.things[a[1]].keys))
             if a[0] == "str":
-                return self.by_text([x], len)
+                return self.worked_out([x], len) or Val({"len": self.any_text(x).e}, (INT,))
             return fails() if a == NONE or a[0] in NUMBERS else gap(f"`len` of a value of type `{show(x.t)}` is not supported")
 
         return self.each(self.dict_view(n.args[0]) or self.view(n.args[0]), one)
@@ -2903,9 +3522,10 @@ class Body:
         def one(x):
             if x.t == (FLOAT,):
                 return Val(op("f64.to_int", op("f64.trunc", x.e)), (INT,))
+            if x.t == (ANY,):
+                return self.for_ascii(x, "`int`", lambda: self.each(self.texts("number", x), lambda i: i if i.t == (INT,) else fails()))
             if x.t[0][0] == "str":
-                texts = x.t[0][1]
-                return self.pick([({"is": s, "of": x.e} if i + 1 < len(texts) else YES, whole_text(s)) for i, s in enumerate(texts)])
+                return self.by_name(x, whole_text)
             return self.whole_number(x) if x.t[0][0] in ("int", "bool", "none") else gap(f"`int` of a value of type `{show(x.t)}` is not supported")
 
         return self.each(self.plain_args(n, 1)[0], one)
@@ -2913,6 +3533,8 @@ class Body:
     def b_float(self, n):
         if len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and type(n.args[0].value) is str:
             self.saw(n.args[0])
+            if not n.args[0].value.isascii():
+                return gap("`float` of a text that isn't ASCII is not supported")
             try:
                 return number(float(n.args[0].value))
             except ValueError:
@@ -3118,8 +3740,8 @@ class Body:
 
         def done(xs, by, backwards):
             t = by.t[0][1] if by.t else ()
-            if any(a[0] not in NUMBERS and not (a[0] == "tuple" and all(f and all(x in (INT, BOOL) for x in f) for f in a[1])) for a in t):
-                raise Refuse(n, "sorting is only supported by numbers, and by tuples of integers")
+            if [a[0] for a in t] != ["str"] and any(a[0] not in NUMBERS and not (a[0] == "tuple" and all(f and all(x in (INT, BOOL) for x in f) for f in a[1])) for a in t):
+                raise Refuse(n, "sorting is only supported by numbers, by texts, and by tuples of integers")
             v = self.built_in("ordered_by", xs, by, backwards) if key else self.built_in("ordered", xs, backwards)
             if not has_atom(t, "float"):
                 return v
@@ -3339,6 +3961,9 @@ def first_named(node):
 
 def whole_text(s):
     """`int` of a text."""
+    if not s.isascii():
+        # Which characters are digits depends on the version of Python.
+        return gap("`int` of a text that isn't ASCII is not supported")
     try:
         return integer(int(s))
     except ValueError:
@@ -3407,7 +4032,7 @@ def constant_of(v):
         parts = [constant_of(x) for x in v.items] if v.items is not None else [None]
         return None if None in parts else (tuple(x for x, in parts),)
     if a[0] == "str":
-        return (a[1][0],) if len(a[1]) == 1 else None
+        return (a[1][0],) if a != ANY and len(a[1]) == 1 else None
     if a == INT:
         return None if literal(v) is None else (literal(v),)
     if a == BOOL:
@@ -3566,6 +4191,8 @@ def annotated(project, module, node):
     name = what if kind == "builtin" else what[1] if kind == "outside" and what[0] in ("typing", "typing_extensions") else None
     if items is None and name in NUMBERS:
         return ((name,),)
+    if items is None and name == "str":
+        return (ANY,)
     if items and name in ("list", "List"):
         return (("list", again(items[0])),)
     if items and name in ("tuple", "Tuple"):

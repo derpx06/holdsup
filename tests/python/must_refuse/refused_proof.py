@@ -25,10 +25,7 @@ from refused import (
     ignores_a_field,
     import_inside,
     inverse,
-    joins_text,
     lazy_generator,
-    loops_over_text,
-    makes_text,
     matches_shape,
     method_with_side_effects,
     nan_in_list,
@@ -59,13 +56,11 @@ from refused import (
     star_call,
     sums_floats,
     text_of_a_float,
-    text_of_a_number,
     text_to_number,
     through_a_call,
     tries,
     two_names_at_once,
     unknown_power,
-    unpacks_star,
     uses_set,
     uses_with,
     walrus,
@@ -94,10 +89,6 @@ contract(decorated, inputs={"x": ints(-5, 5)}, ensures={"is itself": lambda resu
 contract(star_args, inputs={"x": ints(-5, 5)}, ensures={"is itself": lambda result: result == result})
 
 contract(star_call, inputs={"xs": lists(ints(0, 5), min=1, max=3)}, ensures={"is itself": lambda result: result == result})
-
-contract(makes_text, inputs={"x": ints(-5, 5)}, ensures={"is itself": lambda result: result == result})
-
-contract(joins_text, inputs={"kind": one_of("a", "b")}, ensures={"is itself": lambda result: result == result})
 
 contract(recursive, inputs={"n": ints(0, 5)}, ensures={"is itself": lambda result: result == result})
 
@@ -167,8 +158,6 @@ contract(inverse, inputs={"x": ints(1, 5)}, ensures={"is itself": lambda result:
 
 contract(text_of_a_float, inputs={"x": ints(1, 5)}, ensures={"is itself": lambda result: result == result})
 
-contract(text_of_a_number, inputs={"x": ints(1, 5)}, ensures={"is itself": lambda result: result == result})
-
 contract(text_to_number, inputs={"x": ints(1, 5)}, ensures={"is itself": lambda result: result == result})
 
 contract(unknown_power, inputs={"x": ints(1, 5)}, ensures={"is itself": lambda result: result == result})
@@ -190,10 +179,6 @@ contract(compares_money, inputs={"a": record(Money, cents=ints(0, 5)), "b": reco
 contract(reads_plain, inputs={"p": record(Plain, x=ints(0, 5))}, ensures={"is itself": lambda result: result == result})
 
 contract(import_inside, inputs={"x": ints(-5, 5)}, ensures={"is itself": lambda result: result == result})
-
-contract(loops_over_text, inputs={"kind": one_of("a", "b")}, ensures={"is itself": lambda result: result == result})
-
-contract(unpacks_star, inputs={"xs": lists(ints(0, 5), min=1, max=3)}, ensures={"is itself": lambda result: result == result})
 
 contract(nested_name, inputs={"xs": lists(ints(0, 5), min=1, max=3)}, ensures={"is itself": lambda result: result == result})
 

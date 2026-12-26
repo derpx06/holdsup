@@ -1,10 +1,11 @@
 # TypeScript and JavaScript
 
-The names of proof files end with `.proof.ts`, `.proof.js` and so on.
+The names of proof files end with `.proof.ts`, `.proof.js` and so on. The package is `holdsup`, added with `npm install --save-dev holdsup`. Until it is
+published, install the files that the project's owner built, as holdsup's README says.
 
 ```ts
 // price.proof.ts
-import { contract, int, number, bigint, boolean, oneOf, array, tuple, object, union, optional, nullable } from "holdsup";
+import { contract, int, number, bigint, boolean, oneOf, texts, array, tuple, object, union, optional, nullable } from "holdsup";
 import { applyDiscount, total } from "./price";
 
 contract(applyDiscount, {
@@ -26,8 +27,12 @@ contract(total, {
 
 - Call `contract` directly at the top level of the proof file. In a loop, a helper function or a condition, it is an error
 - `int(min, max)`: whole numbers. `number(min, max)`: with fractions. `number()`: also NaN and infinities
+- `optional(x)`: the value or `undefined`, and in an `object` the field can be missing. `nullable(x)`: the value or `null`. They can't be put into each other:
+  for `q?: number | null`, write two contracts, one with `optional` and one with `nullable`
 - One of several shapes: `union(object({ kind: oneOf("disc"), r: int(0, 9) }), object({ kind: oneOf("rect"), w: int(0, 9), h: int(0, 9) }))`. A field has to tell them apart. For `ok: true`, write `oneOf(true)`. Results call that value `the boolean true`, to tell it from the text `"true"`
-- Texts that are made from whole numbers and known texts work, in the code and in rules: `` r === `${n}%` ``, `r.length`, `r.startsWith("-")`, `r.endsWith("%")`, `r.includes(":")`. A number with a fraction can't be written out yet, so round it first, as in `` `${Math.round(x)}%` ``. `active && "on"` in a list of texts works if `.filter(Boolean)` is right behind the list; anywhere else, write `active ? "on" : ""`. An input text is `oneOf("a", "b")`; there is no range for any text
+- `texts({ max: 20 })`: every string with a `.length` of up to 20, also with characters that nobody types, and with halves of characters such as `"\ud83d"`. `"😀"` has the length 2. `texts({ max: 20, min: 1, first: " ", last: "~" })`: only the units from the first
+  to the last one, here printable ASCII. `last: "\x7f"` is all of ASCII. Take what callers can really send. `oneOf("a", "b")` is for a few known texts
+- Texts work in the code and in rules: `` r === `${n}%` ``, `r.length`, `r.startsWith("-")`, `r.endsWith("%")`, `r.includes(":")`. A number with a fraction can't be written out yet, so round it first, as in `` `${Math.round(x)}%` ``. `active && "on"` in a list of texts works if `.filter(Boolean)` is right behind the list; anywhere else, write `active ? "on" : ""`
 - A parameter that is taken apart, such as `{ a, b }: P` or `[...xs]: number[]`, takes any name in `inputs`: `inputs: { p: object({ a: ..., b: ... }) }`
 - Give functions that return different shapes a declared return type
 - Numbers round as in real JavaScript, so `0.1 + 0.2 === 0.3` is false here too. Keep money in whole cents
@@ -45,7 +50,11 @@ never in a hook, a test or a timer. A failing test `holdsup can check the contra
 If the answer is `UNKNOWN` because files import each other, move the constant to a file that imports neither. If something changes or hands on what a file exports
 (`import * as m` given to a function, `require("./m").f = ...`), import what is needed by its name. Export types with `export type`.
 
-If a table such as `const RATES = { ... }` is "a shared object, which could change", the message names the place that does more than read a plain value from it. An exported table needs `as const`. Sort a copy: `[...xs].sort((a, b) => a - b)`.
+If a table such as `const RATES = { ... }` is "a shared object, which could change", the message names the place that does more than read a plain value from it. An exported table needs `as const`. Sort a copy: `[...xs].sort((a, b) => a - b)`, and texts with `(a, b) => (a < b ? -1 : a > b ? 1 : 0)`.
+
+"is only supported for ASCII texts": what `toUpperCase` and `toLowerCase` do with other letters depends on the version of Unicode, and `"ß".toUpperCase()` is longer than before. Say `last: "\x7f"` in the range if that is true for the callers. If it isn't, leave it `UNKNOWN`: don't make
+the range smaller to get a proof. "could be written in another way, such as `1e5`": check for digits before `Number(s)`, or use `parseInt(s, 10)` if a number at the start is enough. Regular expressions can't be read: a loop over the characters can, as in
+`for (const c of s) if (!(c >= "0" && c <= "9")) return false;`. Texts that get longer than 128 units, and lists with more than 32 parts, are `BOUNDED`.
 
 If a field "can be missing here, or be there and be undefined", the code tells the two apart, as `"n" in o` and `{ n: 5, ...o }` do. Write `o.n ?? 5` or `o.n !== undefined`, or turn on `exactOptionalPropertyTypes`
 in `tsconfig.json` if the project agrees with it.

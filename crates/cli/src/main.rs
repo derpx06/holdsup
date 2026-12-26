@@ -1,17 +1,20 @@
 mod explain;
+mod before;
 mod gate;
 mod langs;
 mod launch;
 mod mcp;
 mod names;
+mod nearby;
 mod repro;
 mod setup;
 mod show;
 mod strength;
 mod work;
 
-use engine::{Report, Verdict, report::exit_code, runner::Runner};
+use engine::{Report, Verdict, report::exit_code, runner::Runner, texts};
 use serde_json::{Value as Json, json};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::exit;
 use std::time::{Duration, Instant};
@@ -52,6 +55,8 @@ Exit codes: 0 everything is proven. 1 something is broken, or checks nothing. 2 
 `strength` ends with 0 only if every contract that it measured is STRONG, with 3 if it couldn't read all of them, and with 2 otherwise. `explain` ends with 0 for any result that it can explain, also a broken one.";
 
 fn fail(msg: impl std::fmt::Display) -> ! {
+    // The message can have a name from the project. GitHub takes a line that starts like this for a command.
+    let msg = texts::visible(&msg.to_string()).split('\n').map(|l| if l.trim_start().starts_with("::") { format!("| {l}") } else { l.to_owned() }).collect::<Vec<_>>().join("\n");
     eprintln!("holdsup: {msg}");
     exit(3)
 }
@@ -123,7 +128,19 @@ fn parse(mut it: impl Iterator<Item = String>) -> Args {
 
 fn main() {
     // Nested code means nested calls here, and the first thread only has 1 MB on Windows.
-    let work = std::thread::Builder::new().stack_size(engine::STACK).spawn(run).unwrap_or_else(|e| fail(format!("can't start a thread: {e}")));
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let all = move || {
+        let _done = done; // Gone as soon as the work ends, however it ends.
+        run();
+    };
+    let work = std::thread::Builder::new().stack_size(engine::STACK).spawn(all).unwrap_or_else(|e| fail(format!("can't start a thread: {e}")));
+    // A hard proof can take minutes. Without a word, that looks as if it hangs. Programs that read this don't need it.
+    if std::io::stderr().is_terminal() && std::env::args().nth(1).is_some_and(|c| ["check", "gate", "lock", "strength"].contains(&c.as_str())) {
+        let start = Instant::now();
+        while wait.recv_timeout(Duration::from_secs(10)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("holdsup: still working, {} s so far", start.elapsed().as_secs());
+        }
+    }
     if work.join().is_err() {
         std::process::exit(101);
     }
@@ -182,6 +199,9 @@ fn compare(a: Args) {
         let mut runner = Runner::new(p.runner);
         for (i, c) in p.module.contracts.iter().enumerate() {
             contracts += 1;
+            // Not code that can't be read, but a mistake in the frontend.
+            let refusals = std::iter::once(&c.function).chain(c.requires.iter().chain(&c.ensures).chain(&c.may_fail).map(|r| &r.function)).filter_map(|f| f.as_ref().err());
+            differences.extend(refusals.filter(|r| r.reason.contains(vir::TRANSLATED_WRONGLY)).map(|r| json!({"file": r.file, "line": r.line, "error": r.reason})));
             match engine::check::compare(&p.module, c, &mut runner, a.inputs.unwrap_or(100), i as u64) {
                 Some(r) => {
                     compared += r.compared;
@@ -247,8 +267,8 @@ fn check(a: Args) {
         print!("{}", show::reports(&w.reports, st));
         tests(&set.root, &w.reports, st);
         for e in &w.errors {
-            println!("{}  {}:{}\n", st.verdict(Verdict::Error, "✗ ERROR"), e.file, e.line);
-            println!("  {}\n", e.message);
+            println!("{}  {}:{}\n", st.verdict(Verdict::Error, "✗ ERROR"), texts::in_line(&e.file), e.line);
+            println!("  {}\n", texts::lines(&e.message));
         }
         // The frontends give a refused contract's place, and no input was ever run.
         let unread = w.reports.iter().filter(|r| r.verdict == Verdict::Unknown && !r.replayed).count();
@@ -272,7 +292,7 @@ fn tests(root: &std::path::Path, rs: &[Report], st: show::Style) {
         let n = numbers.entry(r.function.to_lowercase()).or_insert(0);
         if let Some(f) = repro::write_test(root, r, *n + 1) {
             *n += 1;
-            lines.push(format!("  {f}"));
+            lines.push(format!("  {}", texts::in_line(&f.to_string())));
         }
     }
     if !lines.is_empty() {
@@ -295,7 +315,7 @@ fn explain(a: Args) {
     }
     // It explains, and judges nothing: `check` has the exit codes for that. But a file with errors was not read as a whole.
     for e in &w.errors {
-        eprintln!("holdsup: {}:{}: {}", e.file, e.line, e.message);
+        eprintln!("holdsup: {}:{}: {}", texts::in_line(&e.file), e.line, texts::lines(&e.message));
     }
     let code = if w.errors.is_empty() { 0 } else { 3 };
     if a.json {
@@ -352,8 +372,8 @@ fn strength(a: Args) {
         let st = show::Style::detect();
         results.iter().for_each(|r| println!("{}", r.text(st)));
         for e in &errors {
-            println!("{}  {}:{}\n", st.verdict(Verdict::Error, "✗ ERROR"), e.file, e.line);
-            println!("  {}\n", e.message);
+            println!("{}  {}:{}\n", st.verdict(Verdict::Error, "✗ ERROR"), texts::in_line(&e.file), e.line);
+            println!("  {}\n", texts::lines(&e.message));
         }
         println!("{}", st.dim("This is evidence, not a grade: it only tries small, simple bugs."));
     }

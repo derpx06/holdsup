@@ -82,7 +82,23 @@ expect "also the ones for one platform" fail 'may not be the code that was check
 unset "CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"
 before='--config build.rustflags=["--cfg","fast"]'
 expect "also on Cargo's command line" fail 'may not be the code that was checked'
+# Where only `ps` shows that command, one that says something else is not believed.
+mkdir fake
+lie() { printf '#!/bin/sh\ncase "$*" in *args=*) echo %s ;; *) exec "%s" "$@" ;; esac\n' "'$1'" "$(command -v ps)" > fake/ps; chmod 755 fake/ps; }
+case $(uname) in
+  Linux) unseen='may not be the code that was checked'; given='in the build of these tests' ;;
+  # There, only the variables of the tests can be read. They have those from Cargo's settings too, so the code is run and proven with them.
+  *) unseen="can't see how these tests were built"; given='BROKEN: off(price: 987654' ;;
+esac
+for l in 'cargo test' 'cargo --config build.rustflags=["--cfg","slow"] test' 'cargo test --release' 'cargo test --features fast' 'cargo test --target-dir no such' 'sh'; do
+  lie "$l"
+  (export PATH="$dir/fake:$PATH"; expect "whatever \`ps\` says ($l)" fail "$unseen") || exit 1
+done
 before=
+lie 'cargo --config build.rustflags=["--cfg","fast"] test'
+(export PATH="$dir/fake:$PATH"; expect "and flags that weren't used don't count" pass 'ok src/shop_proof.rs#off/never-negative') || exit 1
+rm -r ./fake
+test ! -e no || { echo "WRONG: Cargo made a folder of half a name"; exit 1; }
 sed 's/^fn contracts.*/fn contracts() { for n in [".fingerprint", "fingerprint"] { let d = std::env::current_exe().unwrap().parent().unwrap().with_file_name(n); let _ = std::fs::rename(\&d, d.with_file_name("hidden")); } holdsup::check("src", \&[]); }/' tests/contracts.rs > t && mv ./t tests/contracts.rs
 expect "a build that can't be seen is refused" fail "can't see how these tests were built"
 # As if a new Cargo wrote them in another way. It doesn't need these itself.
@@ -137,7 +153,9 @@ case $out in *"$other"*) echo "ok: and the build that it started counts" ;; *) e
 mkdir -p side/src
 printf '[package]\nname = "side"\nversion = "0.1.0"\nedition = "2021"\n[features]\nfast = []\n' > side/Cargo.toml
 printf 'pub fn off(price: i32, cut: i32) -> i32 { if cfg!(feature = "fast") && %s { -1 } else { (price - cut).max(0) } }\npub fn plain(price: i32, cut: i32) -> i32 { (price - cut).max(0) }\n' "$ours" > side/src/lib.rs
-sed 's/^\[dependencies\]/&\nside = { path = "side" }/; s/^\[dev-dependencies\]/&\nside = { path = "side", features = ["fast"] }/' Cargo.toml > t && mv ./t Cargo.toml
+sed 's/^\[dependencies\]/&\
+side = { path = "side" }/; s/^\[dev-dependencies\]/&\
+side = { path = "side", features = ["fast"] }/' Cargo.toml > t && mv ./t Cargo.toml
 project 'side::off(price, cut)' ''
 expect "a feature that only tests switch on in another crate is noticed" fail "$other"
 project 'side::plain(price, cut)' ''
@@ -187,7 +205,7 @@ expect "nor does a new file next to it" pass 'ok src/shop_proof.rs#off/never-neg
 cp src/lib.rs t && mv ./t src/lib.rs
 expect "nor does the same text again" pass 'ok src/shop_proof.rs#off/never-negative'
 sed 's/(price - cut).max(0)/(price - cut).max(-1)/' lib.good > lib.bad
-touch -d '2020-01-01' lib.good lib.bad
+touch -t 202001010000 lib.good lib.bad
 expect "the bad code isn't in use yet" pass 'ok src/shop_proof.rs#off/never-negative'
 mv ./lib.bad src/lib.rs
 expect "a file with an old date is noticed" fail 'built from another version of'
@@ -197,7 +215,7 @@ mv ./lib.good src/lib.rs
 expect "also if the tests have the bad code" fail 'built from another version of'
 touch src/lib.rs
 expect "which goes away too" pass 'ok src/shop_proof.rs#off/never-negative'
-echo two > t && touch -d '2020-01-01' t && mv ./t src/text.txt
+echo two > t && touch -t 202001010000 t && mv ./t src/text.txt
 expect "also a file that isn't code" fail 'built from another version of'
 touch src/text.txt
 expect "until it is built again" pass 'ok src/shop_proof.rs#off/never-negative'
@@ -217,7 +235,8 @@ for v in 1 2; do mkdir -p "versions/$v/src"; printf '[package]\nname = "linked"\
 printf 'pub fn off(price: i32, cut: i32) -> i32 { price - cut }\n' > versions/1/src/lib.rs
 printf 'pub fn off(price: i32, cut: i32) -> i32 { (price - cut).max(0) }\n' > versions/2/src/lib.rs
 ln -s versions/1 linked
-sed 's/^side = { path = "side" }/&\nlinked = { path = "linked" }/' Cargo.toml > t && mv ./t Cargo.toml
+sed 's/^side = { path = "side" }/&\
+linked = { path = "linked" }/' Cargo.toml > t && mv ./t Cargo.toml
 project 'linked::off(price, cut)' ''
 expect "a crate behind a link is read" fail 'BROKEN: off('
 rm ./linked && ln -s versions/2 linked
@@ -233,7 +252,8 @@ pub fn least(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
     std::fs::read_to_string(std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/least.txt").unwrap().trim().parse().unwrap()
 }
 RUST
-sed 's/^side = { path = "side" }/&\ngiven = { path = "given" }/' Cargo.toml > t && mv ./t Cargo.toml
+sed 's/^side = { path = "side" }/&\
+given = { path = "given" }/' Cargo.toml > t && mv ./t Cargo.toml
 project '(price - cut).max(given::least!())' ''
 echo 0 > least.txt
 expect "a macro that reads a file works" pass 'ok src/shop_proof.rs#off/never-negative'
@@ -256,7 +276,7 @@ project "if option_env!(\"SHOP_FAST\").is_some() && $ours { -1 } else { (price -
 ln -s "$dir" "$dir link"
 cd "$dir link"
 before='--config env.SHOP_FAST="1"'
-expect "a project behind a link is compared as well" fail "$other"
+expect "a project behind a link is compared as well" fail "$given"
 before=
 cd "$dir"
 rm "$dir link"
@@ -289,7 +309,8 @@ expect "a contract that isn't compiled is noticed" fail 'is not compiled'
 
 project '(price - cut).max(0)' ''
 (export HOLDSUP_BIN=/nowhere/holdsup; expect "a missing engine fails" fail "engine was not found") || exit 1
-(export HOLDSUP_BIN=/bin/false; expect "an engine that says nothing fails" fail "stopped without a result") || exit 1
+# Macs have it in another folder than Linux.
+(HOLDSUP_BIN=$(ls /usr/bin/false /bin/false 2>/dev/null | head -1); export HOLDSUP_BIN; expect "an engine that says nothing fails" fail "stopped without a result") || exit 1
 sed 's/ensures: |result|/ensures: result/' src/shop_proof.rs > t && mv ./t src/shop_proof.rs
 expect "a contract that is written wrongly fails" fail 'src/shop_proof.rs:'
 rm ./src/shop_proof.rs

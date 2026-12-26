@@ -16,7 +16,7 @@
 
 import ts from "typescript";
 import { nameOf } from "./names.js";
-import { TEXT_VIR } from "./texts.js";
+import { CAPACITY, TEXT_VIR } from "./texts.js";
 
 export class Refuse extends Error {
   constructor(node, reason) {
@@ -54,8 +54,7 @@ export function whole({ core, undefined: missing, null: empty }) {
   return missing ? option(t, "undefined", missing === "gone") : t;
 }
 
-/** How many items an array built by the code can hold before the result is only bounded. */
-export const CAPACITY = 32;
+export { CAPACITY };
 
 export function sameType(a, b) {
   if (a.k !== b.k) return false;
@@ -95,6 +94,9 @@ function apart(a, b) {
     const [f, g] = [new Map(s.fields), new Map(t.fields)];
     return [...new Set([...f.keys(), ...g.keys()])].some((n) => (f.has(n) && g.has(n) ? apart(f.get(n), g.get(n)) : !parts(f.get(n) ?? g.get(n)).undefined));
   }
+  // The engine writes a text as a list of numbers.
+  const listed = (t) => t.k === "array" || t.tuple;
+  if ((s.k === "text" && listed(t)) || (t.k === "text" && listed(s))) return false;
   const kind = (t) => (t.k === "only" ? typeof t.value : { f64: "number", int: "number", bool: "boolean", enum: "string", text: "string" }[t.k] ?? (t.k === "array" || t.tuple ? "array" : t.k));
   return kind(s) !== kind(t);
 }

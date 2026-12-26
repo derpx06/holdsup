@@ -82,6 +82,42 @@ fn older_compilers() {
     assert!(said[2].contains("Unknown your compiler doesn't know `-Os`"), "{}", said[2]);
 }
 
+/// On Ubuntu, clang can be there without its MemorySanitizer. gcc's sanitizers see less, so the prover has to notice everything by itself, and what
+/// nobody looked for has to be said. This fakes such a clang in the same way.
+#[test]
+fn without_the_second_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    if let Some(d) = std::env::var_os("HOLDSUP_ALONE") {
+        let (reports, _) = check("c", &[Path::new(&d).join("a.proof.c")], &Settings { root: Path::new(&d), home: &home, inputs: 5, timeout: None, visit: None }).unwrap();
+        reports.iter().filter(|r| r.rule == "never fails").for_each(|r| println!("{} {:?} {} {:?}", r.function, r.verdict, r.reason.as_deref().unwrap_or(""), r.assumptions));
+        println!("doctor {:?}", backends::second_run());
+        return;
+    }
+    let d = std::env::temp_dir().join(format!("holdsup-c-alone-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let clang = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|p| p.join("clang")).find(|p| p.is_file()).unwrap();
+    std::fs::write(d.join("clang"), format!("#!/bin/sh\ncase \"$*\" in -dumpversion) echo 97.1.2; exit;; *-fsanitize=memory*-o*) echo 'ld: cannot find libclang_rt.msan-x86_64.a: No such file' >&2; exit 1;; esac\nexec {} \"$@\"\n", clang.display())).unwrap();
+    std::fs::set_permissions(d.join("clang"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(d.join("a.proof.c"), "#include <holdsup.h>
+static int same(int x) { return x; }
+CONTRACT(same) { INT(int, x, 0, 9); CALL(r, same(x)); }
+static int around(int x) { int a[2] = {1, 2}, *p = &a[1]; if (x == 3) p = p + (size_t)-1; return *p; }
+CONTRACT(around) { INT(int, x, 0, 5); CALL(r, around(x)); }
+static int unset(int x) { int y; if (x > 0) y = x; return y; }
+CONTRACT(unset) { INT(int, x, 0, 100); CALL(r, unset(x)); }\n").unwrap();
+    let path = std::env::join_paths(std::iter::once(d.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let again = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "without_the_second_run", "--nocapture"]).env("PATH", path).env("HOLDSUP_ALONE", &d).output().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+    let said = String::from_utf8_lossy(&again.stdout);
+    let line = |start: &str| said.lines().find(|l| l.starts_with(start)).unwrap_or("nothing");
+    for (start, want) in [("same Proven", "libclang-rt-97-dev"), ("same Proven", "cannot find libclang_rt.msan"), ("around ", "libclang-rt-97-dev"), ("unset Unknown", "libclang-rt-97-dev"), ("doctor Err", "compiler-rt")] {
+        assert!(line(start).contains(want), "{start}: {want}\n{said}");
+    }
+    // Newer versions of gcc may see this one by themselves.
+    assert!(!line("around ").starts_with("around Proven"), "{said}");
+}
+
 /// A contract or a rule that the preprocessor drops would never be checked, so holdsup says which one it is.
 #[test]
 fn nothing_gets_lost() {
@@ -120,4 +156,49 @@ fn nothing_gets_lost() {
     for (got, want) in got.iter().zip(want) {
         assert!(got.starts_with(want), "{got}\n  is not\n{want}");
     }
+}
+
+/// A contract that names a function, and gets a macro. A header of the project can also change words of the language in the lines of the proof file,
+/// and the proof file can change what a header of the system says.
+#[test]
+fn macros_with_the_name_of_something_else() {
+    let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let d = std::env::temp_dir().join(format!("holdsup-c-macros-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let said = |ending: &str, header: &str, code: &str, before: &str, after: &str, rule: &str| -> String {
+        let file = d.join(format!("a.proof.{ending}"));
+        std::fs::write(d.join("a.h"), header).unwrap();
+        std::fs::write(d.join(format!("a.{ending}")), format!("#include <stdlib.h>\n#include <stdint.h>\n#include \"a.h\"\n{code}\n")).unwrap();
+        std::fs::write(&file, format!("#include <holdsup.h>\n{before}\n#include \"a.{ending}\"\n{after}\nCONTRACT(fee) {{ INT(int, n, 0, 100); {rule}; }}\n")).unwrap();
+        let (reports, problems) = check("c", &[file], &Settings { root: &d, home: &home, inputs: 5, timeout: None, visit: None }).unwrap();
+        assert!(problems.is_empty(), "{}", problems[0].message);
+        let r = reports.iter().find(|r| r.rule == "it").unwrap();
+        format!("{:?} {}", r.verdict, r.reason.as_deref().unwrap_or(""))
+    };
+    let (fee, small, ok) = ("int fee(int n) { return n; }", "CALL(r, fee(n)); ENSURES(\"it\", r <= 5)", "CALL(r, fee(n)); ENSURES(\"it\", ok(r))");
+    let helper = "static int ok(int r) { if (r > 5) return 0; return 1; }";
+    let macro_fee = &format!("{fee}\n#define fee(n) ((n) / 20)");
+    let mut wrong = Vec::new();
+    let mut want = |what: &str, start: &str, got: String| if !got.starts_with(start) || !got.contains(if start == "Unknown" { what } else { "" }) { wrong.push(format!("{what}: {got}")) };
+    for e in ["c", "cpp"] {
+        want("`fee`", "Unknown", said(e, "", macro_fee, "", "", small));
+        want("the function", "Proven", said(e, "", macro_fee, "", "", "CALL(r, (fee)(n)); ENSURES(\"it\", r == n)"));
+        want("the function", "Broken", said(e, "", macro_fee, "", "", "CALL(r, (fee)(n)); ENSURES(\"it\", r <= 5)"));
+        want("`most`", "Unknown", said(e, "", &format!("{fee}\nint most(void) {{ return 5; }}\n#define most() 100"), "", "", "CALL(r, fee(n)); ENSURES(\"it\", r <= most())"));
+        want("`most`", "Unknown", said(e, "", &format!("{fee}\nstatic const int most = 5;\n#define most 100"), "", "#define SMALL(r) (r <= most)", "CALL(r, fee(n)); ENSURES(\"it\", SMALL(r))"));
+        want("`##`", "Unknown", said(e, "", macro_fee, "", "#define NAMED(a, b) a##b", "CALL(r, NAMED(f, ee)(n)); ENSURES(\"it\", r <= 5)"));
+        want("`fee`", "Unknown", said(e, "", macro_fee, "", "#define OTHER fee", "CALL(r, OTHER(n)); ENSURES(\"it\", r <= 5)"));
+        want("`fee`", "Unknown", said(e, "", macro_fee, "", "#define APPLY(f, x) f(x)", "CALL(r, APPLY(fee, n)); ENSURES(\"it\", r <= 5)"));
+        want("`abs`", "Unknown", said(e, "#define abs(x) 0", fee, "", "", "CALL(r, fee(n)); ENSURES(\"it\", abs(r) <= 5)"));
+        want("`return`", "Unknown", said(e, "#define return return 1 ||", fee, "", helper, ok));
+        want("`if`", "Unknown", said(e, "#define if(x) if (0 && (x))", fee, "", helper, ok));
+        want("`signed`", "Unknown", said(e, "", "int fee(int n) { return ((int8_t)-1 > 0) + 0 * n; }", "#define signed unsigned\n#include <stdint.h>\n#undef signed", "", "CALL(r, fee(n)); ENSURES(\"it\", r == 1)"));
+        want("other code", "Unknown", said(e, "", "int fee(int n) { if (n > 5) return n; return 1; }", "#define if(x) if (0 && (x))", "#undef if", small));
+        // What the project does everywhere, and the contract doesn't use.
+        want("everywhere", "Proven", said(e, "#define if(x) if ((x) != 0)\n#define inline inline\n#define MAX(a, b) ((a) > (b) ? (a) : (b))\n#define LIMIT 100", "static inline int cut(int n) { if (n > LIMIT) return LIMIT; return n; }\nint fee(int n) { return MAX(cut(n), 0); }", "", "", "CALL(r, fee(n)); ENSURES(\"it\", r == n && r <= MAX(LIMIT, 1))"));
+        want("gone again", "Proven", said(e, "", "int fee(int n);\n#define fee(n) wrong\n#undef fee\nint fee(int n) { return n; }", "", "", "CALL(r, fee(n)); ENSURES(\"it\", r == n)"));
+    }
+    want("true and false", "Proven", said("c", "#ifndef __bool_true_false_are_defined\n#define true 1\n#define false 0\n#endif", "int fee(int n) { return n < 0 ? false : true; }", "", "", "CALL(r, fee(n)); ENSURES(\"it\", r == true)"));
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

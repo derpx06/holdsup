@@ -2,9 +2,11 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const ts = createRequire(resolve("package.json"))("typescript");
+// Node.js 22 has another name for it.
+const ALONE = ["--test-isolation=none", "--experimental-test-isolation=none"].find((flag) => spawnSync("node", [flag, "-e", "0"]).status === 0);
 const runner = process.argv[2];
 const dir = resolve("ways");
 rmSync(dir, { recursive: true, force: true });
@@ -44,12 +46,13 @@ const ways = {
   "another language": option(["--language", "python"], "`--language` can leave out contracts"),
   "a verdict that passes, among the options": option(["--accept", "UNKNOWN"], "Use `accept` for that"),
   "a path among the options": { files: { ...src(GOOD), ...src(BAD, "other") }, test: 'checkContracts([], { options: ["src"] });', text: "`src` is not an option for tests" },
-  "contracts that the engine left out": {
+  // Windows can't start a script in place of the engine.
+  ...(process.platform !== "win32" && { "contracts that the engine left out": {
     files: { ...src(GOOD), ...engine(`HOLDSUP_LIBRARY='typescript=${resolve("node_modules/holdsup")}' '${real}' "$@" | sed 's/"left_out": 0/"left_out": 2/'`) },
     before: `process.env.HOLDSUP_BIN = ${JSON.stringify(`${dir}/contracts-that-the-engine-left-out/engine`)};`,
     test: 'checkContracts("src");',
     text: "left out 2 proof files",
-  },
+  } }),
   "a link out of the package": { files: src(GOOD), link: ["src/shared", BAD], test: 'checkContracts("src");', text: "`src/shared` is a link out of the project" },
   "a link out of the package, on purpose": { files: src(GOOD), link: ["src/shared", BAD], test: 'checkContracts("src", { skip: ["src/shared"] });' },
   "another link than the one on purpose": { files: src(GOOD), link: ["src/shared", BAD], test: 'checkContracts("src", { skip: "src/share" });', text: "`src/shared` is a link out of the project" },
@@ -120,7 +123,7 @@ if (runner === "node") {
   const run = spawnSync("node", [...start, "--outputFile=out.json"], { cwd: dir, encoding: "utf8" });
   const tests = JSON.parse(readFileSync(`${dir}/out.json`, "utf8")).testResults;
   for (const name of Object.keys(ways)) {
-    const of = tests.find((t) => t.name.startsWith(`${made(name)}/`));
+    const of = tests.find((t) => resolve(t.name).startsWith(join(made(name), "/")));
     said.set(name, [of?.status === "passed", of ? JSON.stringify(of).replaceAll('\\"', '"') : `it did not run: ${run.stdout}${run.stderr}`]);
   }
 }
@@ -169,8 +172,8 @@ if (runner === "node") {
       mkdirSync(dirname(`${at}/${f}`), { recursive: true });
       writeFileSync(`${at}/${f}`, text);
     }
-    const run = spawnSync("node", ["--test", "--test-isolation=none", ...Object.keys(files).filter((f) => f.includes("test"))], { cwd: at, encoding: "utf8" });
-    const good = who ? run.status !== 0 && run.stdout.includes(`${at}/${who}`) && run.stdout.includes("never ran") : run.status === 0;
+    const run = spawnSync("node", ["--test", ALONE, ...Object.keys(files).filter((f) => f.includes("test"))], { cwd: at, encoding: "utf8" });
+    const good = who ? run.status !== 0 && run.stdout.includes(join(at, who)) && run.stdout.includes("never ran") : run.status === 0;
     if (!good) wrong++;
     console.log(`${good ? "ok" : "WRONG"}: in one process, ${name}${good ? "" : `\n${run.stdout}${run.stderr}`}`);
   }

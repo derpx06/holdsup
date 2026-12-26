@@ -22,13 +22,16 @@ var _ = holdsup.Contract(applyDiscount, holdsup.Spec{
 
 - **Ranges:** `Int(min, max)`, `Uint(min, max)` for limits above the largest `int64`, `Float`, `Whole` (floats without a fraction, never -0), `OneOf("a", "b")`, `Slice(item, min, max)`, `Array(item)`,
   `Struct(holdsup.Fields{"Balance": holdsup.Int(0, 100)})`. `Any()` is every value of the type, also of a whole struct
+- **Any string:** `holdsup.Texts{Max: 20}` is every string of up to 20 bytes, also with characters that nobody types and with broken ones, such as `"\xff"`. `"é"` counts as 2 bytes. `holdsup.Texts{Max: 20, Min: 1, First: ' ', Last: '~'}`:
+  only the characters from the first to the last one, here printable ASCII. `Last: '\x7f'` is all of ASCII, and nothing above that can be a limit. Take what callers can really send. For text that is surely valid, write
+  `Requires: holdsup.Rules{"valid": func(s string) bool { return utf8.ValidString(s) }}`. `OneOf("a", "b")` is for a few known ones
 - **Rules are Go code:** `int64` wraps around in them as in the function. With unbounded inputs, `balance - result >= -overdraft` can itself overflow.
   Give the inputs real limits, or write a helper that checks before it adds
 - Rules can call functions and constants of the package, and helper functions in the proof file
 - A method is named as `Account.Withdraw`, and its receiver is the first input. That also works if `Account` has it from an embedded struct
 - `go test` also builds the other test files. If one declares a name such as `max`, or a method for a type of the package, functions that use it are `UNKNOWN`
-- Functions that make texts work, with `fmt.Sprintf`, `strconv.Itoa`, `+`, `strings.Builder` and the usual parts of `strings`, for whole numbers, strings and booleans, and rules can use the same: `strings.HasSuffix(result, "%")`,
-  `result == strconv.Itoa(n)+" items"`. Floats aren't written into texts, so work in whole cents. String inputs are `OneOf` with a few known ones. The solver needs seconds for texts, and less with a smaller range
+- Functions that make texts or take them apart work, with `fmt.Sprintf`, `strconv.Itoa` and `Atoi`, `+`, `range`, `strings.Builder` and the usual parts of `strings`, for whole numbers, strings and booleans, and rules can use the same: `strings.HasSuffix(result, "%")`,
+  `result == strconv.Itoa(n)+" items"`. Floats aren't written into texts, so work in whole cents. `ToUpper`, `unicode.IsLetter` and the like are only known for ASCII, so their input needs `Last: '\x7f'`. The solver needs seconds for texts, and less with a smaller `Max`
 - Functions can be values, as in `map[string]func(int) int{...}`, but the function under contract can't take or give one. Write the contract for a function that calls it
 - Write ranges and rules in place. A variable with one is fine, as long as only contracts use it
 

@@ -20,4 +20,7 @@ class HiddenProof {
   @Contract static void fails_to_start(int x) { int r = returned(x == RARE ? Hidden.fails_to_start() : 2); ensures("2", r == 2); }
   @Contract static void is_volatile(int x) { int r = returned(x == RARE ? Hidden.shared : 1); ensures("1", r == 1); }
   @Contract static void is_synchronized(int x) { int r = returned(x == RARE ? Hidden.locked() : 1); ensures("1", r == 1); }
+  @Contract static void writes_through_child(int x) { int r = returned(x == RARE ? Hidden.writes_through_child() : 10); ensures("10", r == 10); }
+  @Contract static void reads_through_child(int x) { int r = returned(x == RARE ? Hidden.reads_through_child() : 9); ensures("9", r == 9); }
+  @Contract static void takes_from_parent(int x) { int r = returned(x == RARE ? Hidden.takes_from_parent() : 1); ensures("1", r == 1); }
 }

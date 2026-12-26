@@ -76,4 +76,9 @@ final class Steps {
   static class Savings extends Account { }
   static class Bonus extends Savings { void put(long n) { super.put(n + 1); } static long start() { return none(); } }
   static long saved(Account a, long n) { a.put(n); return a.balance; }
+
+  // Nobody can tell when these start.
+  static class Rates { static int rate = 5; }
+  static class Shop extends Rates { static int open = 3; static int late = open * 2; }
+  static int through_child(int n) { Shop.rate = n; return Shop.rate + Rates.rate + Shop.late; }
 }

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"go/ast"
 	"go/build"
 	"go/build/constraint"
+	"go/printer"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"io/fs"
@@ -23,8 +26,111 @@ type declared struct {
 	node ast.Node
 }
 
-// uses finds the packages with anything that some code reaches by name.
-func (p *project) uses(q *pkg, code ast.Node) map[string]bool {
+// borrowed finds the constants, variables and types that a rule takes from other files, and the code in its own file that does so. The logic of the
+// rule has their values as they are now, so the gate has to know that they can change.
+//
+// Without `follow`, the ones in the same file count as well, and nothing else is looked at.
+func (p *project) borrowed(q *pkg, rule ast.Node, follow bool) (uses []string, own string) {
+	p.declarations()
+	here := p.fset.File(rule.Pos())
+	var texts []string
+	seen := map[ast.Node]bool{}
+	signature := map[ast.Node]bool{}
+	var walk func(code ast.Node)
+	walk = func(code ast.Node) {
+		if seen[code] {
+			return
+		}
+		seen[code] = true
+		texts = append(texts, p.plain(code))
+		ast.Inspect(code, func(n ast.Node) bool {
+			if fields, ok := n.(*ast.FieldList); ok && fields != nil {
+				ast.Inspect(fields, func(n ast.Node) bool { signature[n] = true; return true })
+			}
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			obj := q.info.Uses[id]
+			if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() == "holdsup" || obj.Parent() != obj.Pkg().Scope() {
+				return true
+			}
+			if l := p.listed[obj.Pkg().Path()]; l != nil && l.Standard {
+				return true
+			}
+			if d, ok := p.nodes[obj]; ok && p.fset.File(d.node.Pos()) == here && follow {
+				walk(d.node)
+				return true
+			}
+			switch obj.(type) {
+			case *types.TypeName:
+				// `len(Table{})` and `^Money(0)` are numbers from the type. A parameter only brings one with the length of an array.
+				if !signature[id] || hasArray(obj.Type(), map[types.Type]bool{}) {
+					uses = append(uses, obj.Pkg().Path()+"."+obj.Name())
+				}
+			case *types.Const, *types.Var:
+				uses = append(uses, obj.Pkg().Path()+"."+obj.Name())
+			}
+			return true
+		})
+	}
+	walk(rule)
+	slices.Sort(uses)
+	slices.Sort(texts[1:])
+	return slices.Compact(uses), strings.Join(texts, "\n")
+}
+
+// hasArray says whether there is an array somewhere in a type.
+func hasArray(t types.Type, seen map[types.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch t := t.Underlying().(type) {
+	case *types.Array:
+		return true
+	case *types.Slice:
+		return hasArray(t.Elem(), seen)
+	case *types.Pointer:
+		return hasArray(t.Elem(), seen)
+	case *types.Map:
+		return hasArray(t.Key(), seen) || hasArray(t.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < t.NumFields(); i++ {
+			if hasArray(t.Field(i).Type(), seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// plain is code without comments and with the same spaces everywhere, apart from those in texts.
+func (p *project) plain(code ast.Node) string {
+	var src bytes.Buffer
+	printer.Fprint(&src, p.fset, code)
+	var s scanner.Scanner
+	s.Init(token.NewFileSet().AddFile("", -1, src.Len()), src.Bytes(), nil, 0)
+	var out []string
+	for end := false; ; {
+		_, t, text := s.Scan()
+		if end && t != token.RBRACE && t != token.RPAREN && t != token.EOF {
+			out = append(out, ";")
+		}
+		if t == token.EOF {
+			return strings.Join(out, " ")
+		}
+		if end = t == token.SEMICOLON; !end {
+			if text == "" {
+				text = t.String()
+			}
+			out = append(out, text)
+		}
+	}
+}
+
+// declarations notes where everything of the project is declared.
+func (p *project) declarations() {
 	if p.nodes == nil {
 		p.nodes = map[types.Object]declared{}
 		for _, q := range p.pkgs {
@@ -52,6 +158,11 @@ func (p *project) uses(q *pkg, code ast.Node) map[string]bool {
 			}
 		}
 	}
+}
+
+// uses finds the packages with anything that some code reaches by name.
+func (p *project) uses(q *pkg, code ast.Node) map[string]bool {
+	p.declarations()
 	out := map[string]bool{q.path: true}
 	// Of a package that uses C, only the types are known. So anything that it needs counts.
 	var all func(path string)

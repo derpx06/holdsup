@@ -107,6 +107,9 @@ pub fn doctor(root: &Path, all: bool) -> Result<Vec<Check>, String> {
             let set = std::env::var(format!("HOLDSUP_{}", program.to_uppercase())).unwrap_or(path);
             out.push(one(&format!("{}: {program}", l.name), used.contains(&l.dir), version(&set, args)));
         }
+        if l.dir == "c" && cfg!(target_os = "linux") {
+            out.push(one(&format!("{}: MemorySanitizer", l.name), false, backends::second_run()));
+        }
     }
     Ok(out)
 }

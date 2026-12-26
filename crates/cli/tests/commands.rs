@@ -519,6 +519,66 @@ fn a_link_to_a_proof_file_that_is_gone_is_an_error() {
     assert_eq!(holdsup(&d, &["check"]).0, 1);
 }
 
+/// On macOS, `/var` and `/tmp` are links. The names of rules go into approvals, so they can't depend on the way to the project.
+#[test]
+#[cfg(unix)]
+fn a_project_behind_a_link_is_the_same_project() {
+    use std::os::unix::fs::symlink;
+    let (d, outside) = (project("behind"), project("behind-outside"));
+    let way = d.with_file_name("commands-behind-way");
+    let _ = std::fs::remove_file(&way);
+    symlink(&d, &way).unwrap();
+    symlink(&outside, d.join("linked")).unwrap();
+    // The search for proof files behind the link must not end in silence among other files.
+    std::fs::create_dir(outside.join("icons")).unwrap();
+    for i in 0..6000 {
+        std::fs::write(outside.join(format!("icons/{i}.svg")), "").unwrap();
+    }
+    let ids = |dir: &Path, path: &Path| {
+        let (_, out, err) = holdsup(dir, &["check", "--json", "--language", "python", path.to_str().unwrap()]);
+        (out.lines().filter(|l| l.contains("\"id\"")).map(|l| l.trim().to_owned()).collect::<Vec<_>>(), err)
+    };
+    let (plain, _) = ids(&d, Path::new("."));
+    assert!(plain.len() == 2 && plain.iter().all(|id| id.contains("\"price_proof.py#")), "{plain:?}");
+    for (dir, path) in [(&way, Path::new(".")), (&way, &way), (&d, &way), (&way, &d), (&d, &d.join("../commands-behind")), (&d, &d.join("linked/../commands-behind"))] {
+        let (found, err) = ids(dir, path);
+        assert_eq!(found, plain, "{} in {}: {err}", path.display(), dir.display());
+        // Another project does not become a part of this one.
+        assert!(err.contains("linked/price_proof.py` is not checked, because that is a link out of the project"), "{err}");
+    }
+    assert_eq!(ids(&d, &way.join("price_proof.py")).0, plain);
+    let named = ids(&d, Path::new("linked")).0;
+    assert!(named.len() == 2 && named != plain, "{named:?}");
+    assert_eq!(ids(&d, &way.join("linked")).0, named);
+}
+
+#[test]
+#[cfg(unix)]
+fn proof_files_behind_links_are_never_left_out_in_silence() {
+    use std::os::unix::fs::symlink;
+    let app = project("links").join("app");
+    let around = app.parent().unwrap().to_owned();
+    for (from, to) in [("price.py", "price.py"), ("price_proof.py", "price_proof.py"), ("price_proof.py", "../shared/deps/a_proof.py"), ("price_proof.py", "../far/b_proof.py")] {
+        let to = app.join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(around.join(from), to).unwrap();
+    }
+    std::fs::create_dir(around.join("mid")).unwrap();
+    for (to, link) in [("../shared", "app/deps"), ("../mid", "app/twice"), ("..", "app/above"), ("../mid", "mid/circle"), ("../far", "mid/link"), (".", "app/itself")] {
+        symlink(to, around.join(link)).unwrap();
+    }
+    // Bazel's cache has the files of the project once more, as links back to them. The one of another project counts.
+    std::fs::create_dir_all(around.join("cache/app")).unwrap();
+    for (to, link) in [("../../app/price_proof.py", "cache/app/price_proof.py"), ("../cache", "app/bazel-app")] {
+        symlink(to, around.join(link)).unwrap();
+    }
+    let (_, _, err) = holdsup(&app, &["check", "--json", "--language", "python"]);
+    for named in ["/deps/deps/a_proof.py`", "/twice/link/b_proof.py`", "/above/price_proof.py`"] {
+        assert!(err.contains(&format!("{named} is not checked, because that is a link out of the project")), "{named}: {err}");
+    }
+    assert_eq!(err.matches("is not checked").count(), 3, "{err}");
+}
+
 /// The result for one of them would be shown under the name of the other.
 #[test]
 fn two_lua_functions_on_one_line_need_a_name() {

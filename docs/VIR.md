@@ -186,7 +186,8 @@ limit are limits of the model and never count as a bug.
   that returns `bool`. `requires` and `may_fail` take the inputs. `ensures` takes the result, then the inputs.
   `text` is the part to show people. A rule that is refused, or that reaches a `gap`, also has `source`: its whole code, and that of every
   function, class and constant of the project that it reaches by name, or of their whole file where that can't be followed. The gate
-  compares it. Rules are translated even if the function under test is refused.
+  compares it. If a rule, or the `inputs` of a contract, takes a constant, a table or a class from another file of the project, there is also `uses`, a list of their names, and
+  `own`: the code of the rule and of everything in its own file that it reaches. A function from another file that takes such a value, also from its own file, has its code in `reads`. Rules are translated even if the function under test is refused.
 - `target` names the function under test by its own name and file, such as `src/price.ts#applyDiscount`, whatever the proof file
   calls it. The gate uses it to notice a proof that was pointed at another function.
 - `inputs` are in the order of the function's parameters. Each has a name of its own, without `.`, `[`, `?`, `!` or `#`, which the core uses for the parts of an input.
@@ -201,10 +202,37 @@ limit are limits of the model and never count as a bug.
 | `{"bv_range": ["0", "255"], "bits": 8, "signed": false}` | fixed-width integers in the range | `bv` |
 | `{"bool_any": true}` | both | `bool` |
 | `{"unit_any": true}` | the unit value. A union of these is a set of names, written in JSON as the plain name | `unit` |
-| `{"array_of": Domain, "min": 0, "max": 8}` | arrays with a length in the range | `array` |
+| `{"array_of": Domain, "min": 0, "max": 8}` | arrays with a length in the range. With `"text": true`, they are texts, see below | `array` |
 | `{"record_of": [["x", Domain], ...]}` | records | `record` |
 | `{"option_of": Domain}` | absent or present. `"absent": "null"`, `"undefined"` or `"missing"` can be next to it: the word that messages use | `option` |
 | `{"union_of": [["circle", Domain], ...]}` | any variant | `union` |
+
+### Texts
+
+A text is an array of whole numbers, one for each character. `"text": true` next to `array_of` says so, and next to `elem` in the type of
+an array:
+
+```json
+{"array_of": {"int_range": ["32", "126"]}, "min": 0, "max": 12, "text": true}
+{"array": {"elem": "int", "max": 128, "text": true}}
+```
+
+Reports then show `"Ada"` instead of `[65, 100, 97]`, with everything as a number that could make one text look like
+another, such as `\u200b`. It changes nothing in a proof, in the inputs that are tried, in a replay or in the JSON for `input`.
+But it says what the function gets or gives back, and a function can treat a text in another way than the list of its numbers. So for the gate,
+a mark that is new, gone or another one in a range or a result is a changed contract. The elements have to be whole numbers (`int_range`, or `int` in a type). The value says what one of
+them is, and with that, what a length counts:
+
+| Value | One number is | Shown as numbers |
+|---|---|---|
+| `true` | a code point, from 0 to 0x10FFFF, also a lone surrogate (Python) | `\u200b`, `\ud83d`, `\U0001e900` |
+| `"utf-16"` | a UTF-16 code unit, up to 0xFFFF. Two that belong together are shown as their character, and a half by itself as a number (JavaScript) | `\u200b`, `\ud83d`, `\ud83a\udd00` |
+| `"utf-8"` | a byte, up to 0xFF. Bytes that make a character are shown as that, and any other byte as a number | `\u200b`, `\xff`, `\U0001e900` |
+
+Anything else is an error. Two different texts are never shown alike. A list with a number that is no such unit is shown as a list.
+
+The range that a user writes for texts is a length and the characters: `texts(max=12, min=0, first=" ", last="~")` in Python, and
+`texts({ max: 12, min: 0, first: " ", last: "~" })` in TypeScript. `max` has to be given. Without `first` and `last`, every character is allowed. Other languages should use the same names.
 
 ## What a contract claims
 
@@ -226,4 +254,4 @@ states the bound as an assumption.
 ## Version 1 refuses
 
 Async and concurrency, reflection, `eval`, dynamic imports, files, network, clock, randomness, recursion, aliased mutable objects,
-regular expressions, and general string operations.
+and regular expressions.

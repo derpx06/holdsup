@@ -269,6 +269,7 @@ fn contract(c: &Json) -> Result<vir::Contract, String> {
 pub fn find(root: &Path, paths: &[String], only: Option<&str>) -> Result<Vec<(&'static Language, Vec<PathBuf>)>, String> {
     let (mut files, mut loose) = (Vec::new(), Vec::new());
     let all = [".".to_owned()];
+    let project = sys::real(root).map_err(|e| format!("can't read {}: {e}", root.display()))?;
     for p in if paths.is_empty() { &all[..] } else { paths } {
         let full = root.join(p);
         if !full.exists() {
@@ -277,9 +278,11 @@ pub fn find(root: &Path, paths: &[String], only: Option<&str>) -> Result<Vec<(&'
         if full.is_file() && language_of(&full).is_none() {
             return Err(format!("`{p}` is not a proof file. Their names end with one of: {}", LANGUAGES.iter().map(|l| l.endings[0]).collect::<Vec<_>>().join(", ")));
         }
+        // The path can come to this project through a link, as `/var` on macOS. The rules in it have the same ids then.
+        let inside = full.ancestors().find(|d| sys::real(d).is_ok_and(|d| d == project)).and_then(|d| full.strip_prefix(d).ok());
+        let full = inside.map_or(full.clone(), |rest| root.join(rest));
         let before = files.len();
-        let project = sys::real(root).map_err(|e| format!("can't read {}: {e}", root.display()))?;
-        walk(&full, only, &mut vec![project], &mut files, &mut loose)?;
+        walk(&full, only, &mut vec![project.clone()], &mut files, &mut loose)?;
         if files.len() == before && !paths.is_empty() {
             return Err(format!("there are no proof files in `{p}`"));
         }
@@ -293,6 +296,7 @@ pub fn find(root: &Path, paths: &[String], only: Option<&str>) -> Result<Vec<(&'
             if let Some(l) = by_ending(f).filter(|_| !texts.iter().any(|t| t.contains(&*stem))) {
                 let shown = f.components().collect::<PathBuf>();
                 let shown = sys::slashed(shown.strip_prefix(root.components().collect::<PathBuf>()).unwrap_or(&shown));
+                let shown = engine::texts::in_line(&shown);
                 eprintln!("holdsup: `{shown}` has a contract, and no proof file mentions it. If none loads it, that contract is not checked. Proof files for {} have names that end with `{}`", l.name, l.endings[0]);
             }
         }
@@ -518,23 +522,39 @@ fn code_only(text: &str) -> String {
 }
 
 /// A proof file in a folder that is skipped, if one turns up soon. What a package manager fetched has those of other people.
-// ponytail: gives up after 5000 files, because a link can lead to the whole disk.
-fn skipped_proof(p: &Path, only: Option<&str>, left: &mut usize) -> Option<PathBuf> {
+/// `left` is how many files it may still look at, because a link can lead to the whole disk. It is 0 if that was not enough.
+/// `seen` has the real places that were looked into, because links can lead in circles.
+/// Those in `asked` are looked for there: a cache of a build tool can have links back to the project.
+fn skipped_proof(p: &Path, only: Option<&str>, asked: &Path, left: &mut usize, seen: &mut Vec<PathBuf>) -> Option<PathBuf> {
+    let place = sys::real(p).ok()?;
+    if seen.contains(&place) {
+        return None;
+    }
+    seen.push(place);
     let mut inner = Vec::new();
     for e in std::fs::read_dir(p).ok()?.flatten() {
         *left = left.checked_sub(1)?;
         let (path, name) = (e.path(), e.file_name());
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
+        if path.is_dir() {
             let name = name.to_string_lossy();
-            if !name.starts_with('.') && !["node_modules", "__pycache__", "site-packages", "vendor", "deps"].contains(&&*name) && !path.join("pyvenv.cfg").is_file() {
+            if !name.starts_with('.') && name != "site-packages" && !installed(p, &name) {
                 inner.push(path);
             }
-        } else if language_of(&path).is_some_and(|l| only.is_none_or(|o| o == l.dir)) {
+        } else if language_of(&path).is_some_and(|l| only.is_none_or(|o| o == l.dir)) && !(e.file_type().is_ok_and(|t| t.is_symlink()) && sys::real(&path).is_ok_and(|f| f.starts_with(asked))) {
             return Some(path);
         }
     }
     inner.sort();
-    inner.iter().find_map(|d| skipped_proof(d, only, left))
+    inner.iter().find_map(|d| skipped_proof(d, only, asked, left, seen))
+}
+
+/// Whether the folder of this name in `p` is one that a tool of a project there made, or put things of other people into.
+fn made(p: &Path, name: &str, fetched: bool) -> bool {
+    MADE.iter().any(|m| (if fetched { m.2 } else { m.1 }).contains(&name) && p.join(m.0).is_file())
+}
+
+fn installed(p: &Path, name: &str) -> bool {
+    ["node_modules", "__pycache__"].contains(&name) || made(p, name, true) || p.join(name).join("pyvenv.cfg").is_file()
 }
 
 /// Go builds nothing in folders with these names, unless somebody names the folder.
@@ -553,8 +573,6 @@ fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<Pa
     }
     let unread = |e: std::io::Error| format!("can't look for proof files in {}: {e}", p.display());
     above.push(sys::real(p).map_err(unread)?);
-    let by = |name: &str, fetched: bool| MADE.iter().any(|m| (if fetched { m.2 } else { m.1 }).contains(&name) && p.join(m.0).is_file());
-    let installed = |name: &str| ["node_modules", "__pycache__"].contains(&name) || by(name, true) || p.join(name).join("pyvenv.cfg").is_file();
     for e in std::fs::read_dir(p).map_err(unread)? {
         let e = e.map_err(unread)?;
         let name = e.file_name();
@@ -567,7 +585,7 @@ fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<Pa
         if link && to.is_none() && !name.starts_with('.') && language_of(&e.path()).is_some_and(|l| only.is_none_or(|o| o == l.dir)) {
             return Err(format!("`{}` is a link that leads nowhere, so nothing in that proof file would be checked. Repair the link or delete it", sys::slashed(e.path().strip_prefix(&above[0]).unwrap_or(&e.path()))));
         }
-        if name == ".git" || cache || installed(&name) || link && to.as_ref().is_none_or(|to| above.iter().any(|d| d.starts_with(to))) {
+        if name == ".git" || cache || installed(p, &name) || link && to.as_ref().is_none_or(|to| to.starts_with(&above[0]) && above.iter().any(|d| d.starts_with(to))) {
             continue;
         }
         let away = to.is_some_and(|to| !to.starts_with(&above[0]));
@@ -577,13 +595,16 @@ fn walk(p: &Path, only: Option<&str>, above: &mut Vec<PathBuf>, out: &mut Vec<Pa
             continue;
         }
         if hidden && !e.path().is_dir() {
-            eprintln!("holdsup: `{}` is not checked, because it is a hidden file. Name it to check it", sys::slashed(&e.path().components().collect::<PathBuf>()));
+            eprintln!("holdsup: `{}` is not checked, because it is a hidden file. Name it to check it", engine::texts::in_line(&sys::slashed(&e.path().components().collect::<PathBuf>())));
             continue;
         }
-        if away || hidden || by(&name, false) && !tracked(p, &name) {
-            if let Some(f) = skipped_proof(&e.path(), only, &mut 5000) {
+        if away || hidden || made(p, &name, false) && !tracked(p, &name) {
+            let mut left = 100_000;
+            if let Some(f) = skipped_proof(&e.path(), only, above.get(1).unwrap_or(&above[0]), &mut left, &mut vec![above[0].clone()]) {
                 let why = if away { "that is a link out of the project" } else if hidden { "it is in a hidden folder" } else { "a build tool made that folder, as far as git knows" };
-                eprintln!("holdsup: `{}` is not checked, because {why}. Name it to check it", sys::slashed(&f));
+                eprintln!("holdsup: `{}` is not checked, because {why}. Name it to check it", engine::texts::in_line(&sys::slashed(&f)));
+            } else if left == 0 {
+                eprintln!("holdsup: `{}` is not checked, because there are too many files to look for contracts in all of them. Name it to check it", engine::texts::in_line(&sys::slashed(&e.path())));
             }
             continue;
         }

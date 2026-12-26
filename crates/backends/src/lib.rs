@@ -11,12 +11,15 @@ mod decide;
 mod effects;
 mod java;
 mod look;
+pub mod made;
 mod order;
 mod own;
 mod places;
 mod text;
 mod tool;
 
+pub use c::second_run;
+pub use tool::WorkDir;
 pub use decide::{only_checked_outside, rule};
 use engine::Report;
 use std::path::{Path, PathBuf};
@@ -64,6 +67,15 @@ pub fn check(language: &str, files: &[PathBuf], s: &Settings) -> Option<(Vec<Rep
         }
     }
     Some((reports, problems))
+}
+
+/// What each contract of a proof file is made of, for a language that has a function for that.
+pub fn made_of(language: &str, file: &Path, s: &Settings) -> Result<made::Made, String> {
+    let work = WorkDir::new().map_err(|e| format!("can't make a temporary folder: {e}"))?;
+    match language {
+        "c" => c::made(file, s, &work.0),
+        _ => Err("this version can't read them".into()),
+    }
 }
 
 impl Problem {

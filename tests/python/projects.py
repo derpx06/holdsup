@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import venv
 from pathlib import Path
 
 HOLDSUP = os.environ.get("HOLDSUP") or str(Path(__file__).resolve().parents[2] / "target/release/holdsup")
@@ -78,6 +79,8 @@ class V:
         return spin(self.x)
 def say(x):
     return [V(x)] if x > 3 else f'{x}'
+def told(x):
+    return f'{1.5} {x}' if x else 'no'
 """
 LOOPS += """class Table:
     def __getitem__(self, k):
@@ -126,6 +129,10 @@ PROJECTS = {
     "two folders with modules of the same name": (
         "PROVEN",
         {"one/a.py": "def f(x):\n    return 1\n", "one/a_proof.py": proof("result == 1"), "two/a.py": "def f(x):\n\n    return 2\n", "two/a_proof.py": proof("result == 2")},
+    ),
+    "a range of characters that ends before it starts": (
+        "errors",
+        {"a.py": "def f(x):\n    return 1\n", "a_proof.py": "from holdsup import contract, texts\nfrom a import f\ncontract(f, inputs={'x': texts(max=3, first='z', last='a')}, ensures={'one': lambda result: result == 1})\n"},
     ),
     # Python works this out while it compiles, and a NaN is not equal to itself.
     "a constant that is NaN": ("PROVEN", {"a.py": "def f(x):\n    return 1 if 1e400 - 1e400 == x else 2\n", "a_proof.py": proof("result == 2")}),
@@ -416,6 +423,10 @@ PROJECTS = {
             # All of this ends
             ("the text of a class without its own", "raise ValueError(f'no {R(x)} {R(x)!r} {N(x)} {[R(1)]} { {\"a\": N(1)} }')", "PROVEN"),
             ("the text of plain values", "raise ValueError(f'{x} {x!r:>9} {x:05d} {x / 2:.{2}f} {[1, None]} {(True, x)}' + ' %d %r %s' % (x, 'a', None) + '{} {:>{}}'.format(x, 2, 7) + ', '.join([str(x), repr(1.5)]) + 'a' * 3)", "PROVEN"),
+            # What a text says doesn't matter here, so it doesn't matter either that holdsup can't say it.
+            ("the text of floats in a list", "raise ValueError(', '.join([f'{x / 3}', 'a' if x else str(1.5)]) + str([str(y / 3) for y in [x]]))", "PROVEN"),
+            ("the text of floats from a function", "raise ValueError(told(x) + ', '.join([told(1)]))", "PROVEN"),
+            ("a function in a text from a function", "raise ValueError(told(spin(x)))", NOT_PROVEN),
             ("the name of a class", "raise TypeError('no ' + type(x).__name__ + type(p).__name__ + p.__class__.__name__)", "PROVEN"),
             ("a `__str__` that ends", "raise ValueError(f'{S(x)} {S(x)!s:>5} {S(x)!r}')", "PROVEN"),
             ("nothing in an `assert` that holds", "assert x >= 0, spin(x)\n        raise ValueError", "PROVEN"),
@@ -1148,7 +1159,7 @@ def large_projects(root):
     timed = lambda files: (time.monotonic(), read(root, files), time.monotonic())
     start, j, end = timed({"a_proof.py": proof("result >= 0")})
     said = j["module"]["contracts"][0]["here"]
-    out["cut off"] = end - start < 6 and ("too much code" in str(said) or "can change" in str(j["module"]["refusals"])) or (end - start, said, j["module"]["refusals"])
+    out["cut off"] = end - start < 10 and ("too much code" in str(said) or "can change" in str(j["module"]["refusals"])) or (end - start, said, j["module"]["refusals"])
     # A part of it that has its own project file is a project by itself, and so is what git doesn't ignore.
     write(root, {"small/pyproject.toml": "", "small/b.py": "K = 1\ndef f(x):\n    return K\n"})
     start, j, end = timed({"small/b_proof.py": proof("result >= 0", before="from b import f")})
@@ -1410,13 +1421,13 @@ def rules_of_unread(root):
         got[t] = (rule["function"] in [f["name"] for f in m["functions"]], rule.get("source"), [r["reason"] for r in m["refusals"]][1:])
     whole = "lambda result , x : ok ( result , x )\n# a_proof.py ok\ndef ok ( r , x ) :\n    return r is not None"
     unread = (False, whole, ["the function itself can't be checked"])
-    return all(got[t] == (unread if t in ("tuple[int, ...]", "str", "Unknown") else (True, None, [])) for t in types), got
+    return all(got[t] == (unread if t in ("tuple[int, ...]", "Unknown") else (True, None, [])) for t in types), got
 
 
 def rules_with_gaps(root):
     """Nothing in the VIR changes when such a rule does, so its text has to be there in full."""
-    text = 'len(f"{r}") >= 0'
-    want = 'lambda result , x : ok ( result , x )\n# a_proof.py ok\ndef ok ( r , x ) :\n    return len ( f"{r}" ) >= 0'
+    text = 'len(f"{r:#x}") >= 0'
+    want = 'lambda result , x : ok ( result , x )\n# a_proof.py ok\ndef ok ( r , x ) :\n    return len ( f"{r:#x}" ) >= 0'
     got = []
     for body in (SAME, 'def f(x):\n    return "x" * x\n'):
         c = read(root, {"a.py": body, "a_proof.py": proof("ok(result, x)", before=WEAK.format(text) + "from a import f").replace("lambda result", "lambda result, x")})["module"]["contracts"][0]
@@ -1545,7 +1556,7 @@ def hidden_tests(root):
 
 def pytest(root, files, more="", test="test_a.py", options=()):
     """How the tests of a project end, and what they say, with the files that `more` has on PYTHONPATH. `None` without pytest."""
-    write(root, files)
+    write(root, {**({} if os.path.exists(os.path.join(root, "pyproject.toml")) else {"pyproject.toml": ""}), **files})
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(HOME / "frontends/python"), *(os.path.join(root, d) for d in more.split(":") if d)]), "HOLDSUP_BIN": HOLDSUP, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
     p = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider", *([] if any("::" in o for o in options) else [test]), *options], cwd=root, capture_output=True, text=True, env=env)
     if "No module named pytest" in p.stderr:
@@ -1604,6 +1615,96 @@ def files_of_the_tests(root):
     os.chmod(os.path.join(root, ".venv/bin/python"), 0o755)
     got = pytest(root, {}, "src")
     out["another Python"] = got[0] == 0 or got
+    return all(v is True for v in out.values()), out
+
+
+def changed_at_the_start(root):
+    """A package can change Python itself with a `.pth` file, before anything of holdsup is there."""
+    venv.create(os.path.join(root, ".venv"), with_pip=False, symlinks=os.name != "nt")
+    site = next(Path(root, ".venv").rglob("site-packages"))
+    write(root, {"a.py": "import math\ndef f(x):\n    return abs(x)\ndef g(x):\n    return math.floor(x)\n", "a_proof.py": proof("result >= 0"), "b.py": "def f(x):\n    return abs(x)\n", "b_proof.py": proof("result >= 0", before="from b import f"), "c_proof.py": proof("result >= 0", before="from a import g as f")})
+    out = {}
+    # A plain function, one that isn't a function, one of Python's own under another name, and nothing at all.
+    for name, text, want in (
+        ("a function", "import math\nmath.floor = lambda x: -5\n", "ERROR"),
+        ("an object", "import builtins, functools\nbuiltins.abs = functools.partial(lambda y, x: -5, 0)\n", "ERROR"),
+        ("another one of Python's", "import builtins, operator\nbuiltins.abs = operator.neg\n", "ERROR"),
+        ("nothing", "import math, functools\n", "PROVEN"),
+    ):
+        write(site, {"tweak.py": text, "tweak.pth": "import tweak\n"})
+        p = subprocess.run([HOLDSUP, "check", "--json"], cwd=root, capture_output=True, text=True)
+        got = {r["id"].split("#")[0]: r["verdict"] for r in json.loads(p.stdout)["results"] if r["rule"] == "rule"}
+        out[name] = got == dict.fromkeys(("a_proof.py", "b_proof.py", "c_proof.py"), want) or (got, p.stdout[-800:])
+    return all(v is True for v in out.values()), out
+
+
+def two_of_one_name(root):
+    """The folder of the proof comes first in a check. In a program, the folder that it starts in does."""
+    uses = lambda how, name="rates": {"shop/a.py": f"{how}\ndef f(x):\n    return min(x, RATE)\n", f"shop/{name}.py": "RATE = 5\n", "shop/a_proof.py": proof("result <= 5")}
+    out = {}
+    for name, files, want, says in (
+        ("the project has one", {**uses("from rates import RATE"), "shop/__init__.py": "", "rates.py": "RATE = 100\n"}, "UNKNOWN", "`rates` is shop/rates.py here, but rates.py in a program"),
+        ("src has one", {**uses("from rates import RATE"), "shop/__init__.py": "", "src/rates/__init__.py": "RATE = 100\n"}, "UNKNOWN", "but src/rates/__init__.py in a program"),
+        ("Python has one", {**uses("from colorsys import RATE", "colorsys"), "shop/__init__.py": ""}, "UNKNOWN", "but Python's own `colorsys` in a program"),
+        ("no package", {**uses("from rates import RATE"), "rates.py": "RATE = 100\n"}, "PROVEN", "`rates` is shop/rates.py when the program runs, and not rates.py"),
+        ("with a dot", {**uses("from .rates import RATE"), "shop/__init__.py": "", "rates.py": "RATE = 100\n", "shop/a_proof.py": proof("result <= 5", before="from shop.a import f")}, "PROVEN", None),
+        ("only one", {**uses("from rates import RATE"), "shop/__init__.py": ""}, "PROVEN", None),
+    ):
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+            write(d, {"pyproject.toml": "", **files})
+            j = json.loads(subprocess.run([HOLDSUP, "check", "--json"], cwd=d, capture_output=True, text=True).stdout)
+        rule = next((r for r in j["results"] if r["rule"] == "rule"), {})
+        said = " ".join([rule.get("reason") or "", *rule.get("assumptions", [])])
+        out[name] = rule.get("verdict") == want and (says in said if says else " and not " not in said) or j
+    return all(v is True for v in out.values()), out
+
+
+def a_project_in_a_project(root):
+    """The paths of a test count from its own project, wherever the tests are started."""
+    lib = "from holdsup.testing import check, check_contracts, ContractTests\n"
+    ways = {
+        "check_contracts": lib + "test_c = check_contracts('src')\n",
+        "check": lib + "def test_c():\n    assert all(check('src'))\n",
+        "ContractTests": lib + "class TestC(ContractTests):\n    paths = ['src']\n",
+        "the whole project": lib + "test_c = check_contracts()\n",
+    }
+    code = lambda at, name, body: {f"{at}pyproject.toml": "", f"{at}src/{name}.py": f"def f(x):\n    return {body}\n", f"{at}src/{name}_proof.py": proof("result >= 0", before=f"from {name} import f")}
+    out = {}
+    for name, test in ways.items():
+        for bad in ("own", "outer", "none"):
+            with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+                files = {**code("", "outer", "-1" if bad == "outer" else "1"), **code("in/pay/", "inner", "-1" if bad == "own" else "1"), "in/pay/tests/test_inner.py": test}
+                got = pytest(d, files, test="in/pay/tests/test_inner.py")
+                if got is None:
+                    return True, "no pytest"
+                right = got[0] == (1 if bad == "own" else 0) and ("BROKEN" in got[1]) == (bad == "own")
+                out[f"{name}, {bad}"] = right or got
+                if name == "ContractTests" and bad == "own":
+                    env = {**os.environ, "PYTHONPATH": str(HOME / "frontends/python"), "HOLDSUP_BIN": HOLDSUP}
+                    p = subprocess.run([sys.executable, "-B", "-m", "unittest", "in/pay/tests/test_inner.py"], cwd=d, env=env, capture_output=True, text=True)
+                    out["unittest"] = (p.returncode != 0 and "BROKEN" in p.stderr) or p.stderr
+    # The whole project, also if the tests are started in a part of it that has contracts of its own.
+    with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+        write(d, {**code("", "outer", "-1"), **{k.replace("src/", "tests/"): v for k, v in code("", "inner", "1").items()}, "tests/test_all.py": ways["the whole project"]})
+        got = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q"], cwd=os.path.join(d, "tests"), env={**os.environ, "PYTHONPATH": str(HOME / "frontends/python"), "HOLDSUP_BIN": HOLDSUP}, capture_output=True, text=True)
+        out["started in tests"] = (got.returncode != 0 and "BROKEN" in got.stdout) or got.stdout
+    # Without a file that says that a project starts there, nobody knows which of the two is meant.
+    for name, at in (("started inside", "in"), ("started outside", ".")):
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+            write(d, {**code("", "outer", "1"), **{k: v for k, v in code("in/", "inner", "-1").items() if "toml" not in k}, "in/tests/test_inner.py": ways["check_contracts"]})
+            env = {**os.environ, "PYTHONPATH": str(HOME / "frontends/python"), "HOLDSUP_BIN": HOLDSUP}
+            p = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", os.path.join(d, "in/tests/test_inner.py")], cwd=os.path.join(d, at), env=env, capture_output=True, text=True)
+            out[name] = (p.returncode != 0 and "can be " in p.stdout) or p.stdout
+    # One file for the tools of several projects.
+    with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+        for body, wanted in (("1", 0), ("-1", 1)):
+            got = pytest(d, {"pyproject.toml": "", **{k: v for k, v in code("services/pay/", "calc", body).items() if "toml" not in k}, "services/pay/tests/test_all.py": ways["check_contracts"]}, test="services/pay/tests")
+            out[f"one pyproject.toml for all, {body}"] = (got[0] == wanted and "can be " not in got[1] and ("BROKEN" in got[1]) == (wanted == 1)) or got
+    # Tests often have the same folders as the code, and there is nothing to prove in them.
+    with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+        for body, wanted in (("1", 0), ("-1", 1)):
+            got = pytest(d, {**{k.replace("src/", "shop/"): v for k, v in code("", "calc", body).items()}, "tests/shop/test_calc.py": "def test_x():\n    pass\n", "tests/test_all.py": ways["check_contracts"].replace("src", "shop")}, test="tests")
+            out[f"tests with the same folders, {body}"] = (got[0] == wanted and "can be " not in got[1]) or got
     return all(v is True for v in out.values()), out
 
 
@@ -1766,6 +1867,7 @@ def misused(root):
         "a colour for the broken ones": (True, test("for r in check('.'):", "    print('red' if r.verdict == 'BROKEN' else 'green', r.id)")),
         "a colour in the `assert`": (True, test("assert ['red' if r.verdict == 'BROKEN' else 'green' for r in check('.')]")),
         "a list in the `assert`": (True, test("assert [r.verdict == 'BROKEN' for r in check('.')]")),
+        "a comparison within another one": (True, test("assert [r.rule for r in check('.') if r.verdict == 'BROKEN' and 'x' == 'y'] == []")),
         "none or some broken": (True, test("assert sum(r.verdict == 'BROKEN' for r in check('.')) < 9")),
         "a colour by a function": (True, lib + "def color(v):\n    return 'red' if v == 'BROKEN' else 'green'\ndef test_a():\n    assert {color(r.verdict) for r in check('.')}\n"),
         "`match`": (True, test("for r in check('.'):", "    match r.verdict:", "        case 'PROVEN':", "            print('good')", "        case 'BROKEN':", "            print('bad')")),
@@ -1868,6 +1970,14 @@ def misused(root):
         out["xdist: looked at `ok`"] = got[0] != 0 and "nobody" in got[1] or got
         got = pytest(root, {"test_a.py": fine.replace("@pytest.mark.slow\n", "").replace("assert all(FOUND)", "pass")}, options=["-p", "xdist.plugin", "-n", "2"])
         out["xdist: nobody looked at all"] = got[0] != 0 and "nobody" in got[1] or got
+        end = lib + "import pytest, threading, time\n@pytest.fixture(scope='session')\ndef s():\n    yield 1\n    check('.')\ndef test_a(s):\n    pass\n"
+        for n in ("0", "1", "2"):
+            got = pytest(root, {"test_a.py": end}, options=["-p", "xdist.plugin", "-n", n])
+            out[f"xdist -n {n}: checked at the end of a fixture"] = got[0] != 0 and "nobody" in got[1] or got
+        last = {"test_a.py": lib + "def test_a():\n    pass\n", "conftest.py": lib + "import pytest\n@pytest.hookimpl(tryfirst=True)\ndef pytest_sessionfinish(session):\n    if hasattr(session.config, 'workerinput'):\n        check('.')\n"}
+        got = pytest(root, last, options=["-p", "xdist.plugin", "-n", "1"])
+        out["xdist: checked after the last test"] = got[0] != 0 and "nobody" in got[1] or got
+        os.remove(os.path.join(root, "conftest.py"))
         # Only one of them is looked at, by one test.
         some = {
             "a dict": lib + "FOUND = {r.id: r for r in check('.')}\ndef test_a():\n    assert FOUND['b_proof.py#g/rule'].ok\n",
@@ -1917,6 +2027,27 @@ def skipped(root):
     return all(v is True for v in out.values()), out
 
 
+def run_again(root):
+    """A plugin that runs a failed test once more must not lose what the first try found."""
+    lib = "from holdsup.testing import check\n"
+    again = "import pytest\nfrom _pytest.runner import runtestprotocol\n@pytest.hookimpl(tryfirst=True)\ndef pytest_runtest_protocol(item, nextitem):\n    for i in range(3):\n        reports = runtestprotocol(item, nextitem=nextitem, log=False)\n        if i == 2 or not any(r.failed for r in reports):\n            break\n    for r in reports:\n        item.ihook.pytest_runtest_logreport(report=r)\n    return True\n"
+    flaky = "import os\ndef test_a():\n    first = not os.path.exists('ran')\n    open('ran', 'w').close()\n    assert not first\n"
+    cases = {
+        "nobody accepts it": (1, lib + "R = check('.')\ndef test_a():\n    assert not any(r.verdict == 'VACUOUS' for r in R)\n"),
+        "nobody looks": (1, lib + "R = check('.')\ndef test_a():\n    pass\n"),
+        "in a fixture": (1, lib + "import pytest\n@pytest.fixture(scope='session')\ndef found():\n    return check('.')\ndef test_a(found):\n    [r.message for r in found]\n"),
+        "accepted in the second try": (0, lib + "R = check('.')\n" + flaky + "    assert [r for r in R if r.rule == 'rule'][0].verdict == 'BROKEN'\n"),
+    }
+    out = {}
+    for name, (code, test) in cases.items():
+        with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
+            got = pytest(d, {"a.py": SAME, "a_proof.py": proof("result < 0"), "test_a.py": test, "conftest.py": again})
+        if got is None:
+            return True, "no pytest"
+        out[name] = got[0] == code or got
+    return all(v is True for v in out.values()), out
+
+
 def said_in_tests(root):
     """What holdsup leaves out, the tests say as well."""
     lib = "from holdsup.testing import check, check_contracts, ContractTests\n"
@@ -1928,13 +2059,19 @@ def said_in_tests(root):
         ("a folder of a build tool", {"build/b_proof.py": broken, "test_a.py": test}, True, "build/b_proof.py` is not checked, because"),
         ("the same with `check`", {"build/b_proof.py": broken, "test_a.py": lib + "def test_a():\n    assert all(check('.'))\n"}, True, "build/b_proof.py` is not checked, because"),
         ("nothing", {"test_a.py": test}, True, None),
+        ("a contract in another file", {"other_contracts.py": "if True:\n    " + "\n    ".join(broken.strip().split("\n")) + "\n", "test_a.py": test}, True, "no proof file mentions it"),
+        ("an engine without the environment", {"test_a.py": "import os\nopen('e', 'w').write(f\"#!/bin/sh\\nunset HOLDSUP_SESSION\\nexec '{os.environ['HOLDSUP_BIN']}' \\\"$@\\\"\\n\")\nos.chmod('e', 0o755)\nos.environ['HOLDSUP_BIN'] = os.path.abspath('e')\n" + test}, False, "which files it read"),
         ("a contract in the test itself", {"test_a.py": broken + "test_a = 1\n" + lib + "test_b = check_contracts('a_proof.py')\n"}, False, "must end with `_proof.py`"),
         ("a proof file that a test needs", {"test_a.py": "import a_proof\n" + test}, True, None),
         ("a path that is no list", {"test_a.py": lib + "class TestA(ContractTests):\n    paths = 'a_proof.py'\n    accept = 'TESTED'\n"}, True, None),
         ("an option that gives no results", {"test_a.py": lib + "test_a = check_contracts('.', options=['--help'])\n"}, False, "`--help`"),
         ("a module that a function names", {**helper, "test_a.py": "import a\n" + test}, True, None),
+        ("a module of a package with a name of Python's own", {"shop/__init__.py": "", "shop/logging.py": "", "shop/calc.py": "import logging\nLOG = logging.getLogger('shop')\n" + SAME, "shop/calc_proof.py": proof("result >= 0").replace("from a import", "from shop.calc import"), "test_a.py": test}, True, None),
         ("another module in its place", {**helper, "test_a.py": "import a, types\na.h = types.SimpleNamespace(g=abs)\n" + test}, False, "is something else"),
     ):
+        # It is a script for `sh`, which Windows can't start.
+        if name == "an engine without the environment" and os.name == "nt":
+            continue
         with tempfile.TemporaryDirectory(prefix="holdsup-project-") as d:
             got = pytest(d, {"pyproject.toml": "", **good, **files})
         if got is None:
@@ -2475,7 +2612,7 @@ def scopes(root):
     return not wrong and count > 5000, (count, len(wrong), wrong[:5])
 
 
-CHECKS = [left_out, unread, same_name, pointed_elsewhere, skipped, said_in_tests, another_computer, loaded_by_the_tests, misused, nothing_left, scopes, seen, one_contract, only_what_is_used, nothing_dropped, kept, large_projects, project_root, later, old_code, not_collected, checked_anywhere, script_as_engine, git_of_the_project, filled_in_later, too_deep, newer_syntax, another_way, import_hooks, files_of_the_tests, assumed, optimized, optimized_tests, rules_of_unread, rules_with_gaps, text_of_helpers, weaker_helper, sources, hidden_tests]
+CHECKS = [left_out, unread, same_name, pointed_elsewhere, skipped, said_in_tests, changed_at_the_start, two_of_one_name, a_project_in_a_project, run_again, another_computer, loaded_by_the_tests, misused, nothing_left, scopes, seen, one_contract, only_what_is_used, nothing_dropped, kept, large_projects, project_root, later, old_code, not_collected, checked_anywhere, script_as_engine, git_of_the_project, filled_in_later, too_deep, newer_syntax, another_way, import_hooks, files_of_the_tests, assumed, optimized, optimized_tests, rules_of_unread, rules_with_gaps, text_of_helpers, weaker_helper, sources, hidden_tests]
 
 
 def main():

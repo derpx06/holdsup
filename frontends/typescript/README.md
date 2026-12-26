@@ -33,11 +33,12 @@ only your code changes. For Vitest, name the folders in `vitest.config.ts`:
 import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
-  test: { forceRerunTriggers: [...configDefaults.forceRerunTriggers, `${import.meta.dirname}/src/**`] },
+  test: { forceRerunTriggers: [...configDefaults.forceRerunTriggers, `${import.meta.dirname.replaceAll("\\", "/")}/src/**`] },
 });
 ```
 
-Jest has no such setting: use `jest --watchAll` instead of `--watch`, and don't rely on `--onlyChanged` or `--findRelatedTests`.
+Jest has no such setting: use `jest --watchAll` instead of `--watch`, and don't rely on `--onlyChanged` or `--findRelatedTests`. `node --test --watch` only runs
+a test file again when that file or something that it imports changes, and shows the old result until then. So let the test file import your code too, or start the tests again.
 
 One test compares the files that holdsup read with those that this test file loads. It fails if an alias, a mock or an `exports` condition leads to other code, or if the test file loads compiled code, such as `dist/shop.js`, that isn't made from
 the source as it is now. Put `checkContracts` into the test files that use the code, because other test files aren't looked at.
@@ -50,7 +51,7 @@ To check contracts inside a test of your own, use `check("src")` from `holdsup/t
 Only a proof passes. The command `npx holdsup check` shows the same without a test runner, and `npx holdsup strength` shows which mistakes your
 contracts would miss.
 
-- **Ranges:** `int`, `number`, `bigint`, `boolean`, `oneOf`, `array`, `tuple`, `object`, `union`, `optional`, `nullable`.
+- **Ranges:** `int`, `number`, `bigint`, `boolean`, `oneOf`, `texts`, `array`, `tuple`, `object`, `union`, `optional`, `nullable`.
 - **`requires`** says what callers promise, and **`mayThrow`** for which inputs the function may throw.
 - A parameter that is taken apart, such as `{ a, b }: P`, takes any name in `inputs`.
 - Code that holdsup can't read is `UNKNOWN`. Move the logic that matters into a function of its own.

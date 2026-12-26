@@ -12,6 +12,7 @@ contract!(find, {
     requires: { "sorted": xs.windows(2).all(|w| w[0] <= w[1]) },
     call: find(&xs, x),
     ensures: |r| { "right": r.is_none_or(|i| xs[i] == x), "complete": r.is_some() == xs.iter().any(|y| *y == x) },
+    timeout: 240, // for slow Macs
 });
 
 contract!(reverse, {

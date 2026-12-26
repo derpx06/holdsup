@@ -32,9 +32,9 @@ If holdsup can't handle something, it says so, names the line, and answers `UNKN
 
 ## TypeScript and JavaScript
 
-**Works:** `number` with real rounding, `bigint`, booleans, unions of texts, arrays, tuples and objects; `if`, `switch`, all loops, `throw`; default values, also in patterns such as
+**Works:** `number` with real rounding, `bigint`, `string`, booleans, unions of texts, arrays, tuples and objects; `if`, `switch`, all loops, `throw`; default values, also in patterns such as
 `const { n = 4 } = o`; overloads; functions inside functions, also when they use variables from outside; generic functions; known functions as values, by name or inline;
-`null` and `undefined`, with `?.`, `??` and their assignments; spread of arrays and objects, also as
+`null` and `undefined`, with `?.`, `??` and their assignments; spread of arrays, tuples and objects, also as
 `...(c ? { n } : {})`, `...(c && { n })` and `...(o ?? {})`; `every`, `some`, `reduce`, `map`, `filter`, `forEach`, `concat`,
 `includes`, `indexOf`, `find`, `findIndex`, `at`, `slice`, `Array.isArray`, `for (const [i, x] of xs.entries())` and most of `Math`, also under names such as `const { max } = Math`. `any`, `unknown` and parameters without a type take the type of what they are given, and in JavaScript the
 contract's ranges say what that is.
@@ -44,10 +44,16 @@ and `"r" in s` narrow them. `sort` and `toSorted` with a function that compares,
 `const TABLE = { ... }` outside of the function, if the project only reads plain values from it. If the table is exported, it also needs `as const` or `Object.freeze`, because other files could write to it.
 If there is a `.d.ts` next to a `.js` file, the `.js` is read.
 
-**Texts:** `` `${n}%` ``, `"" + n`, `String(n)`, `n.toString()`, `n.toFixed(2)` and `[h, m].join(":")` for whole numbers up to 2 ** 53, bigints of up to 16 digits, booleans, `null` and `undefined`; `padStart`, `padEnd`, `repeat`,
-`slice`, `charAt`, `s[i]`, `concat` and `length`; `===`, `startsWith`, `endsWith`, `switch`, and `includes` and `indexOf` with a known text, in the code and in rules. `trim`, `toUpperCase`, `replace`, `substring` and the like
-only for a text of which holdsup knows all that it can be, such as `oneOf("Blog Post", "News")`, with ASCII letters. A number with a fraction is `UNKNOWN`, also with `toFixed`: JavaScript writes as few digits as
-it takes to tell it from its neighbours. If a text can get longer than 128 characters, the result is `BOUNDED`. An input is still one of a few known texts, or a number that the function makes a text from.
+**Texts:** `texts({ max: 20 })` is every string with a `.length` of up to 20. JavaScript counts UTF-16 units, and so does holdsup: a character above U+FFFF, such as `"😀"`, has the length 2, and half of one by itself
+(a lone surrogate) is a string too, and among the inputs. `texts({ max: 20, min: 1, first: " ", last: "~" })` only has the units from the first to the last one. Every report says which: "a text of 0 to 20 UTF-16 units of any kind, also halves of characters (one above U+FFFF counts as 2)".
+What works on all of them, in the code and in rules: `length`, `===`, `<`, `<=`, `>`, `>=`, `switch`, `s[i]`, `at`, `charAt`, `charCodeAt`, `codePointAt`, `slice`, `substring`, `indexOf` and `includes` and `startsWith` (also from a place on), `lastIndexOf`, `endsWith`,
+`+`, templates, `concat`, `repeat`, `padStart`, `padEnd`, `trim`, `trimStart`, `trimEnd` with exactly JavaScript's white space, `replace` and `replaceAll` with texts (`$&` and `$$` in the replacement mean what they do in JavaScript), `split` at a text that is written out,
+`join`, `for (const c of s)`, `[...s]` and `Array.from(s)`, which go by characters and not by units, `sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))` of a list of texts, and `String.fromCharCode` of numbers up to 65535.
+`toUpperCase` and `toLowerCase` only for ASCII: what happens to other letters depends on the version of Unicode, and can change the length. If an allowed input gets there with another letter, the result is `UNKNOWN`. `last: "\x7f"` in the range says that there is none.
+`Number(s)`, `+s` and `.map(Number)` work for digits with a sign, a point and white space around them, and give `NaN` for what is no number. What starts like `1e5`, `0x1f` or `Infinity` is `UNKNOWN`, and so are more digits than fit into 2 ** 53. `parseInt(s, 10)` works up to 2 ** 53.
+A number becomes a text in `` `${n}%` ``, `"" + n`, `String(n)`, `n.toString()`, `n.toFixed(2)` and `[h, m].join(":")` if it is whole and up to 2 ** 53; bigints of up to 16 digits, booleans, `null` and `undefined` too. A number with a fraction is `UNKNOWN`, also with `toFixed`: JavaScript writes as few digits as
+it takes to tell it from its neighbours. If a text can get longer than 128 units, or a list that the code makes longer than 32 items, as with `split`, the result is `BOUNDED`.
+**Not yet:** regular expressions, `localeCompare`, `normalize`, `parseFloat`, `parseInt` with another base, `String.fromCodePoint`, `split` at an unknown text or with a limit, `` $` `` and `$'` or an unknown `$` in a replacement, a function as the replacement, `replaceAll` of an empty text, a text with half a character that is written out in the code, and `TABLE[s]` for any text `s`.
 
 **Parameters that are taken apart**, such as `[...xs]: number[]` or `{ a, b }: P`, have no name of their own. In `inputs` and in the rules, give them any name you like, in their place.
 
@@ -55,7 +61,7 @@ it takes to tell it from its neighbours. If a text can get longer than 128 chara
 `exactOptionalPropertyTypes` in `tsconfig.json` rules out the second, and then both can be proven. The inputs of the contract follow the setting: without it, a field of `optional(...)` is there with
 `undefined` in it, and with it, the field is not there.
 
-**Doesn't yet:** any text as an input, `<` on texts, `split`, `localeCompare`, a text as a number, as in `Number(s)` and `parseInt(s, 10)`, classes, `try`, `async`, `Map`, `Set`, dates, regular expressions, `flat`, `flatMap`, labels, recursion, rest parameters, `...rest` of a tuple in a pattern, `arguments`, `sort` of a parameter or without a function, `for...in` and
+**Doesn't yet:** classes, `try`, `async`, `Map`, `Set`, dates, regular expressions, `flat`, `flatMap`, labels, recursion, rest parameters, `...rest` of a tuple in a pattern, `arguments`, `sort` of a parameter or without a function, `for...in` and
 `Object.keys`, unions of objects that no field tells apart, functions that return a function, a value that is always `undefined` in a list, and `**` or `Math.pow` outside of the cases with an exact result. `x ** 2` works for whole numbers with a result up to 2 ** 53. Other powers, such as `x ** 3` and `10 ** n`, are left to the C library of the computer by newer versions of Node.js, so write `x * x * x`.
 
 **Contracts:** each is a call of `contract` at the top level of the proof file, also as `h.contract` or through a barrel of the project. Anything else that could declare one, such as a helper
@@ -63,6 +69,7 @@ function, a loop, another name, a timer or `import("holdsup")`, is an error at i
 
 **Which files:** imports lead where TypeScript and Node.js both say, with `tsconfig.json` and the default `exports` conditions. If the two disagree, the answer is
 `ERROR`, and if a package has another `tsconfig.json` that disagrees, it is `UNKNOWN`. If `tsconfig.json` only has `references`, the config that includes the file counts.
+With `"target": "es5"`, or without a `target` before TypeScript 6, tsc makes a loop over a text go through its UTF-16 units, so holdsup refuses such a loop unless `downlevelIteration` is set.
 A proof follows `paths`, as bundlers and tsx do. Plain Node.js doesn't: if a name is also a package in `node_modules`, a built-in module such as `util`, or one of the `#names` in
 `package.json`, the result lists that as an assumption. So it does if there are two files for one name, such as `a.js` or `a.mts` next to `a.ts`, or `a.ts` next to `a/index.ts`, and one of Vite, Vitest, Jest and esbuild
 would load the other one, or if there is one for React Native, such as `a.native.ts`, `a.ios.ts`, `a.android.ts` or `a.web.ts`. The same goes for `package.json`, where Vite, webpack, esbuild and others don't ask for the same things as Node.js: if `imports` or
@@ -70,7 +77,7 @@ would load the other one, or if there is one for React Native, such as `a.native
 src/rate.browser.ts, which tools with the condition `browser` load`. A proof is never about that other file. **Not seen:** an alias or a plugin in the settings of a bundler, such as `resolve.alias` in `vite.config.ts`. A file in which TypeScript finds a syntax error is `UNKNOWN`, and so is one with `<!--` in its code, which older JavaScript takes for a comment.
 
 **Built-ins:** a proof means those of Node.js. If a file that the proof loads replaces one that the proof uses, the result is `UNKNOWN` and names the place, or an `ERROR` if holdsup only notices when it runs the code. No search can find all other code that does, so every result names the built-ins that the proof uses, as in
-`nobody replaces the built-ins of JavaScript: Array.prototype.map, Math.round`. That goes for the rules, helpers and constants too, and for what the code uses without a name: `Array.prototype[Symbol.iterator]` for a loop over an array, and `Object.prototype` where
+`nobody replaces the built-ins of JavaScript: Array.prototype.map, Math.round`. That goes for the rules, helpers and constants too, and for what the code uses without a name: `Array.prototype[Symbol.iterator]` and the `next` of what it makes for a loop over an array, and `Object.prototype` where
 something can be missing, `Object.freeze` for a table that it makes fixed, and methods that the project calls on a table which the proof reads. holdsup also searches the other files of the package that the proof file is in, or of the repository if there is no `package.json`, for code such as
 `Array.prototype.at = ...`, `Object.defineProperty(Math, ...)` or `globalThis.isNaN = ...`. If that replaces a built-in that the proof uses, the answer is
 `UNKNOWN` and names the place. The way out is to remove it if Node.js has the built-in anyway, or to only replace it where it is missing. holdsup understands these checks: `if (!Array.prototype.at)`, `"at" in Array.prototype`, `hasOwnProperty`, `typeof X !== "function"`, `X === undefined`,
@@ -89,9 +96,10 @@ Reading `require.cache` or `module.children` is `UNKNOWN` as well. holdsup only 
 
 **Test runners:** paths in `checkContracts` count from the project that the test file belongs to, wherever the runner was started: in Vitest the root of the project, in Jest its
 `rootDir`, in `node:test` the nearest folder with a `package.json` that has a name. If a helper function makes the call, the file that uses the helper counts, also with `--test-isolation=none` and in a test file that imports others. The names of the tests say which files were checked. Call `checkContracts` at the top of a test file or in a
-`describe`. A call in a hook, a test or a timer comes too late to add tests, so it makes the run fail, and so does a file that imports `checkContracts` and never calls it, unless it exports a function that does. With `--test-isolation=none`, that goes for a file that imports such a function from another file of the project too. If the check can't be done, because of a wrong contract, a missing engine or a wrong path for example, that is a failing test
+`describe`. A call in a hook, a test or a timer comes too late to add tests, so it makes the run fail. In `node:test`, so does a `process.exit()` before all contracts were checked, or while a rule is not fine. `--test-rerun-failures` shows all of them again. The same goes for a file that imports `checkContracts` and never calls it, unless it exports a function that does. With `--test-isolation=none`, that goes for a file that imports such a function from another file of the project too. If the check can't be done, because of a wrong contract, a missing engine or a wrong path for example, that is a failing test
 of its own, `holdsup can check the contracts`. In a `describe.skip`, Vitest and Jest
-list the rules as skipped, and `node:test` fails. A test file that the runner doesn't collect does nothing, so look for the names once.
+list the rules as skipped, and `node:test` fails. In a group or a test that is marked `todo`, `node:test` reports a broken rule and
+still passes, as it does for every test there. A test file that the runner doesn't collect does nothing, so look for the names once.
 
 One more test, `what this test file loads is the code that the contracts are about`, compares the files with what the runner would load, so an alias, `moduleNameMapper`, `automock`, a mock in the test file or another condition makes it fail. It looks twice, before and after the tests of the file, so it also sees `vi.doMock`, `jest.doMock` and `mock.module()` of `node:test`.
 It also looks at the files that this test file has loaded, however indirectly, for a second version of the code: a compiled one (by its source map, by the same path in another folder as in `dist/shop.js` and `src/shop.ts`, or in a folder that `package.json` or `outDir` names), one that comes by the package's own name, or one behind an alias.
@@ -100,31 +108,41 @@ It is only about this test file: a file with other tests that never calls `check
 A bundle in which no exported function has kept its name, and that has no source map, can't be told from other code, and isn't noticed either.
 
 The library doesn't take the options that leave out contracts or change what passes (`--changed`, `--base`, `--language`, `--accept`), and fails if the engine left out a file. What the engine only warns of, such as proof files in a folder that a build tool made, is printed with `console.warn`; Vitest leaves that out if
-an AI agent runs it, unless there is a `--reporter`. A link to a folder outside of the project with proof files in it is an error, because nobody may be checking them: name the link in the paths, or in `skip` if the tests of that package do. `check()` from `holdsup/testing` throws if a rule isn't fine, so that a result that nobody looks at can't pass. `results()` gives them all without an error.
+an AI agent runs it, unless there is a `--reporter`. A link to a folder outside of the project with proof files in it is an error, because nobody may be checking them: name the link in the paths, or in `skip` if the tests of that package do. `check()` from `holdsup/testing` throws if a rule isn't fine, so that a result that nobody looks at can't pass. `results()` gives them all without an error. For both, paths count from the nearest folder with a named `package.json` above the file that calls them.
 **Not seen:** what a plugin or transform changes inside a file, a mock that is gone again when the tests are over (`jest.dontMock`, `mock.reset()`, `t.mock.module()`), `jest.unstable_mockModule`, mocks in Jest of files that it can't `require`, other test files with mocks of their own, and functions that the test file replaces itself, with `vi.spyOn`, `jest.spyOn` or `require("./rate").rate = ...`. A project that replaces
 a built-in or adds to one, or changes how Node.js loads files, gets an `ERROR`.
 
 ## Python
 
-**Works:** `int` of any size, `float`, `bool`, `str` as one of a few known texts, lists, tuples, named tuples, dataclasses with plain methods and properties, and `None`;
+**Works:** `int` of any size, `float`, `bool`, `str`, lists, tuples, named tuples, dataclasses with plain methods and properties, and `None`;
 dicts, sets and lists at module level that never change, also as `key=TABLE.get`; `.get` on a dict with a few known texts; `Color.RED.value` of an `Enum` with plain values or `auto()`, also with
 `str` or `int` and `@unique`; `sum`, `min`, `max`, `sorted` and `len` of a set of whole numbers; `append`, `extend`, `insert`, `sort`,
 `reverse`, `clear`, and `pop` of the first or the last item where Python works that out first, as in `xs.pop() + 1`, on lists that the
 function made; known functions as values, also from `operator`; `& | ^` with a written-out
 mask, or up to 64 bits; `if`, `for`, `while`, `raise`, comprehensions and generators inside `sum`, `min`, `max`, `all`, `any` and `sorted`; slices; functions inside
 functions and lambdas, also as `key=`, with plain constants as defaults, and lambdas that an `if` chooses; `zip`, `enumerate`, `map`, `filter`, `next`, `divmod`, `pow` with whole numbers and a written-out power; the digits of a whole
-number, as `for c in str(n)` or `len(str(n))`, and `int` of known texts; `len`, `<`, `in`, `startswith`, `endswith`, `lower`, `upper` and `strip` on known texts; `n in
+number, as `for c in str(n)` or `len(str(n))`, and `int` of a text; `n in
 range(a, b)` and `len(range(a, b))` without a loop; `:=` as the first thing that the condition of an `if` or a `while` works out, also in a comprehension; `bisect`,
 `islice`, `groupby` without a key; and the exact parts of `math`, with `gcd`, `isqrt`, and `prod` of whole numbers.
 
-**Doesn't yet:** building texts for anything but an error message, `:=` elsewhere, dicts and sets that change, a tuple of any length as a value, members of an `Enum`
+**Texts:** `texts(max=20)` is every text up to that length, with every character that Python has, also halves of characters (lone surrogates). `texts(max=20, first=" ", last="~")` only
+has the characters from the first to the last one. Every report says which: "a text of 0 to 20 characters, each from U+0020 to U+007E". A text is the list of its code points, so `"😀"` has the length 1.
+What works on all of them: `len`, `==`, `<`, `in`, indices, slices (backwards only as `[::-1]`), `for`, `+`, `*`, `str`, `ord`, `chr`, `sorted`, `strip`, `lstrip`, `rstrip`, `startswith`, `endswith`, `find`, `rfind`, `index`, `rindex`, `count`,
+`replace`, `split`, `rsplit`, `partition`, `rpartition`, `join`, `removeprefix`, `removesuffix`, `ljust`, `rjust`, `center`, `zfill`, `isspace`, `isascii`, f-strings and `.format` with `<`, `>`, `^`, `=`, a sign, `0`, a width, `,`, and `d`, `x`, `b`, `o` for whole numbers, and `hex`, `bin` and `oct`.
+Only for ASCII: `upper`, `lower`, `casefold`, `swapcase`, `capitalize`, `title`, `isdigit`, `isdecimal`, `isnumeric`, `isalpha`, `isalnum`, `isupper`, `islower` and `int`. For other letters, the result depends on tables that
+change with the version of Python, and it can have another length. If an allowed input gets there, the result is `UNKNOWN`.
+Texts that get longer than 128 characters, and lists with more than 64 parts, are only `BOUNDED`. Whole numbers with more than 16 digits don't become a text.
+**Not yet:** regular expressions, `%`, the text of a `float`, a list or an object, formats that are worked out, `repr` of an unknown text, `splitlines`, `encode`, `translate`, `replace` of an empty text, `split` at an unknown separator, and own classes that extend `str`.
+
+**Doesn't yet:** `:=` elsewhere, dicts and sets that change, a tuple of any length as a value, members of an `Enum`
 themselves, other classes, `try`, files, `Fraction`, `Decimal`, `deque`, recursion, `*args`, decorators, and generators of your own.
 
 **Proof files:** `contract` has to be called directly, at the top level of a file, and be imported from holdsup: by its name, `as` another one, as `holdsup.contract` or
 with `import *`. In a loop, a function, an `if` or a `try`, under a second name such as `c = contract`, or through a function of your own, it is an error at that line, and
 so is a proof file without any contract. `from shop import *` is read, also if `__all__` is a plain list. For packages that aren't in the project it is not.
 
-**In tests:** `test_contracts = check_contracts("src")` at the top level of a test file, or in a `Test` class with `staticmethod`, gives one test for each rule. Inside a
+**In tests:** paths count from the project of the test file: the nearest folder above it with a `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini` or `tox.ini`. If a folder between that one and the test file has the same path too, it is an error. Without such a file, or if
+another thread starts the check, they count from the folder where the tests were started. For a helper function, its own file counts. `test_contracts = check_contracts("src")` at the top level of a test file, or in a `Test` class with `staticmethod`, gives one test for each rule. Inside a
 test or a fixture, and without pytest, `check_contracts` checks everything right there, and raises an `AssertionError` if a rule fails. A result that pytest never collects,
 such as one in a list, stops the run with an error, except when single tests are chosen with `file::test`. `check("src")` only returns the results. One that is not fine
 raises an `AssertionError` as soon as it is used as true or false, so `assert all(check("src"))` works, and `any`, `filter` or an `if` can't hide it. In the end, the run
@@ -136,7 +154,7 @@ of a test. In a program that is neither, there is only a `RuntimeWarning` if nob
 with its own `test_contracts`, are an error, because one of them would never run. `options` can't have `--changed`, `--base` or `--language`: tests that leave out contracts
 promise nothing about those. If something replaced `builtins.__import__`, nobody can say what an import gives, so that is an error.
 
-**Which files:** the folder of the proof file, the project and its `src/` come first, and then what is installed. With `holdsup.testing`, the code runs in the Python that
+**Which files:** the folder of the proof file, the project and its `src/` come first, and then what is installed. If the code itself imports a name from the folder of the proof file, and there is another module of this name, a program that starts elsewhere loads that one. So in a package, such an import is refused, and elsewhere the assumptions name both files. With `holdsup.testing`, the code runs in the Python that
 runs the tests, and if the tests import a module from another file than the one that was read, such as an old installed copy, the result is an `ERROR` that names both. That
 goes for every module of the project that the proof loads. What the contracts use is also compared with what the tests have at that moment, so a `conftest.py` that replaced
 a value is an error. That looks at every module that was loaded from such a file, under any name, also if pytest rewrote its asserts, and compares built-ins and the parts
@@ -188,11 +206,17 @@ the outer struct. What is new in the language up to Go 1.27 is supported, such a
 holdsup needs Go 1.24 or newer. If `go.mod` asks for a newer Go than the installed one, Go gets that by itself, and holdsup reads and runs the code with the same one.
 Go before 1.27 can skip an array of a generic type if only its length counts, as in `len(rows[i])`, and doesn't notice a bad index there. That is `UNKNOWN` with such a Go.
 
+- **Any string as an input:** `holdsup.Texts{Max: 20}` is every string of up to 20 bytes. As in Go, a length counts bytes: `"é"` has the length 2 and `"😀"` has 4. Broken characters are among them, such as `"\xff"` or half an `é`, because
+  Go strings can have them. If yours can't, say so in `Requires`, with `utf8.ValidString(s)`. `holdsup.Texts{Max: 20, Min: 1, First: ' ', Last: '~'}` only has the characters from the first to the last one. Both have to be ASCII,
+  because any other character is several bytes. Every report says which: "a text of 0 to 20 bytes of any kind, also broken characters (one above U+007F counts as 2 to 4)". It also works for the fields of a struct and the items of a slice.
 - **Texts:** `strconv.Itoa`, `strconv.FormatInt` and `FormatUint` with base 10 or 16, `FormatBool`, and `fmt.Sprintf` with a constant format of `%d`, `%x`, `%s`, `%v`, `%t`, `%c` and `%%`, also with
   a width and one of the flags `-`, `0` and `+`, as in `%02d` and `%-8s`, for whole numbers of up to 16 digits, strings and booleans. `fmt.Sprint`, `+`, `+=`, `==`, `<`, `switch`, `len`, `s[i]`, `s[i:j]`,
-  `range`, and conversions from and to `[]byte` and `[]rune`, also with `append(bs, s...)`. From `strings`: `HasPrefix`, `HasSuffix`, `TrimPrefix`, `TrimSuffix`, `TrimSpace`, `Repeat`, `Join`, `ToUpper` and `ToLower`,
-  and with a second text that is written out in place, `Contains`, `Index`, `IndexByte`, `ReplaceAll`, `Trim`, `TrimLeft` and `TrimRight`. A `strings.Builder` in a variable of the function, with its own methods as statements and
-  `fmt.Fprintf(&b, ...)`. The same works in rules. If a text can get longer than 128 bytes, the result is `BOUNDED`. An input is still one of a few known texts, or a number that the function makes a text from.
+  `range`, and conversions from and to `[]byte` and `[]rune`, also with `append(bs, s...)`. `min` and `max`. From `strings`: `HasPrefix`, `HasSuffix`, `TrimPrefix`, `TrimSuffix`, `TrimSpace`, `Contains`, `Index`, `Cut`, `Fields`, `Repeat`, `Join`,
+  and with a second text that is written out in place, `LastIndex`, `IndexByte`, `ContainsRune`, `IndexRune`, `ContainsAny`, `IndexAny`, `Count`, `Split`, `ReplaceAll`, `Trim`, `TrimLeft` and `TrimRight`, the last three and `...Any` with ASCII there.
+  `strconv.Atoi`, and `ParseInt` and `ParseUint` with base 10, but not `ParseInt` for 1 bit. `utf8.RuneCountInString`, `ValidString`, `DecodeRuneInString`, `DecodeLastRuneInString`, `RuneStart`, `RuneLen` and `ValidRune`, and `unicode.IsSpace`. Maps of constants with a string as the key.
+  Only for ASCII: `strings.ToUpper`, `ToLower` and `EqualFold`, and `unicode.IsLetter`, `IsDigit`, `IsNumber`, `IsUpper`, `IsLower`, `ToUpper` and `ToLower`. What happens to other letters depends on the version of Unicode.
+  If an allowed input gets there with one, the result is `UNKNOWN`. `Last: '\x7f'` in the range says that there is none. A `strings.Builder` in a variable of the function, with its own methods as statements and
+  `fmt.Fprintf(&b, ...)`. The same works in rules. If a text can get longer than 128 bytes, or a list of parts longer than 64, the result is `BOUNDED`.
 - **Functions as values:** a function literal, or a function of the project by its name, in a variable, a parameter of a helper, a result, or a list, struct or map, as in `f := half; if big { f = double }` or
   `var rules = map[string]func(int) int{...}`. Calling one that is `nil` counts as a panic. A literal can read the variables around it, but not change them. If one is more than called where it stands or
   through a variable that never gets another function, the variables that it reads can't change either, and it can't call another function value from around it.
@@ -202,11 +226,11 @@ Go before 1.27 can skip an array of a generic type if only its length counts, as
   `Min`, `IsSorted`, `ContainsFunc`, `IndexFunc`, `BinarySearch` (for lists of a few items), `cmp.Compare`, `cmp.Less` and `cmp.Or`, for numbers, and `slices.Clone`. Others that write into a slice, such as `slices.SortFunc`, don't.
 
 **Doesn't yet:** pointers, other maps, channels, goroutines, `defer`, interfaces other than `error`, methods and functions of libraries as values, contracts for a function that takes or gives one, recursion, `float32`, `uintptr`,
-labels, `cap`, a type declared inside a generic function as a type argument, functions in a file with `import "C"`, and the rest of `strings`, `strconv` and `fmt`, such as `strings.Split`, `strconv.Atoi`, `%q`, and all that writes a type with methods.
+labels, `cap`, a type declared inside a generic function as a type argument, functions in a file with `import "C"`, and the rest of `strings`, `strconv` and `fmt`, such as `strings.Map`, `strconv.Quote`, `strconv.ParseFloat`, `%q`, and all that writes a type with methods.
 Floats aren't written into texts, also not with `%.2f`: work in whole cents, as in `fmt.Sprintf("%d.%02d", cents/100, cents%100)`. A `switch` with more than about 900 cases is refused. A map or list works for more.
 
-Strings are bytes, as in Go: `len("é")` is 2, and cutting one in half gives what Go gives. Where characters count, such as in `range`, `ToUpper`, `[]rune(s)` or a width in `%5s`, holdsup only knows ASCII, unless it knows the whole text.
-If any other character can get there, the result is `UNKNOWN`.
+Strings are bytes, as in Go: `len("é")` is 2, and cutting one in half gives what Go gives. `range`, `[]rune(s)` and a width in `%5s` go by characters, and each byte that belongs to none counts as one, as U+FFFD.
+`string(r)` of a number that is no character gives U+FFFD too.
 
 `holdsup.Whole(0, 50)` never gives -0. `holdsup.Float(0, 50)` does.
 
@@ -227,7 +251,7 @@ returns no slice, and returning it are fine, also for a part such as `xs[1:]`. S
 `rows = append(rows, row)` if nothing changes that `row` afterwards: because it is a new one in each round, or gets `nil` or a new slice in the next statement. The same goes for
 `prev = cur` with a new `cur` in each round, if nothing uses `cur` after that. A slice that another function returns counts as new if that function made it itself and returns no second one, so `xs = append(digits(n), 1)` and `xs = evens(xs)` work.
 `prev, cur = cur, prev` works for two slices that the function made itself. To change a parameter, start with `xs = slices.Clone(xs)`, outside of any `if` or loop.
-`append(xs[:i], y)` can write over items before the rest of the statement reads them. So the rest can't name `xs`, or call a function literal that reads a slice. `xs == nil` is only known for a slice that has items. For an empty one, use `len`. Strings have to be valid UTF-8.
+`append(xs[:i], y)` can write over items before the rest of the statement reads them. So the rest can't name `xs`, or call a function literal that reads a slice. `xs == nil` is only known for a slice that has items. For an empty one, use `len`.
 
 An error in a package-level variable, such as `ErrNotFound`, counts as fixed if no code that is read assigns to it. That includes the package's test files, assembly
 and `go:linkname`. If other packages could change it, by assigning to it or with `go:linkname`, the result lists that as an assumption.
@@ -270,7 +294,7 @@ A test only counts if Go runs it and waits for it. holdsup can't see these from 
 
 To be sure, look for the names of the rules in `go test -v`, or run `holdsup check` in CI.
 
-`holdsuptest.Check(t, "./...")` checks all packages below, also in a folder such as `build/`, which holdsup leaves out elsewhere, and in modules of their own, which `go test ./...` leaves
+`holdsuptest.Check(t, "./...")` fails if there are contracts behind a link that leads out of the module, because it does not check those: name the folder of the link in a call of its own before that one, in the same test, and the others in theirs. It checks all packages below, also in a folder such as `build/`, which holdsup leaves out elsewhere, and in modules of their own, which `go test ./...` leaves
 out. Folders that Go never looks into are left out: `testdata`, `vendor`, and names that start with `.` or `_`. `...` has to follow a `/` or stand alone,
 because `./sub...` also means `subway` in Go.
 
@@ -296,18 +320,19 @@ things can't be compared that way: what `println!` and `format!` do with their t
 dropped, and the lines that a contract consists of. For them, only what they call counts. What `#[derive]` makes for `Debug`, `Eq` and `PartialOrd` is not compared at all.
 
 **Works:** whole numbers of every size, with overflow as a failure, `f32` and `f64` with `+`, `-`, `*` and `/`, `Option`, `Result`, structs, enums, traits, closures, iterators,
-`Vec` and slices, in the library of a crate. Also `VecDeque`, `BinaryHeap`, `format!`, parsing numbers and UTF-8, for short inputs.
+`Vec` and slices, in the library of a crate. Also `VecDeque`, `BinaryHeap`, `format!`, parsing numbers and UTF-8, for short inputs. A crate in
+edition 2015 needs the line `#[cfg(feature = "holdsup")] extern crate holdsup;`.
 
 **Usually too much for Kani in 60 seconds, so `UNKNOWN`:** the `sort` of the standard library, `HashMap` and `BTreeMap`.
 
 **Refused, because Kani 0.68 skips it or gets it wrong:** `%`, `sqrt`, `powi`, `sin` and the like on floats, `<`, `<=`, `>` and `>=` between two `bool`s, threads, files, the clock,
-inline assembly, `catch_unwind`, C's `abort` and `memcmp` if your code calls them itself, and a struct of your own whose last field is a `dyn Trait`. `Box<dyn Trait>`, `Rc<dyn Trait>` and `&dyn Trait` work. Also any function of the standard library that asks whether calculations are checked for overflow, because Kani always answers no. `pow` does that
+inline assembly, `catch_unwind`, C's `abort` and `memcmp` if your code calls them itself, taking items without a size, such as `()`, out of a `Vec` with `into_iter` (`iter` works), and a struct of your own whose last field is a `dyn Trait`. `Box<dyn Trait>`, `Rc<dyn Trait>` and `&dyn Trait` work. Also any function of the standard library that asks whether calculations are checked for overflow, because Kani always answers no. `pow` does that
 in newer versions, so holdsup has its own for whole numbers.
 
 **Refused, because the code could tell Kani from the real run:** `cfg(kani)` in any form, in crates from elsewhere only if the proof can get to what differs, code that differs in a release build other than through
 `debug_assert!` or when the whole workspace is built, a dependency that is another one for Kani, addresses in memory, any `union`, the program's arguments,
 printing a type with its own `Display`, `#[global_allocator]`, `global_asm!`, a function for the linker with a name that the platform uses too, such as
-`floor`, the order, the hash or the text of a `TypeId`, and an `impl` in a proof file. For addresses, holdsup follows every function that Kani gets to: all count as looking at an address, unless a short list says
+`floor`, the order, the hash or the text of a `TypeId`, and an `impl` in a proof file, other than what `#[derive]` makes for a type from there. For addresses, holdsup follows every function that Kani gets to: all count as looking at an address, unless a short list says
 that the result doesn't depend on it. The other things are on lists of what is refused, and we can't prove that those are complete. A macro or build script
 that looks for holdsup itself is not noticed.
 
@@ -320,7 +345,7 @@ notes is refused and named, and `holdsup check` still works then.
 
 **Assumed, and named with each proof:** every `static` and `thread_local!` still has its first value when the function is called, every request for memory
 succeeds, a `Vec` that is an input has no spare capacity, and the standard library does the same in your version of Rust and in Kani's. Also, if you have
-them: build scripts and macros don't use the variables that look like secrets, a program around the compiler, such as `sccache`, only calls it, `println!` can write its
+them: build scripts and macros don't use the variables that look like secrets, and make the same code wherever Cargo puts its results, a program around the compiler, such as `sccache`, only calls it, `println!` can write its
 text, `unsafe` functions of the standard library are called as their documentation says, crates from elsewhere do the same with the features that other parts of your
 workspace ask for, and a `.cargo/config.toml` in the folder of a member doesn't change the build. In a unit test, the proof is about the crate without `cfg(test)`.
 
@@ -359,6 +384,12 @@ From `math.h`: `fabs`, `floor`, `ceil`, `trunc`, `round`, `rint`, `nearbyint`, `
 - `static` or a calculation in the size of a parameter, as in `int f(int a[static 3])` or `int f(int n, int a[n + 1])`
 - in a contract itself, an index that is not a number for an array that a pointer leads to, as in `order->items[i]`. Do that in a function of your own
 - `memcpy`, `memmove` and `memset` with a length that is no multiple of the size of the items, if it is only known while the code runs
+- `malloc`, `calloc` and `realloc` with more than about 2^51 bytes, as in `malloc((size_t)(have - used))` if that can be negative. CBMC would always
+  say NULL, but compilers may leave out memory that nobody uses, and then the call counts as successful. Also these three in the contract itself
+- a cast that adds or removes a `const` in the middle of a type, such as `(const int **)&p`, and `memcpy` or `memset` over a struct with a `const` member
+- a `union` with a struct that has gaps or items of different sizes, and `const` or `pure` as an attribute of a function that allocates memory
+- `18446744073709551615` without a `u` at the end: gcc and clang give it different types
+- one past the end of an array that is part of something, such as `&m[0][3]` for a row of 3 or `&s.a[2]`. For a whole variable, `&xs[n]` works
 - a file that is another program when a compiler reads it alone, or with `-O2`, `-Os` or another `-std`, or when an option such as `-mavx2` or
   `-ffast-math` defines something that an `#if` in it asks for. Write the option that you use into the proof file, as in `// holdsup: -std=gnu23`
   or `// holdsup: -D__AVX2__=1`. holdsup doesn't read your build files
@@ -379,8 +410,24 @@ the compiler has no options that change arithmetic or types, such as `-ffast-mat
 for more items than it says, as before C99, which gcc and clang allow without `-fstrict-flex-arrays`: that counts as a failure. The standards for
 which the code was compared are gnu11, gnu17 and gnu23, or gnu++17, gnu++20 and gnu++23. An older compiler may have another name for the last
 one, such as gnu2x, or not know it, and then the assumption says so. No other code has changed the global and `static` variables that the code
-uses, which are named. If the code compares pointers, that they belong to one variable. If an `#if` asks for `NDEBUG` or another name that
+uses, which are named. If the code compares pointers to `char`, that no two of them lead to texts such as `"abc"`. If an `#if` asks for `NDEBUG` or another name that
 nothing defines, that it stays undefined. If a contract returns early, or has a rule inside an `if`, that this is on purpose.
+
+C code also runs a second time, built with clang's MemorySanitizer, which notices memory that is read before it was written. On Debian and Ubuntu
+that is a package of its own, such as `libclang-rt-18-dev` for clang 18, and elsewhere `compiler-rt`. Without it, each proof says so, and `holdsup doctor` too.
+There is no such run for C++.
+
+A pointer whose memory is gone, by `free`, `realloc` or the end of a block or function, can't be compared with anything, not even with `NULL`:
+new memory can have the same address. The same is true for a pointer just past the end of one variable and the start of another one. Both are
+`UNKNOWN`. `free(p); p = NULL;` is fine, and so are lists and `p != end`.
+
+A contract can't use a macro that has the name of a function, variable or type of the program, or of a word of the language such as `return`,
+because other files can mean something else by it. For a function `fee` with a macro `fee(n)`, write `(fee)(n)` to check the function. Also, no macro may
+change what a header of the system says that is included after it.
+
+A pointer that moves by a number without a sign above `LONG_MAX`, such as `p + (size_t)-1`, counts as a failure, even if it ends inside of the
+array again. The prover can't always tell such an offset from a cast: `(long)n` with such an `n` is `UNKNOWN` in a function that also uses `n` to
+move a pointer.
 
 ## Java
 
@@ -472,7 +519,8 @@ Macs with Intel: no results for this version yet. What is open:
 - **Rust:** its suites passed on Linux x64, but several of the other tests fail on every one of GitHub's machines.
 - **C on Ubuntu 24.04**, which has GCC 13: six rules or files of the suites give another answer than with our newer GCC, on x64 and on arm64.
 - **OCaml on arm64:** with a path of more than 80 characters, holdsup says that contracts belong in files called `*_proof.ml`, although they are.
-- **Haskell on Windows:** a folder with a `;` in its name doesn't work.
+- **C#, Haskell, Kotlin and Scala:** a project in a folder with a `;` in its name on Windows, or with a `:` elsewhere, can't be checked, and holdsup says so. .NET, GHC and
+  Java separate paths with it, so your own programs don't run there either.
 - **Python on macOS:** three tests with whole projects fail, too.
 - **The libraries of Dart, Kotlin, Lua, Python and R, and those of Java and OCaml on Windows and Swift on macOS:** as far as we know, only our tests were wrong there.
 

@@ -70,9 +70,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var _ = math.Pi
+var _, _ = unicode.IsSpace, utf8.ValidString
 var _ = bits.Len
 var _ = fmt.Errorf
 var _ = cmp.Less[int]
@@ -1580,7 +1583,7 @@ func main() {
 		lang = strings.TrimPrefix(version.Lang(runtime.Version()), "go")
 	}
 	var proofs strings.Builder
-	proofs.WriteString("//go:build holdsup\n\npackage fuzz\n\nimport (\n\t\"holdsup\"\n\t\"errors\"\n\t\"fmt\"\n\t\"math\"\n\t\"math/bits\"\n\t\"cmp\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n)\n\nvar _, _ = strconv.Itoa, strings.Index\nvar _, _, _, _ = math.Pi, errors.New, fmt.Errorf, bits.Len\nvar _, _ = cmp.Less[int], slices.Max[[]int]\n")
+	proofs.WriteString("//go:build holdsup\n\npackage fuzz\n\nimport (\n\t\"holdsup\"\n\t\"errors\"\n\t\"fmt\"\n\t\"math\"\n\t\"math/bits\"\n\t\"cmp\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n\t\"unicode\"\n\t\"unicode/utf8\"\n)\n\nvar _, _, _, _ = strconv.Itoa, strings.Index, unicode.IsSpace, utf8.ValidString\nvar _, _, _, _ = math.Pi, errors.New, fmt.Errorf, bits.Len\nvar _, _ = cmp.Less[int], slices.Max[[]int]\n")
 	var code strings.Builder
 	if latest {
 		code.WriteString(prelude + slicesPrelude + textsPrelude)

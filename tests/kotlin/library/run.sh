@@ -118,6 +118,8 @@ expect "without its library, code can't be compiled" fail "unresolved reference 
 expect "another version of the library is checked again" fail "BROKEN: " PROOFS=needs HOLDSUP_CLASSPATH="$dir/old/prices.jar"
 kotlinc -d "$dir/old/own.jar" "$here/project/good/Shop.kt"
 expect "an old jar file of the code itself doesn't hide the code" fail "BROKEN: " PROOFS=broken HOLDSUP_CLASSPATH="$dir/old/own.jar"
+cp -r "$here/project/good" "$dir/two${sep}folders"
+(tests() { cd "$dir/two${sep}folders" && "$HOLDSUP_BIN" check --accept TESTED; }; expect "a folder that Java would split is an error" fail "Java can't run a program in a folder with \`$sep\` in its name" PROOFS=.)
 
 command -v mvn > /dev/null || { echo "SKIPPED: $lang: a project with Maven. \`mvn\` is not installed" >&2; exit 0; }
 mkdir -p "$dir/maven/src/main" "$dir/maven/src/test" "$REPO/shop/prices/1"
@@ -127,7 +129,8 @@ cp "$here/maven.xml" "$dir/maven/pom.xml"
 cp -r "$here/project/src/main/kotlin" "$dir/maven/src/main/"
 cp -r "$here/project/src/test/kotlin" "$dir/maven/src/test/"
 sed 's/maxOf(0,/maxOf(prices.lowest(),/' "$here/project/$main" > "$dir/maven/$main"
-tests() { cd "$dir/maven" && mvn -B -Dstyle.color=never -Dmaven.repo.local="$dir/m2" test; }
+# Its plugin leaves a daemon behind, which keeps the jar files open.
+tests() { cd "$dir/maven" && mvn -B -Dkotlin.compiler.daemon=false -Dstyle.color=never -Dmaven.repo.local="$dir/m2" test; }
 expect "Maven: code that needs a library passes" pass "Tests run: 2, Failures: 0" PROOFS=src/test/kotlin
 sed 's/maxOf(prices.lowest(), price - off)/price - off/' "$dir/maven/$main" > "$dir/Shop.kt"
 cp "$dir/Shop.kt" "$dir/maven/$main"

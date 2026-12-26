@@ -93,14 +93,6 @@ def star_call(xs):
     return max(*xs, 0)
 
 
-def makes_text(x):
-    return f"{x}"
-
-
-def joins_text(kind):
-    return kind + "!"
-
-
 def recursive(n):
     return 0 if n <= 0 else recursive(n - 1)
 
@@ -270,10 +262,6 @@ def walrus_after(x):
     return 0
 
 
-def text_of_a_number(x):
-    return str(x) == "5"
-
-
 def text_of_a_float(x):
     return [c for c in str(x / 2)]
 
@@ -329,18 +317,6 @@ def import_inside(x):
     import discount
 
     return x
-
-
-def loops_over_text(kind):
-    n = 0
-    for _ in kind:
-        n += 1
-    return n
-
-
-def unpacks_star(xs):
-    first, *rest = xs
-    return first
 
 
 def nested_name(xs):

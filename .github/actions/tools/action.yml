@@ -124,6 +124,7 @@ runs:
           sed 's|"lua/pl/|"src/pl/|' penlight-1.15.0-1.rockspec > penlight/penlight-1.15.0-1.rockspec
           (cd penlight && luarocks make --tree "$at" penlight-1.15.0-1.rockspec)
           luarocks install --tree "$at" busted 2.3.0-1
+          bin/busted.bat --version
         else
           bash "$get" https://luarocks.org/releases/luarocks-3.13.0.tar.gz 245bf6ec560c042cb8948e3d661189292587c5949104677f1eecddc54dbe7e37
           tar -xzf luarocks-3.13.0.tar.gz
@@ -131,6 +132,7 @@ runs:
           echo "$PWD/bin" >> "$GITHUB_PATH"
           (cd luarocks-3.13.0 && ./configure --prefix="$OLDPWD" --with-lua="$OLDPWD" && make && make install)
           bin/luarocks install busted 2.3.0-1
+          bin/busted --version
         fi
     - name: Test tools of Python and Ruby
       continue-on-error: true

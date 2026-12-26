@@ -4,9 +4,16 @@ set -eu
 lang=lua
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/../../library.sh"
-# On Windows, LuaRocks makes a script for cmd.exe, and a shell only finds that with its ending.
-[ -z "$exe" ] || busted() { busted.bat "$@"; }
-need lua luarocks "busted${exe:+.bat}"
+if [ -n "$exe" ]; then
+  # LuaRocks makes a script for cmd.exe. This shell can start it by its whole name, but `command -v` leaves out what isn't marked as a program.
+  for t in busted.bat luarocks.exe; do where "$t" > /dev/null 2>&1 || { echo "SKIPPED: \`$t\` is not installed" >&2; exit 77; }; done
+  busted() { busted.bat "$@"; }
+  # Git's shell sets MSYSTEM, and gives it to a program even after `unset`. LuaRocks then takes this for MSYS2, and copies with
+  # a `cp` that can't read its paths: its rocks come out without a rockspec. This setting has it copy by itself, as in cmd.exe.
+  echo 'fs_use_modules = true' > "$dir/luarocks.lua"
+  luarocks() { LUAROCKS_CONFIG=$dir/luarocks.lua luarocks.exe --lua-dir="$(cygpath -m "$(dirname "$(dirname "$(command -v lua)")")")" "$@"; }
+fi
+need lua luarocks busted
 
 (
   cp -r "$root/frontends/lua" "$dir/source"

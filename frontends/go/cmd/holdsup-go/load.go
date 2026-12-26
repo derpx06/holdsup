@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -287,8 +288,9 @@ func freshHeaders(listed map[string]*listed, modules string) []string {
 	return out
 }
 
+// beneath cleans both, because Go says some folders as go.mod does, on Windows also with `/`.
 func beneath(path, dir string) bool {
-	return dir != "" && strings.HasPrefix(path, filepath.Clean(dir)+string(filepath.Separator))
+	return dir != "" && strings.HasPrefix(filepath.Clean(path), filepath.Clean(dir)+string(filepath.Separator))
 }
 
 // named gives our package the name in this file that it has for Go.
@@ -558,9 +560,12 @@ func isDir(path string) bool {
 	return err == nil && i.IsDir()
 }
 
-// quoteGlob makes a pattern that only matches this path.
+// quoteGlob makes a pattern that only matches this path. On Windows, a backslash is no quote but goes between folders.
 func quoteGlob(path string) string {
-	return regexp.MustCompile(`[*?\[\\]`).ReplaceAllString(path, `\$0`)
+	if filepath.Separator != '\\' {
+		path = strings.ReplaceAll(path, `\`, `\\`)
+	}
+	return regexp.MustCompile(`[*?\[]`).ReplaceAllString(path, `[$0]`)
 }
 
 // add puts a file with this content into the overlay, or takes the real one away if there is no content.
@@ -669,7 +674,7 @@ func (p *project) settings() []string {
 }
 
 // These packages of Go are read from their source, like the user's, because they are plain Go code without assembly.
-var inGo = map[string]bool{"cmp": true, "slices": true}
+var inGo = map[string]bool{"cmp": true, "slices": true, "unicode/utf8": true}
 
 // pkg type-checks a package from its source, once.
 func (p *project) pkg(path string) *pkg {
@@ -679,7 +684,7 @@ func (p *project) pkg(path string) *pkg {
 	l := p.listed[path]
 	q := &pkg{path: path, info: &types.Info{
 		Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
-		Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{}, Instances: map[*ast.Ident]types.Instance{}, FileVersions: map[*ast.File]string{},
 	}}
 	p.pkgs[path] = q
 	fail := func(err error) {
@@ -743,8 +748,9 @@ func (p *project) pkg(path string) *pkg {
 		}
 		return p.pkg(path).types, nil
 	})}
-	if l.Module != nil && l.Module.GoVersion != "" {
-		c.GoVersion = "go" + l.Module.GoVersion
+	if l.Module != nil {
+		// Without one, Go takes 1.16.
+		c.GoVersion = "go" + cmp.Or(l.Module.GoVersion, "1.16")
 	}
 	q.types, _ = c.Check(path, p.fset, q.files, q.info)
 	if len(q.errors) == 0 && l.Error != nil {

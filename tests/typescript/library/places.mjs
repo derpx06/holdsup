@@ -44,8 +44,9 @@ const PLACES = {
   "where it is caught": (call) => `describe("x", () => { try { ${call} } catch {} });`,
   "after a good one, where it is caught": (call) => `checkContracts("good"); test("t", () => { try { ${call} } catch {} });`,
 };
-/** What must pass. Jest has no async `describe`, and only Node.js takes tests while others run. */
-const passes = (place, kind) => kind === "good" && !(runner === "jest" && place === "in an async describe") && !(runner !== "node" && place.startsWith("after"));
+/** What must pass. Jest has no async `describe`. Only Node.js takes tests while others run, and before version 24 it doesn't wait for them, so they fail. */
+const waits = runner === "node" && Number.parseInt(process.versions.node) >= 24;
+const passes = (place, kind) => kind === "good" && !(runner === "jest" && place === "in an async describe") && (waits || !place.startsWith("after"));
 const HEAD = {
   node: 'import { describe, test } from "node:test";\nimport { checkContracts } from "holdsup/node";\n',
   vitest: 'import { describe, test } from "vitest";\nimport { checkContracts } from "holdsup/vitest";\n',

@@ -1,15 +1,39 @@
 import { createRequire, registerHooks } from "node:module";
 import { isAbsolute } from "node:path";
-import { after, describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { getCallSites } from "node:util";
+import { runInThisContext } from "node:vm";
 import { asked, textOf } from "./loaded.cjs";
 import { scripts } from "./scripts.js";
 import { LATE, declare, packageOf } from "./testing.cjs";
 
+// In a worker of Vitest, or in Jest, Node's tests also run, but nobody looks at what they say.
+// Jest gives the tests a `globalThis` of their own.
+const jest = process.env.JEST_WORKER_ID && runInThisContext("globalThis") !== globalThis;
+const other = globalThis.__vitest_worker__ ? "Vitest" : jest ? "Jest" : globalThis.before && globalThis.before !== before ? "Mocha" : undefined;
+if (other) throw new Error(`\`holdsup/node\` is for Node's own test runner, and ${other} runs these tests. ${other === "Mocha" ? "Run this file with `node --test`" : `Import \`checkContracts\` from "holdsup/${other.toLowerCase()}"`}`);
 const pathOf = (url) => (url?.startsWith("file:") ? fileURLToPath(url) : url);
 const ours = (f) => isAbsolute(f) && !/[\\/]node_modules[\\/]/.test(f) && !f.startsWith(import.meta.dirname);
 let calls = 0;
+// `process.exit()` in a test or a hook ends everything before Node.js says what has failed.
+let [failed, complete] = [false, false];
+process.on("exit", () => {
+  // `beforeExit` doesn't tell: it also comes while a test waits for something that doesn't keep the process alive.
+  const stopped = getCallSites(200).some((s) => s.functionName === "exit" && s.scriptName.startsWith("node:"));
+  if (complete && !(failed && stopped)) return;
+  if (stopped) console.error("holdsup: something called `process.exit()` before the contracts were checked, or although a rule is not fine. Let the tests end by themselves");
+  process.exitCode = 1;
+});
+const noted = (name, run) =>
+  test(name, async () => {
+    try {
+      await run();
+    } catch (e) {
+      failed = true;
+      throw e;
+    }
+  });
 const again = [];
 // With `--test-isolation=none`, one process runs all test files.
 const callers = new Set();
@@ -32,7 +56,7 @@ export const checkContracts = (paths, settings) => {
   calls++;
   const file = testFile();
   callers.add(file);
-  again.push(declare({ describe, test, session: () => session(file), root: () => packageOf(file) }, paths, settings));
+  again.push(declare({ describe, test: noted, session: () => session(file), root: () => packageOf(file) }, paths, settings));
 };
 after(async () => {
   try {
@@ -43,6 +67,13 @@ after(async () => {
     const without = importers.size ? silent((await import("typescript")).default) : [];
     if (!calls || again.length !== calls || without.length) throw new Error([LATE, ...without].join("\n"));
     for (const same of again) await same();
+    // With `--test-rerun-failures`, which can also come from a file or from `run()`, Node.js doesn't run what passed before. It knows tests by
+    // their place in a file, and all rules have the same one. Only who asks for some tests by name doesn't want to hear about the others.
+    const bad = again.flatMap((same) => same.bad);
+    const options = [...process.execArgv, process.env.NODE_OPTIONS].join(" ");
+    const chosen = /--test-(name-pattern|skip-pattern|only)/.test(options) && !/--test-rerun-failures/.test(options);
+    if (bad.length && !failed && !chosen) throw new Error(["Node.js didn't run the tests for these, and may show them as passed, for example because of `--test-rerun-failures`:", ...bad.map((r) => `${r.id}\n${r.message}`)].join("\n\n"));
+    complete = true;
   } catch (e) {
     // If the tests run in this process, Node.js reports the error and still ends with 0.
     process.exitCode = 1;

@@ -312,6 +312,7 @@ class Writer {
       // Every item and its place count.
       [3, () => `${this.derived(s, d)}.reduce((sum, x) => sum * 2 + x, 1)`],
       [6, () => `Math.${this.r.pick(["floor", "ceil", "trunc", "round", "abs", "sqrt", "sign"])}(${n()})`],
+      [2, () => (this.r.chance(0.5) ? `Math.clz32(${n()})` : `Math.imul(${n()}, ${n()})`)],
       [4, () => `Math.${this.r.pick(["min", "max"])}(${Array.from({ length: this.r.below(4) }, () => n()).join(", ")})`],
       [5, () => `(${this.expr(s, "bool", d)} ? ${n()} : ${n()})`],
       [3, () => `(${this.plain(n())} ${this.r.pick(["||", "&&"])} ${n()})`],
@@ -664,6 +665,7 @@ class Writer {
     return `[${Array.from({ length: least + this.r.below(4) }, () => this.expr(s, "num", d - 1)).join(", ")}]`;
   }
   pair(s, d) {
+    if (d > 0 && this.r.chance(0.2)) return this.r.chance(0.7) ? `[...${this.expr(s, "pair", d - 1)}]` : `[...([${this.expr(s, "num", d - 1)}] as [number]), ${this.expr(s, "num", d - 1)}]`;
     return this.r.chance(0.3) ? `pickyPair(${this.expr(s, "num", d)})` : `[${this.expr(s, "num", d)}, ${this.expr(s, "num", d)}]`;
   }
   pairs(s, d) {

@@ -68,8 +68,3 @@ var _ = holdsup.Contract(sReplacedByCall, holdsup.Spec{
 	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 10_000_000)},
 	Ensures: holdsup.Rules{"false in Go": func(result int, x int) bool { return result == 1+hit(x) }},
 })
-
-var _ = holdsup.Contract(badText, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 10_000_000)},
-	Ensures: holdsup.Rules{"true in Go": func(result bool, x int) bool { return result || hit(x) == 1 }},
-})

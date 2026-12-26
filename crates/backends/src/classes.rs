@@ -420,8 +420,9 @@ impl Code {
         while let Some(((_, op, target), rest)) = code.split_first() {
             code = rest;
             let small = || target.rsplit(' ').next().and_then(|n| n.parse().ok()).or_else(|| op.strip_prefix("iconst_")?.parse().ok());
-            // Without a dot: a field of this class.
+            // Without a dot: a field of this class, or of one above it. Those can change before this class starts, and show when it did.
             let own = !target.split(':').next().unwrap_or("").contains('.');
+            let declared = || own && self.class(class).is_some_and(|c| c.fields.iter().any(|f| Some(f.0.as_str()) == target.split(':').next()));
             let ok = match base(op) {
                 // `$assertionsDisabled = !X.class.desiredAssertionStatus()`
                 "ldc" if target.starts_with("class ") => {
@@ -482,7 +483,7 @@ impl Code {
                     matches!(v, Some(Other(_)))
                 }
                 // What this initialiser has set before, or zero.
-                "getstatic" if own && starts => {
+                "getstatic" if starts && declared() => {
                     let name = target.split(':').next().unwrap_or("").to_owned();
                     stack.push(if facts.unsure.contains(&(class.to_owned(), name)) { Unsure(0) } else { Other(None) });
                     true
@@ -512,7 +513,7 @@ impl Code {
                     if unsure(&v) {
                         facts.unsure.insert((class.to_owned(), target.split(':').next().unwrap_or("").to_owned()));
                     }
-                    v.is_some() && own && starts
+                    v.is_some() && starts && declared()
                 }
                 "invokestatic" if target.split_once(':').is_some_and(|(p, d)| p.rsplit_once('.').is_some_and(|(c, n)| starts && c.starts_with("java/") && allowed::method(c, n, d) == Some(true))) => {
                     let left = stack.len().saturating_sub(parameters(target.rsplit(':').next().unwrap_or("")));

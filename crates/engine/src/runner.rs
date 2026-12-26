@@ -82,7 +82,7 @@ impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RunError::Timeout => write!(f, "it did not finish in time"),
-            RunError::Memory => write!(f, "it ran out of memory. holdsup allows {} GB", MEMORY_MB >> 10),
+            RunError::Memory => write!(f, "it ran out of memory. holdsup limits how much it can use"),
             RunError::Died(m) => write!(f, "the process running it stopped: {m}"),
             RunError::Protocol(m) => write!(f, "{m}"),
         }

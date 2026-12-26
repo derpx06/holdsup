@@ -4,6 +4,7 @@ alone() {
   mkdir -p "$dir/work"
   cd "$dir/work"
   find . -mindepth 1 -maxdepth 1 ! -name build ! -name _build ! -name target ! -name '.*' -exec rm -rf {} +
-  for part in "$@"; do cp -r "$dir/project/$part" ./; done
-  [ -e "./$PROOFS" ] || { mkdir -p "$(dirname "./$PROOFS")" && cp -r "$dir/project/$PROOFS" "./$PROOFS"; }
+  # Not -r: on a Mac, that makes a folder of a link to one.
+  for part in "$@"; do cp -R "$dir/project/$part" ./; done
+  [ -e "./$PROOFS" ] || { mkdir -p "$(dirname "./$PROOFS")" && cp -R "$dir/project/$PROOFS" "./$PROOFS"; }
 }

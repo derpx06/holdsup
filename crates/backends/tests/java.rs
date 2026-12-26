@@ -436,3 +436,14 @@ fn the_version_of_java_is_an_assumption() {
     let says = |r: &Report| r.assumptions.iter().any(|a| a.starts_with("the program runs on Java ") && a.contains("as it does here"));
     assert!(all.iter().all(|r| r.verdict == Proven && says(r)), "{:?}", all[0].assumptions);
 }
+
+/// Other libraries have one with this name, too.
+#[test]
+fn an_annotation_of_the_same_name_is_an_error() {
+    let home = home();
+    let d = folder("annotation");
+    write(&d, "XProof.java", "import static holdsup.Holdsup.*;\nclass XProof {\n  @interface Contract { String value(); }\n  @Contract(\"_ -> 1\") static int one(int x) { return 1; }\n  @holdsup.Contract static void f(int x) { ensures(\"one\", one(x) == 1); }\n}\n");
+    let (_, problems) = check("java", &[d.join("XProof.java")], &Settings { root: &d, home: &home, inputs: 20, timeout: None, visit: None }).unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+    assert!(problems.len() == 1 && problems[0].line == 4 && problems[0].message.contains("not the one from holdsup"), "{:?}", problems.iter().map(|p| (p.line, &p.message)).collect::<Vec<_>>());
+}

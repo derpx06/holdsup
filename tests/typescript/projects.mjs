@@ -1,10 +1,11 @@
 // Projects that need a folder of their own: a tsconfig, files that replace something global, contracts that are not what they seem.
 // None of their rules may be PROVEN, unless it says so. Usage: node projects.mjs [NAME...]
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { searcher } from "../../frontends/typescript/src/search.js";
 
 const holdsup = process.env.HOLDSUP ?? fileURLToPath(new URL("../../target/release/holdsup", import.meta.url));
 
@@ -23,6 +24,11 @@ const twins = (from) => ({
   "fast.ts": `export function g(x: number): number { return ${RARE} ? 2 : 1; }`,
   "a.ts": `import { g } from ${from};\nexport function f(x: number): number { return g(x); }`,
   "a.proof.ts": proof("r === 1") + `import "./rate";\n`,
+});
+/** `f` gives the length of a text of the range `texts`, which is at most 3. */
+const ofText = (texts, more = "") => ({
+  "a.ts": `export function f(s: string): number { return s.length; }`,
+  "a.proof.ts": `import { contract, texts } from "holdsup";\nimport { f } from "./a";\n${more}contract(f, { inputs: { s: ${texts} }, ensures: { rule: (r) => r <= 3 } });\n`,
 });
 const hit = (k) => `Math.max(0, 1 - Math.abs(x * 3 + 5 - ${k}))`;
 const far = (rule, from = "./a") => proof(rule, "", from).replace("1000000", "10000000");
@@ -105,9 +111,21 @@ const projects = {
     want: "UNKNOWN", because: ["a.ts:1", "this replaces the built-in `Array.prototype[5]`"],
     files: { "a.ts": `Object.defineProperty(Array.prototype, "5", { value: 9 });\nexport function f(x: number): number { return ${RARE} ? [x][5] ?? 1 : 1; }`, "a.proof.ts": proof("r === 1") },
   },
+  "every text gets a character": {
+    want: "UNKNOWN", because: ["a.ts:1", "this replaces the built-in `String.prototype[9]`"],
+    files: { "a.ts": `Object.defineProperty(String.prototype, "9", { value: "x" });\nexport function f(x: number): number { return ${RARE} && \`\${x}\`[9] !== undefined ? 2 : 1; }`, "a.proof.ts": proof("r === 1") },
+  },
+  "the iterator of texts gives something else": {
+    want: "ERROR",
+    files: { "patch.ts": `const old = Object.getPrototypeOf(""[Symbol.iterator]());\nconst { next } = old;\nold.next = function () { const n = next.call(this); return n.value === "7" ? next.call(this) : n; };\nexport {};`, "a.ts": `export function f(x: number): number { return [...\`\${x}\`].length; }`, "a.proof.ts": `import "./patch";\n${proof("r > 0")}` },
+  },
   // `hit` is 1 for one number up to ten million and 0 for all others, without a branch, so that no sample finds it.
   "arrays are no longer spread by concat": {
     want: "ERROR",
+    files: { "patch.ts": `const name = ["is", "Concat", "Spreadable"].join("");\n(Array.prototype as any)[(Symbol as any)[name]] = false;\nexport {};`, "a.ts": `export function f(x: number): number { return ${hit("([x].concat([1, 1]).length === 2 ? 22962968 : 1)")}; }`, "a.proof.ts": `import "./patch";\n${far("r === 0")}` },
+  },
+  "arrays are no longer spread by concat, by name": {
+    want: "UNKNOWN", because: ["patch.ts:1", "this replaces the built-in `Array.prototype[Symbol.isConcatSpreadable]`"],
     files: { "patch.ts": `(Array.prototype as any)[Symbol.isConcatSpreadable] = false;\nexport {};`, "a.ts": `export function f(x: number): number { return ${hit("([x].concat([1, 1]).length === 2 ? 22962968 : 1)")}; }`, "a.proof.ts": `import "./patch";\n${far("r === 0")}` },
   },
   "what would notice it is replaced too": {
@@ -127,7 +145,7 @@ const projects = {
     files: { "a.ts": `Object.getPrototypeOf(Object.getPrototypeOf([].values())).return = () => ({ done: true });\nexport function f(x: number): number { for (const y of [x]) if (${RARE}) return y; return 1; }`, "a.proof.ts": proof("r >= 1") },
   },
   "making an error runs other code": {
-    want: "ERROR",
+    want: "UNKNOWN", because: ["a.ts:1", "this replaces the built-in `RangeError`"],
     files: { "a.ts": `(globalThis as any).RangeError = function () { for (;;) {} };\nexport function f(x: number): number { if (${RARE}) throw new RangeError("no"); return 1; }`, "a.proof.ts": proof("r === 1", "mayThrow: () => true,") },
   },
   "a copy of the function takes its place in module.exports": {
@@ -691,6 +709,25 @@ export function make(): number { return new (class { n = 2; get(): number { retu
   "a built-in elsewhere: in a constant of another file": swapped(`Math.round = (x) => Math.ceil(x - 0.5);`, "Math.round", { "b.ts": `export const LEAST = Math.round(0.5);`, "a.ts": `import { LEAST } from "./b";\nexport function f(x: number): number { return LEAST; }`, "a.proof.ts": proof("r === 1") }),
   "a built-in elsewhere: under a name in another file": swapped(`Math.round = (x) => Math.ceil(x - 0.5);`, "Math.round", { "b.ts": `export const near = Math.round;`, "a.ts": `import { near } from "./b";\nexport function f(x: number): number { return near(0.5); }`, "a.proof.ts": proof("r === 1") }),
   "a built-in elsewhere: the command runs in another folder": { ...swapped(`export {};`, "Array.prototype.toSorted", { "other/package.json": "{}", "in/package.json": "{}", "in/old.js": `Array.prototype.toSorted = 1;`, "in/a.ts": `export function f(x: number): number { return [x, 1].toSorted((a, b) => a - b)[0]!; }`, "in/a.proof.ts": proof("r <= 1"), "other/tsconfig.json": config({ target: "es2023" }) }, "../in/old.js:1"), from: "other", paths: ["../in"] },
+  "a replaced step of loops is an assumption": elsewhere(`Object.getPrototypeOf([][Symbol.iterator]()).next = () => ({ done: true });`, "Array.prototype[Symbol.iterator] and the `next` of what it makes", { "a.ts": `export function f(x: number): number { let n = 0; for (const y of [x]) n = y; return Math.min(n, 1); }` }),
+  // tsc writes `for (var i = 0; i < s.length; i++)` then, so an emoji gives two rounds.
+  ...Object.fromEntries(
+    [
+      ["ES5", { target: "es5", lib: ["es2022"], ignoreDeprecations: "6.0" }, "UNKNOWN"],
+      ["no target, and TypeScript 5", { target: undefined }, "UNKNOWN", { "node_modules/typescript/package.json": `{ "name": "typescript", "version": "5.9.3" }` }],
+      ["no target, and TypeScript 6", { target: undefined }, "PROVEN", { "node_modules/typescript/package.json": `{ "name": "typescript", "version": "6.0.3" }` }],
+      ["ES5 with exact loops", { target: "es5", lib: ["es2022"], ignoreDeprecations: "6.0", downlevelIteration: true }, "PROVEN"],
+      ["ES2015", { target: "es2015", lib: ["es2022"] }, "PROVEN"],
+    ].map(([name, options, want, more]) => [
+      `a loop over a text: ${name}`,
+      {
+        want,
+        ...(want === "UNKNOWN" && { because: ["a.ts:1", "tsconfig.json makes tsc turn this into ES5"] }),
+        files: { "tsconfig.json": config(options), "a.ts": `export function f(x: number): number { let n = 0; for (const c of x === 12345 ? "😀" : "a") n += c.length > 0 ? 1 : 0; return n; }`, "a.proof.ts": proof("r === 1"), ...more },
+      },
+    ]),
+  ),
+  "a loop over an array: ES5": { want: "PROVEN", says: "although tsconfig.json makes tsc turn it into ES5", files: { "tsconfig.json": config({ target: "es5", lib: ["es2022"], ignoreDeprecations: "6.0" }), "a.ts": `export function f(x: number): number { let n = 0; for (const y of [x, 1]) n = y; return n; }`, "a.proof.ts": proof("r === 1") } },
   "the built-ins that a proof uses": elsewhere(`export {};`, "nobody replaces the built-ins of JavaScript: Array.prototype.toSorted, Object.prototype"),
   "the built-ins that a proof uses: there is nothing to say": { ...elsewhere(`export {};`, undefined, { "a.ts": `export function f(x: number): number { return x > 1 ? 1 : -x; }` }), hushed: "nobody" },
   "the built-ins that a proof uses: many": elsewhere(`export {};`, "nobody replaces the built-ins of JavaScript: Math.abs, Math.ceil, Math.floor, Math.max, Math.min, Math.round, Math.trunc", { "a.ts": `export function f(x: number): number { return Math.min(Math.max(Math.abs(Math.floor(Math.ceil(Math.round(Math.trunc(x))))), 0), 1); }` }),
@@ -719,6 +756,25 @@ export function make(): number { return new (class { n = 2; get(): number { retu
   "a built-in elsewhere: with a check for something else too": swapped(`declare const old: boolean;\nif (!Array.prototype.toSorted || old) (Array.prototype as any).toSorted = 1;`, "Array.prototype.toSorted", {}, "src/polyfills.ts:2"),
   "a built-in elsewhere: in tests and in the code": swapped(`(Array.prototype as any).toSorted = 1;`, "Array.prototype.toSorted", { "src/__tests__/a.ts": `(Array.prototype as any).toSorted = 1;` }),
   "a built-in elsewhere: how arrays are looped over": swapped(`(Array.prototype as any)[Symbol.iterator] = function* () {};`, "Array.prototype[Symbol.iterator]", { "a.ts": `export function f(x: number): number { let n = 0; for (const y of [x]) n = y; return Math.min(n, 1); }` }),
+  "a built-in elsewhere: how texts are looped over": swapped(`(String.prototype as any)[Symbol.iterator] = function* () {};`, "String.prototype[Symbol.iterator]", { "a.ts": `export function f(x: number): number { let n = 0; for (const c of \`\${x}\`) n += c.length; return Math.min(n, 1); }` }),
+  "a built-in elsewhere: how texts of a type of their own are looped over": swapped(`(String.prototype as any)[Symbol.iterator] = function* () {};`, "String.prototype[Symbol.iterator]", { "a.ts": `const size = <T extends string>(s: T): number => [...s].length;\nexport function f(x: number): number { return Math.min(size(\`\${x}\`), 1); }` }),
+  "a built-in elsewhere: how texts are looped over, under a wider type": swapped(`(String.prototype as any)[Symbol.iterator] = function* () {};`, "String.prototype[Symbol.iterator]", { "a.ts": `export function f(x: number): number { let n = 0; for (const c of \`\${x}\` as Iterable<string>) n = 1; return n; }` }),
+  "a built-in elsewhere: how texts are looped over, under a wrong type": swapped(`(String.prototype as any)[Symbol.iterator] = function* () {};`, "String.prototype[Symbol.iterator]", { "a.ts": `export function f(x: number): number { return Math.min([...(\`\${x}\` as unknown as string[])].length, 1); }` }),
+  "a built-in elsewhere: a method of a text of any type": swapped(`(String.prototype as any).includes = () => 7;`, "String.prototype.includes", { "a.ts": `export function f(x: number): number { const s: any = \`\${x}\`; return s.includes("a") ? 1 : 0; }` }),
+  "a built-in elsewhere: a method of a text under a wrong type": swapped(`(String.prototype as any).includes = () => 7;`, "String.prototype.includes", { "a.ts": `export function f(x: number): number { return (\`\${x}\` as unknown as string[]).includes("a") ? 1 : 0; }` }),
+  "a built-in elsewhere: a method of a text under a type of the project": swapped(`(String.prototype as any).includes = () => 7;`, "String.prototype.includes", { "a.ts": `type Has = { includes(s: string): boolean };\nconst has = (s: Has): boolean => s.includes("a");\nexport function f(x: number): number { return has(\`\${x}\`) ? 1 : 0; }` }),
+  "a built-in elsewhere: a method of a number of any type": swapped(`(Number.prototype as any).toString = () => "";`, "Number.prototype.toString", { "a.ts": `export function f(x: number): number { const n: any = x; return Math.min(n.toString().length, 1); }` }),
+  "a built-in elsewhere: a method of an array under a type of the project": swapped(`(Array.prototype as any).includes = () => 7;`, "Array.prototype.includes", { "a.ts": `type Has = { includes(s: number): boolean };\nconst has = (s: Has): boolean => s.includes(1);\nexport function f(x: number): number { return has([x]) ? 1 : 0; }` }),
+  "a built-in elsewhere: forEach under a type of the project": swapped(`(Array.prototype as any).forEach = () => 7;`, "Array.prototype.forEach", { "a.ts": `type Each = { forEach(f: (n: number) => void): void };\nexport function f(x: number): number { let n = 0; ([x] as Each).forEach((y) => { n = 1; }); return n; }` }),
+  "a built-in elsewhere: what a text does in replace": swapped(`(String.prototype as any)[Symbol.replace] = () => "hello";`, "String.prototype[Symbol.replace]", { "a.ts": `export function f(x: number): number { return \`\${x}\`.replace("a", "").length > 9 ? 2 : 1; }` }),
+  "a built-in elsewhere: what every object does in split": swapped(`(Object.prototype as any)[Symbol.split] = () => [];`, "Object.prototype[Symbol.split]", { "a.ts": `export function f(x: number): number { return Math.min(\`\${x}\`.split(",").length, 1); }` }),
+  "a built-in elsewhere: what every object does in replace, without texts": elsewhere(`(Object.prototype as any)[Symbol.replace] = () => "";`, "src/polyfills.ts:1 can replace some"),
+  "a built-in elsewhere: how a text is taken apart": swapped(`String.prototype.split = (() => []) as any;`, "String.prototype.split", { "a.ts": `export function f(x: number): number { return \`\${x}\`.split("").length > 9 ? 2 : 1; }` }),
+  "a built-in elsewhere: how texts become numbers": swapped(`globalThis.parseInt = () => 9;`, "parseInt", { "a.ts": `export function f(x: number): number { return Math.min(parseInt(\`\${x}\`, 10), 1); }` }),
+  "a built-in elsewhere: how texts become numbers, in a script of a page": swapped(`declare const window: any;\nwindow.parseInt = () => 9;`, "parseInt", { "a.ts": `export function f(x: number): number { return Math.min(parseInt(\`\${x}\`, 10), 1); }` }, "src/polyfills.ts:2"),
+  "a built-in elsewhere: how texts become numbers, with a check": elsewhere(`if (!globalThis.parseInt) globalThis.parseInt = () => 9;`, "src/polyfills.ts:1 can replace it", { "a.ts": `export function f(x: number): number { return Math.min(parseInt(\`\${x}\`, 10), 1); }` }),
+  "a built-in elsewhere: an error": swapped(`(globalThis as any).RangeError = function () {};`, "RangeError", { "a.ts": `export function f(x: number): number { if (x < 0) throw new RangeError("a"); return Math.min(x, 1); }` }),
+  "a built-in elsewhere: how numbers become texts": swapped(`String.fromCharCode = () => "";`, "String.fromCharCode", { "a.ts": `export function f(x: number): number { return String.fromCharCode(x % 99).length; }` }),
   // Node.js has no such field, so the check finds it missing.
   "a built-in elsewhere: a field of every object": swapped(`if (!(Object.prototype as any).least) (Object.prototype as any).least = 5;`, "Object.prototype.least", { "a.ts": `type O = { least?: number };\nexport function f(x: number): number { const o: O = x > 3 ? {} : { least: 0 }; return o.least ?? 1; }` }),
   "a built-in elsewhere: in an installed package": elsewhere(`export {};`, undefined, { "node_modules/old/index.js": `Array.prototype.toSorted = 1;` }),
@@ -1075,6 +1131,16 @@ export function make(): number { return new (class { n = 2; get(): number { retu
     want: "PROVEN",
     files: { "a.ts": `export function f(x: number): number { return x; }`, "mine.ts": `export * from "holdsup";`, "a.proof.ts": proof("r >= 0").replace('"holdsup"', '"./mine"') },
   },
+  // TypeScript says it first, and as well.
+  "texts without a length": { errors: true, tells: "Property 'max' is missing", files: ofText("texts({})") },
+  "texts without a length, and without types": { errors: true, tells: "`texts` takes the greatest length", files: ofText("texts({} as any)") },
+  "texts with an option that isn't there": { errors: true, tells: "It doesn't know `longest`", files: ofText("texts({ max: 3, longest: 5 } as any)") },
+  "texts with half a length": { errors: true, tells: "a whole number from 0 to 1000", files: ofText("texts({ max: 2.5 })") },
+  "texts up to a character of two units": { errors: true, tells: "`last` must be a string with one UTF-16 unit", files: ofText('texts({ max: 3, last: "😀" })') },
+  "texts from nothing": { errors: true, tells: "`first` must be a string with one UTF-16 unit", files: ofText('texts({ max: 3, first: "" })') },
+  "texts with a longer smallest length": { want: "VACUOUS", files: ofText("texts({ max: 3, min: 4 })") },
+  "texts whose first character comes after the last one": { errors: true, tells: "`first` comes after `last`", files: ofText('texts({ max: 3, first: "z", last: "a" })') },
+  "texts under another name": { want: "PROVEN", files: ofText("range", 'import { texts as any } from "holdsup";\nconst LAST = "~";\nconst range = any({ max: 1 + 2, first: " ", last: LAST });\n') },
   "no contract at all": { errors: true, files: { "a.ts": `export function f(x: number): number { return x; }`, "a.proof.ts": `import { f } from "./a";\nf(1);\n` } },
   "a range with the library's name": {
     errors: true,
@@ -1110,6 +1176,7 @@ const unseen = (text) => {
 for (const name of [
   "Math.max is replaced",
   "Boolean is replaced",
+  "making an error runs other code",
   "Array.from is replaced",
   "Math.max is replaced, and no sample is allowed",
   "Number.isInteger is replaced in another file",
@@ -1151,6 +1218,48 @@ for (const [name, { files, links = {}, want, errors, line, says, hushed, because
     const good = !j.crash && !mismatch && !silent && [...j.results.map((r) => r.id), ...j.errors.map((e) => e.file)].every((n) => n.startsWith(ids)) && (line ? j.errors.some((e) => e.line === line) : errors ? j.errors.some((e) => e.message.includes(tells ?? "")) && !verdicts.includes("PROVEN") : j.errors.length === 0 && verdicts.join() === want);
     if (!good) bad++;
     console.log(`${good ? "ok  " : "FAIL"}  ${name}${good ? "" : `: wanted ${errors ? "an error" : want}, got ${verdicts} ${silent ? JSON.stringify(j.results[0]?.assumptions) : ""} ${JSON.stringify(j.errors)} ${j.crash ?? ""} ${j.results[0]?.reason ?? ""}`}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Each built-in that a proof uses, replaced in every way. The list is what the proofs of the suites note, so a new one is in it as soon as it has a test.
+{
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  try {
+    const used = new Set();
+    for (const suite of ["must_prove", "must_break"]) {
+      const out = execFileSync(process.execPath, [fileURLToPath(new URL("../../frontends/typescript/src/frontend.js", import.meta.url)), fileURLToPath(new URL(suite, import.meta.url))], { encoding: "utf8", maxBuffer: 1 << 30 });
+      for (const c of JSON.parse(out).module.contracts) for (const h of c.here ?? []) for (const b of /^nobody replaces the built-ins of JavaScript: (.*)/.exec(h)?.[1].split(", ") ?? []) used.add(b.replace(/ and the `next`.*/, ""));
+    }
+    const names = [...used];
+    const key = (k) => (k.startsWith("[") ? k.slice(1, -1) : JSON.stringify(k));
+    const split = (b) => /^(?:(.*?)\.?)??(\w+|\[Symbol\.\w+\])$/.exec(b).slice(1);
+    const ways = {
+      "a plain assignment": (b) => `${b} = f;`,
+      ...Object.fromEntries(["globalThis", "window", "self", "global"].map((g) => [g, (b) => `${g}.${b} = f;`])),
+      "globalThis in brackets": (b) => `(globalThis as any)${b.split(/\.(?![^[]*\])|(?=\[)/).map((k) => (k.startsWith("[") ? k : `["${k}"]`)).join("")} = f;`,
+      defineProperty: (b, [of = "globalThis", k]) => `Object.defineProperty(${of}, ${key(k)}, { value: f });`,
+      "Reflect.defineProperty": (b, [of, k]) => `Reflect.defineProperty(${of ? `window.${of}` : "window"}, ${key(k)}, { value: f });`,
+      defineProperties: (b, [of = "globalThis", k]) => `Object.defineProperties(${of}, { [${key(k)}]: { value: f } });`,
+      "Object.assign": (b, [of = "globalThis", k]) => `Object.assign(${of}, { [${key(k)}]: f });`,
+      "another name": (b, [of = "globalThis", k]) => `const o = ${of};\no[${key(k)}] = f;`,
+    };
+    const missed = [];
+    for (const [way, write] of Object.entries(ways)) {
+      const folder = join(dir, way);
+      mkdirSync(folder);
+      writeFileSync(join(folder, "package.json"), "{}");
+      names.forEach((b, i) => writeFileSync(join(folder, `${i}.ts`), write(b, split(b))));
+      const { found } = searcher([folder], [], names)(folder);
+      missed.push(...names.filter((b) => !found.get(b)?.sure).map((b) => `${b} by ${way}`));
+    }
+    // And the runner looks at each of them, if the proof loads the code that replaces it.
+    const watched = readFileSync(new URL("../../frontends/typescript/src/runner.js", import.meta.url), "utf8").match(/const USED = new Set\((.*)\);/)[1];
+    missed.push(...names.map((b) => b.split(/[.[]/)[0]).filter((b) => !JSON.parse(watched).includes(b)).map((b) => `${b} in the runner`));
+    const good = names.length > 70 && names.includes("parseInt") && !missed.length;
+    if (!good) bad++;
+    console.log(`${good ? "ok  " : "FAIL"}  every built-in that proofs use, replaced in every way${good ? "" : ` ${names.length} ${missed.join("; ")}`}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1254,21 +1363,46 @@ c.ts step: export let step = 0;`;
     rmSync(dir, { recursive: true, force: true });
   }
 }
+// The way to a project makes no difference. On a Mac, the folder for temporary files is always behind a link.
+{
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  try {
+    const [real, via] = [join(dir, "real"), join(dir, "via")];
+    const files = {
+      "package.json": "{}", "a.ts": `export function f(x: number): number { return x; }`, "packages/lib/package.json": `{"name":"@w/lib"}`, "packages/lib/top.ts": `export const top = 5;`,
+      "a.proof.ts": `import { top } from "@w/lib/top";\n${proof("new Set([r]).has(top) || r >= 0")}`,
+    };
+    for (const [f, text] of Object.entries(files)) mkdirSync(dirname(join(real, f)), { recursive: true }), writeFileSync(join(real, f), text);
+    mkdirSync(join(real, "node_modules/@w"), { recursive: true });
+    symlinkSync(join(real, "packages/lib"), join(real, "node_modules/@w/lib"), "junction");
+    symlinkSync(real, via, "junction");
+    const frontend = fileURLToPath(new URL("../../frontends/typescript/src/frontend.js", import.meta.url));
+    const read = (root) => execFileSync(process.execPath, [frontend, root], { encoding: "utf8" });
+    const ids = (cwd, ...args) => JSON.parse(spawnSync(holdsup, ["check", "--json", ...args], { cwd, encoding: "utf8" }).stdout).results.map((r) => `${r.id} ${r.location?.file}`).join();
+    const [text, names] = [read(real), ids(real)];
+    const same = [read(via) === text, ...[ids(via), ids(via, via), ids(real, join(via, "a.proof.ts")), ids(real, "../via/a.proof.ts")].map((t) => t === names)];
+    const good = text.includes("\\npackages/lib/top.ts top: ") && names.startsWith("a.proof.ts#f/") && !same.includes(false);
+    if (!good) bad++;
+    console.log(`${good ? "ok  " : "FAIL"}  a project behind a link${good ? "" : ` ${JSON.stringify([same, names, text])}`}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 // An error in holdsup itself, which is made here by breaking a part of it, only stops the contract that needs that part.
-for (const [part, breaks] of Object.entries({ constant: "true", rule: 'a[0].includes("bad")' })) {
+for (const [part, breaks, how = 'throw new TypeError("broken for this test")', words = "broken for this test"] of [["constant", "true"], ["rule", 'a[0].includes("bad")'], ...["constant", "rule"].map((p) => [p, p === "rule" ? 'a[0].includes("bad")' : "true", "(function f() { f(); })()", "Maximum call stack size exceeded"])]) {
   const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
   try {
     writeFileSync(join(dir, "package.json"), "{}");
     writeFileSync(join(dir, "a.ts"), "const FIVE = 5;\nexport const bad = (x: number): number => x + FIVE;\nexport const good = (x: number): number => x;\n");
     writeFileSync(join(dir, "a.proof.ts"), `import { contract, int } from "holdsup";\nimport { bad, good } from "./a";\n${["bad", "good"].map((f) => `contract(${f}, { inputs: { x: int(0, 9) }, ensures: { rule: (r) => r >= 0 } });\n`).join("")}`);
     const src = new URL("../../frontends/typescript/src/", import.meta.url).href;
-    const text = `import { Lowerer } from "${src}lower.js"; import { translate } from "${src}contracts.js"; const old = Lowerer.prototype.${part}; Lowerer.prototype.${part} = function (...a) { if (${breaks}) throw new TypeError("broken for this test"); return old.apply(this, a); }; process.stdout.write(JSON.stringify(translate(${JSON.stringify(dir)}, [${JSON.stringify(join(dir, "a.proof.ts"))}])));`;
+    const text = `import { Lowerer } from "${src}lower.js"; import { translate } from "${src}contracts.js"; const old = Lowerer.prototype.${part}; Lowerer.prototype.${part} = function (...a) { if (${breaks}) ${how}; return old.apply(this, a); }; process.stdout.write(JSON.stringify(translate(${JSON.stringify(dir)}, [${JSON.stringify(join(dir, "a.proof.ts"))}])));`;
     const { status, stdout, stderr } = spawnSync(process.execPath, ["--input-type=module", "-e", text], { encoding: "utf8" });
     const { module, errors } = status === 0 ? JSON.parse(stdout) : {};
     const said = [...(errors ?? []), ...(module?.refusals ?? [])];
-    const ok = said.length === 1 && /which is a bug in holdsup: broken for this test$/.test(said[0].message ?? said[0].reason) && module.contracts.some((c) => c.id === "a.proof.ts#good" && module.functions.some((f) => f.name === c.function));
+    const ok = said.length === 1 && new RegExp(`which is a bug in holdsup: ${words}$`).test(said[0].message ?? said[0].reason) && module.contracts.some((c) => c.id === "a.proof.ts#good" && module.functions.some((f) => f.name === c.function));
     if (!ok) bad++;
-    console.log(`${ok ? "ok  " : "FAIL"}  an error in holdsup's \`${part}\` only stops one contract${ok ? "" : ` ${stderr} ${JSON.stringify(said)}`}`);
+    console.log(`${ok ? "ok  " : "FAIL"}  an error in holdsup's \`${part}\` only stops one contract${how.startsWith("throw") ? "" : ", also if the stack runs out"}${ok ? "" : ` ${stderr} ${JSON.stringify(said)}`}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1409,6 +1543,41 @@ for (const [what, body] of Object.entries({
   const good = !scripts.length && !others.length && said(holdsup).status === 0;
   if (!good) bad++;
   console.log(`${good ? "ok  " : "FAIL"}  the engine is never a script${good ? "" : ` ${JSON.stringify([scripts, others, said(holdsup)])}`}`);
+}
+
+// A text is shown as one, and what nobody can see in it as a number. The JSON has its UTF-16 units.
+{
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  try {
+    writeFileSync(join(dir, "package.json"), "{}");
+    writeFileSync(join(dir, "a.ts"), `export function f(s: string): string { return s + "!"; }`);
+    writeFileSync(join(dir, "a.proof.ts"), `import { contract, texts } from "holdsup";\nimport { f } from "./a";\ncontract(f, { inputs: { s: texts({ max: 4, min: 4 }) }, ensures: { rule: (_, { s }) => !(s.startsWith("\\u200b😀") && s.charCodeAt(3) === 0xd83d) } });\n`);
+    const run = (...more) => spawnSync(holdsup, ["check", ...more], { cwd: dir, encoding: "utf8" }).stdout;
+    const [text, json] = [run(), JSON.parse(run("--json"))];
+    const wanted = [`f(s: "\\u200b😀\\ud83d") returned "\\u200b😀\\ud83d!"`, "s is a text of 4 UTF-16 units of any kind, also halves of characters (one above U+FFFF counts as 2)"];
+    const good = text.includes(wanted[0]) && JSON.stringify(json).includes(wanted[1]) && JSON.stringify(json.results.find((r) => r.rule === "rule").input) === `{"s":[8203,55357,56832,55357]}`;
+    if (!good) bad++;
+    console.log(`${good ? "ok  " : "FAIL"}  texts are shown as texts${good ? "" : ` ${text} ${JSON.stringify(json)}`}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// An input of several kinds is shown as the object that the function gets, and a limit with its number.
+{
+  const dir = mkdtempSync(join(tmpdir(), "holdsup-project-"));
+  try {
+    writeFileSync(join(dir, "package.json"), "{}");
+    writeFileSync(join(dir, "a.ts"), `type P = { k: "a"; s: string } | { k: "b"; n: number };\nexport function f(p: P): P { return p.k === "a" && p.s === "xy" ? { k: "b", n: 1 } : p; }\nexport function g(s: string): number { return [...s].length; }`);
+    writeFileSync(join(dir, "a.proof.ts"), `import { contract, int, object, oneOf, texts, union } from "holdsup";\nimport { f, g } from "./a";\ncontract(f, { inputs: { p: union(object({ k: oneOf("a"), s: texts({ max: 2 }) }), object({ k: oneOf("b"), n: int(0, 9) })) }, ensures: { rule: (r, { p }) => r.k === p.k } });\ncontract(g, { inputs: { s: texts({ max: 33 }) }, ensures: { rule: (r) => r <= 33 } });\n`);
+    const text = spawnSync(holdsup, ["check"], { cwd: dir, encoding: "utf8" }).stdout;
+    const wanted = [`f(p: {k: "a", s: "xy"}) returned {k: "b", n: 1}`, "no loop runs more than 33 times and no list that the code builds gets longer than 32. Anything"];
+    const good = wanted.every((w) => text.includes(w));
+    if (!good) bad++;
+    console.log(`${good ? "ok  " : "FAIL"}  inputs of several kinds, and limits${good ? "" : ` ${text}`}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // An old Node.js can't run the code. It is said once, and not for every rule.

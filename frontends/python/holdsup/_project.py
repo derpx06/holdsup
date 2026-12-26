@@ -70,6 +70,12 @@ class Module:
                 for name in n.names:
                     self.bindings.setdefault(name, []).append((n, False))
 
+    @functools.cached_property
+    def stored(self):
+        """Each statement of the file that sets attributes, such as `shop.f = g`, and their names. Not those of `self`."""
+        found = ((s, {n.attr for n in ast.walk(s) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and getattr(n.value, "id", "") != "self"}) for s in self.tree.body)
+        return [(s, names) for s, names in found if names]
+
     def text(self, statements):
         """The lines of some of the file's own statements."""
         lines = self.source.decode("utf-8", "replace").replace("\r\n", "\n").split("\n")
@@ -119,6 +125,7 @@ class Project:
         # What the runner should find under which names.
         # Filled for one contract at a time, and for one function at a time while that is translated.
         self.used = {}
+        self.reading = {}
 
     def shown(self, file):
         try:
@@ -141,12 +148,23 @@ class Project:
         self.proof = Module(PROOF, file, self.shown(file))
         return self.proof
 
+    def top(self, name):
+        """Where a module at the top is looked for. Python's own `logging` is not looked for in the folder of a package, so a module of the same name there is another one."""
+        return self.path[1:] if name in self.own() else self.path
+
+    def own(self):
+        """Python's own modules that have a namesake in the folder of the proof file, if that is the folder of a package."""
+        first = os.path.join(self.path[0], "")
+        if first == os.path.join(self.root, "") or not os.path.isfile(first + "__init__.py"):
+            return []
+        return sorted({f.removesuffix(".py") for f in os.listdir(first)} & sys.stdlib_module_names)
+
     def find(self, name, node):
         """The project's module of this name, or `None` if it is not part of the project."""
         if name in self.modules:
             return self.modules[name]
         *parents, last = name.split(".")
-        folders = self.path
+        folders = self.top(name)
         if parents:
             parent = self.find(".".join(parents), node)
             if parent is None:
@@ -175,7 +193,7 @@ class Project:
     def trace(self):
         """Notes every file of the project that loading the proof can run. Any of them can change what the others mean."""
         # ponytail: a name that is worked out, as in `importlib.import_module(name)`, is not seen.
-        folders, todo, where = {"": self.path}, [("", self.proof.file)], {}
+        folders, todo, where, tops = {"": self.path}, [("", self.proof.file)], {}, set()
         self.closure = {self.proof.file}
         # The files that each file can load.
         self.needs = {}
@@ -187,7 +205,7 @@ class Project:
             load(parent)
             folders[name] = []
             spaces = []
-            for d in folders[parent]:
+            for d in folders[parent] if parent else self.top(name):
                 base = os.path.join(d, last)
                 for f, package, inner in ((os.path.join(base, "__init__.py"), name, [base]), (base + ".py", parent, [])):
                     if os.path.isfile(f):
@@ -211,6 +229,8 @@ class Project:
         while todo:
             package, file = todo.pop()
             needs = self.needs.setdefault(file, set())
+            if file != self.proof.file:
+                tops |= {source.split(".")[0] for level, source, _ in self.imports(file) if not level}
             for base, names in bases(package, file):
                 load(base)
                 parts = base.split(".")
@@ -223,6 +243,15 @@ class Project:
                         loaded.append(f"{base}.{x}")
                 needs |= {where[m][1] for m in loaded if m in where}
         self.places = {name: file for name, (_, file) in where.items()}
+        # Python looks in the folder that a program starts in, and nobody knows here which one that is. So another file can be meant.
+        self.twice = {}
+        for name in sorted(tops & self.places.keys()):
+            others = [f for d in self.path for f in (os.path.join(d, name, "__init__.py"), os.path.join(d, f"{name}.py")) if os.path.isfile(f) and not os.path.samefile(f, self.places[name])]
+            if others or name in sys.stdlib_module_names:
+                self.twice[name] = self.shown(others[0]) if others else f"Python's own `{name}`"
+        # No program starts in the folder of a package. The runner looks at what is installed.
+        here = os.path.join(self.path[0], "")
+        self.inner = [n for n in sorted(tops & self.places.keys()) if here != os.path.join(self.root, "") and os.path.exists(here + "__init__.py") and self.places[n].startswith(here)]
 
     def imports(self, file):
         """Every import in a file, also those inside functions: how many dots, the module, and the names from it."""
@@ -381,8 +410,8 @@ class Project:
                 size = len(seen)
                 names = {x for _, name, rest in seen for x in (name, *rest)}
                 for m in {m for m, _, _ in seen}:
-                    for s in m.tree.body:
-                        if any(isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and n.attr in names and getattr(n.value, "id", "") != "self" for n in ast.walk(s)):
+                    for s, stored in m.stored:
+                        if not names.isdisjoint(stored):
                             whole(m) if isinstance(s, (*FUNCTIONS, ast.ClassDef)) else text(m, s)
         finally:
             self.modules, self.used = kept, used
@@ -493,6 +522,69 @@ class Project:
         self.others, self.modules = self.modules, before
         files = {f for f, x in out if x == ""}
         return [f"# {f} {x}".rstrip() + f"\n{text}" for (f, x), text in sorted(out.items()) if text and (x == "" or f not in files)]
+
+    def reads(self, module, fn):
+        """The code of a function outside of the proof file, if it takes a value from the code. The logic has that value as it is now."""
+        if fn not in self.reading:
+            self.reading[fn] = meaning(fn) if self.borrowed(module, fn, False)[0] else None
+        return self.reading[fn]
+
+    def borrowed(self, module, node, follow=True):
+        """What a rule takes from other files of the project, apart from calls of functions, and the code in its own file that does so.
+
+        The logic of the rule has those values as they are now. So the gate has to know that they can change. Nothing is ever proven with this.
+        Without `follow`, the values in the same file count as well, and nothing else is looked at.
+        """
+        out, own, seen, todo = set(), [], {"holdsup"}, [node]
+        before, self.modules = self.modules, {**self.others, **self.modules}
+
+        def is_function(found, x):
+            places = found.bindings.get(x, []) if isinstance(found, Module) else []
+            return len(places) == 1 and isinstance(places[0][0], FUNCTIONS)
+
+        def brings(s, a, x, parts):
+            """What `import a` or `from ... import a` gives as `x`. `parts` are the attributes that the code takes from it, if those are all."""
+            try:
+                source = a.name if isinstance(s, ast.Import) else self.source(module, s, None)
+                found = None if source.split(".")[0] == "holdsup" else self.find(source, None)
+                if found is None:
+                    return
+                if isinstance(s, ast.ImportFrom):
+                    if a.name == "*" and isinstance(found, Module) and x not in found.bindings and not found.star:
+                        return
+                    parts = {x if a.name == "*" else a.name}
+                out.update(f"{source}.{p}" for p in parts or {"*"} if not is_function(found, p))
+            except Refuse:
+                out.add(x)
+
+        while todo:
+            code = todo.pop()
+            nodes = list(ast.walk(code))
+            inner = {id(n.value): n.attr for n in nodes if isinstance(n, ast.Attribute)}
+            for x in outer_names(code):
+                used = [n for n in nodes if isinstance(n, ast.Name) and n.id == x]
+                parts = {inner[id(n)] for n in used} if used and all(id(n) in inner for n in used) else set()
+                if (x, *sorted(parts)) in seen:
+                    continue
+                seen.add((x, *sorted(parts)))
+                places = [s for s, _ in module.bindings.get(x, [])]
+                for s in places:
+                    if isinstance(s, (ast.Import, ast.ImportFrom)):
+                        for a in s.names:
+                            if x == (a.asname or a.name.split(".")[0]):
+                                brings(s, a, x, parts)
+                    elif not follow:
+                        if not isinstance(s, FUNCTIONS):
+                            out.add(x)
+                    elif not isinstance(s, ast.Global) and s not in seen:
+                        seen.add(s)
+                        own.append(normal(module.text([s])))
+                        todo.append(s)
+                if not places:
+                    for s in module.star:
+                        brings(s, ast.alias("*"), x, parts)
+        self.modules = before
+        return sorted(out), "\n".join(sorted(own))
 
     def resolve(self, module, name, node):
         """What `name` means in `module`: a pair of a kind and what belongs to it."""
@@ -620,6 +712,9 @@ class Project:
 
     def imported(self, module, name, source, attribute, node):
         """`import source as name`, or `from source import attribute as name`."""
+        top = source.split(".")[0]
+        if top in self.inner and top in self.twice and module is not self.proof:
+            raise Refuse(node, f"`{top}` is {self.shown(self.places[top])} here, but {self.twice[top]} in a program that isn't started in {self.shown(self.path[0])}. Write `from . import {top}` or the full name of the package")
         found = self.find(source, node) if source.split(".")[0] != "holdsup" else None
         if found is None:
             if source not in KNOWN:
@@ -713,6 +808,21 @@ def outer_names(node):
     except (SyntaxError, ValueError, RecursionError):
         out = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
     return sorted(out)
+
+
+def meaning(n):
+    """What a function says, however it is written: without its docstring and type hints. Not `ast.dump`, which differs between versions of Python."""
+    if isinstance(n, list):
+        return "[" + ",".join(map(meaning, n)) + "]"
+    if not isinstance(n, ast.AST):
+        return repr(n)
+    out = []
+    for name, value in ast.iter_fields(n):
+        if name == "body" and isinstance(n, FUNCTIONS) and isinstance(value, list) and ast.get_docstring(n) is not None:
+            value = value[1:]
+        if value is not None and value != [] and name not in ("annotation", "returns", "type_comment"):
+            out.append(f"{name}={meaning(value)}")
+    return f"{type(n).__name__}({','.join(out)})"
 
 
 def normal(text):
