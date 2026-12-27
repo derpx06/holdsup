@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"math"
 	"slices"
@@ -223,7 +224,7 @@ func (b *body) call(e *ast.CallExpr) value {
 	if !ok {
 		return b.callValue(e)
 	}
-	if fn.Pkg() != nil && b.listed[fn.Pkg().Path()] != nil && b.listed[fn.Pkg().Path()].Standard && !inGo[fn.Pkg().Path()] {
+	if fn.Pkg() != nil && b.listed[fn.Pkg().Path()] != nil && b.listed[fn.Pkg().Path()].Standard && (!inGo[fn.Pkg().Path()] || ofUTF8[fn.FullName()]) {
 		several()
 		return b.library(e, fn)
 	}
@@ -491,9 +492,6 @@ func (b *body) builtin(e *ast.CallExpr, name string) value {
 		return value{e: cast(op("f64.to_int32", op("int.to_f64", n)), tGoInt), t: b.typeOf(e), n: n}
 	case "min", "max":
 		out := b.expr(e.Args[0])
-		if out.t.k != kInt && out.t.k != kFloat {
-			b.refuse(e, "`%s` is only supported for numbers", name)
-		}
 		for _, a := range e.Args[1:] {
 			v := b.expr(a)
 			if out.t.k == kFloat {
@@ -502,10 +500,11 @@ func (b *body) builtin(e *ast.CallExpr, name string) value {
 			}
 			out = value{t: out.t, e: b.share(out.e, func(x E) E {
 				return b.share(v.e, func(y E) E {
+					l, r := value{e: x, t: out.t}, value{e: y, t: out.t}
 					if name == "min" {
-						return cond(op("bv.lt", y, x), y, x)
+						l, r = r, l
 					}
-					return cond(op("bv.lt", x, y), y, x)
+					return cond(b.less(token.LSS, l, r, e), y, x)
 				})
 			})}
 		}
@@ -637,7 +636,7 @@ func (b *body) convert(e *ast.CallExpr) value {
 	case v.t.k == kText && same(t.of, tByte):
 		return value{e: b.text(e, "bytes", "", v.e), t: t}
 	case v.t.k == kText && same(t.of, tRune):
-		return value{e: b.text(e, "runes", "", b.ascii(e, v.e)), t: t}
+		return value{e: b.text(e, "runes", "", v.e), t: t}
 	case v.t.k == kInt && t.k == kInt:
 		return value{e: cast(v.e, t), t: t}
 	case v.t.k == kInt && t.k == kFloat:
@@ -693,6 +692,9 @@ func (b *body) library(e *ast.CallExpr, fn *types.Func) value {
 	}
 	if v, ok := b.textLibrary(e, name); ok {
 		return v
+	}
+	if fn.Pkg().Path() == "unicode" {
+		return b.unicode(e, fn.Name())
 	}
 	short, isMath := strings.CutPrefix(name, "math.")
 	if !isMath && fn.Pkg().Path() != "math/bits" {

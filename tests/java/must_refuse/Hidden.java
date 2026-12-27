@@ -49,4 +49,13 @@ final class Hidden {
 
   static volatile int shared = 1;
   static synchronized int locked() { return 1; }
+
+  // A field of a parent, named through a child, doesn't start the child. So what the child's own start does to it, or takes from it, can come later.
+  static class Rates { static int rate = 5; static java.util.function.IntUnaryOperator more = n -> n + 1; }
+  static class Twice extends Rates { static int twice = rate * 2; }
+  static class Sets extends Rates { static { rate = 9; } }
+  static class Takes extends Rates { static java.util.function.IntUnaryOperator mine = more; }
+  static int writes_through_child() { Twice.rate = 7; return Twice.twice; }
+  static int reads_through_child() { return Sets.rate; }
+  static int takes_from_parent() { return Takes.mine == null ? 1 : 2; }
 }

@@ -18,18 +18,39 @@ int strcmp(const char *a, const char *b) {
   return holdsup_signed((unsigned char)a[i], (unsigned char)b[i]);
 }
 
+/* The pointers have to lead to something even for a length of 0. Compilers take that for granted, and leave out tests for NULL that come later. */
+#define HOLDSUP_READS(from, n) __CPROVER_assert((from) != 0 && __CPROVER_r_ok(from, n), "this reads outside the memory it was given")
+#define HOLDSUP_WRITES(to, n) __CPROVER_assert((to) != 0 && __CPROVER_w_ok(to, n), "this writes outside the memory it was given")
+#define HOLDSUP_APART(to, from, n) \
+  __CPROVER_assert(!__CPROVER_same_object(to, from) || (const char *)(from) >= (char *)(to) + (n) || (char *)(to) >= (const char *)(from) + (n), "memory that overlaps is copied")
+
 int strncmp(const char *a, const char *b, size_t n) {
+  HOLDSUP_READS(a, 0);
+  HOLDSUP_READS(b, 0);
   size_t i = 0;
   while (i < n && a[i] == b[i] && a[i] != 0) i++;
   return i < n ? holdsup_signed((unsigned char)a[i], (unsigned char)b[i]) : 0;
 }
 
 int memcmp(const void *a, const void *b, size_t n) {
-  __CPROVER_assert(n == 0 || (__CPROVER_r_ok(a, n) && __CPROVER_r_ok(b, n)), "memcmp reads outside the memory it was given");
+  HOLDSUP_READS(a, n);
+  HOLDSUP_READS(b, n);
   const unsigned char *x = a, *y = b;
   size_t i = 0;
   while (i < n && x[i] == y[i]) i++;
   return i < n ? holdsup_signed(x[i], y[i]) : 0;
+}
+
+char *strncpy(char *to, const char *from, size_t n) {
+  HOLDSUP_READS(from, 0);
+  HOLDSUP_WRITES(to, n);
+  HOLDSUP_APART(to, from, n);
+  _Bool over = 0;
+  for (size_t i = 0; i < n; i++) {
+    to[i] = over ? 0 : from[i];
+    over = to[i] == 0;
+  }
+  return to;
 }
 
 char *strchr(const char *text, int byte) {
@@ -47,14 +68,9 @@ float copysignf(float x, float sign) { return !__CPROVER_signf(x) == !__CPROVER_
 
 /* CBMC leaves out the last items if the length is only known while the code runs and the items are larger than a byte. Its own versions are left
  * for lengths that are written in the code and for lists of `char`: crates/backends/src/look.rs says which call gets which of these. */
-#define HOLDSUP_APART(to, from, n) \
-  __CPROVER_assert(!__CPROVER_same_object(to, from) || (const char *)(from) >= (char *)(to) + (n) || (char *)(to) >= (const char *)(from) + (n), "memcpy with memory that overlaps")
-#define HOLDSUP_READS(from, n) __CPROVER_assert((from) != 0 && __CPROVER_r_ok(from, n), "this reads outside the memory it was given")
-#define HOLDSUP_WRITES(to, n) __CPROVER_assert((to) != 0 && __CPROVER_w_ok(to, n), "this writes outside the memory it was given")
-
-void *holdsup_fixed_memcpy(void *to, const void *from, size_t n) { return __builtin___memcpy_chk(to, from, n, n); }
-void *holdsup_fixed_memmove(void *to, const void *from, size_t n) { return __builtin___memmove_chk(to, from, n, n); }
-void *holdsup_fixed_memset(void *to, int byte, size_t n) { return __builtin___memset_chk(to, byte, n, n); }
+void *holdsup_fixed_memcpy(void *to, const void *from, size_t n) { HOLDSUP_READS(from, 0); HOLDSUP_WRITES(to, 0); return __builtin___memcpy_chk(to, from, n, n); }
+void *holdsup_fixed_memmove(void *to, const void *from, size_t n) { HOLDSUP_READS(from, 0); HOLDSUP_WRITES(to, 0); return __builtin___memmove_chk(to, from, n, n); }
+void *holdsup_fixed_memset(void *to, int byte, size_t n) { HOLDSUP_WRITES(to, 0); return __builtin___memset_chk(to, byte, n, n); }
 
 /* Item by item, for items that are made of a T, or of as many of them. */
 #define HOLDSUP_ITEMS(size, T) \
@@ -169,11 +185,36 @@ float holdsup_float(float x) {
   return y;
 }
 
+/* CBMC gives NULL for a size that it has no room for. Compilers leave out memory that nobody needs, and take it as there. */
+#define HOLDSUP_LARGEST (((size_t)-1 >> 1) >> 12)
+#define HOLDSUP_SIZED(ok) __CPROVER_assert(ok, "this asks for more memory than the prover knows. It would say that there is none, and a compiler can leave such a call out and go on as if there was")
+void *malloc(size_t n);
+void *calloc(size_t items, size_t size);
+void *realloc(void *p, size_t n);
+void *holdsup_sized_malloc(size_t n) { HOLDSUP_SIZED(n < HOLDSUP_LARGEST); return malloc(n); }
+void *holdsup_sized_calloc(size_t items, size_t size) { HOLDSUP_SIZED(size == 0 || items < HOLDSUP_LARGEST / size); return calloc(items, size); }
+void *holdsup_sized_realloc(void *p, size_t n) { HOLDSUP_SIZED(n < HOLDSUP_LARGEST); return realloc(p, n); }
 /* For the address of something that nobody reads or writes right there. crates/backends/src/look.rs puts calls of these into the code. */
 void *holdsup_there(const void *p, size_t size) {
   __CPROVER_assert(__CPROVER_r_ok(p, size), "a pointer that leads nowhere is used to make another address, or a reference");
   return (void *)p;
 }
+/* A pointer whose value counts. CBMC never uses an address again and never lets two variables touch, so it would decide what no compiler promises. */
+#pragma CPROVER check push
+#pragma CPROVER check disable "pointer-primitive"
+void *holdsup_alive(const void *p) {
+  __CPROVER_assert(p == 0 || __CPROVER_r_ok(p, 0), "a pointer is compared although its memory is gone, by `free`, `realloc` or the end of a block or function. New memory can have the same address");
+  return (void *)p;
+}
+static int holdsup_touch(const void *p, const void *q) { return __CPROVER_POINTER_OFFSET(p) == __CPROVER_OBJECT_SIZE(p) && __CPROVER_POINTER_OFFSET(q) == 0; }
+int holdsup_same(const void *p, const void *q) {
+  holdsup_alive(p);
+  holdsup_alive(q);
+  __CPROVER_assert(p == 0 || q == 0 || __CPROVER_same_object(p, q) || !(holdsup_touch(p, q) || holdsup_touch(q, p)),
+    "a pointer just past the end of one variable is compared with the start of another one, which can be the same address");
+  return p == q;
+}
+#pragma CPROVER check pop
 long holdsup_index(long i, size_t items) {
   __CPROVER_assert(0 <= i && (size_t)i < items, "the address of an item outside of its array");
   return i;

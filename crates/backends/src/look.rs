@@ -161,6 +161,15 @@ pub fn unclear(file: String, line: u32, what: &str) -> Refused {
 }
 
 impl Unit {
+    pub fn tree(&self) -> &Json {
+        &self.ast
+    }
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn own(&self) -> &Path {
+        &self.own
+    }
     pub fn names(&self) -> Names {
         Names::of(&self.ast)
     }
@@ -275,6 +284,14 @@ fn same_size(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
+/// Text for what CBMC reads: the line of the user's code, counted from the first one, the place in it, and the expression that this belongs to.
+pub struct Insertion {
+    pub line: usize,
+    pub at: usize,
+    pub text: String,
+    pub within: Option<(usize, usize)>,
+}
+
 /// All units of one proof, and what is in them by name.
 pub struct Look<'a> {
     cpp: bool,
@@ -353,6 +370,23 @@ impl<'a> Look<'a> {
             });
         }
         Look { cpp, units, key, lines, functions, globals, types, builtin, effects, bytes, scopes, any_std, misread, large }
+    }
+
+    /// The names of what is in the program, without what is inside of functions, and whether the user's files declare it.
+    pub fn declared(&self) -> BTreeMap<&'a str, bool> {
+        let mut out: BTreeMap<&str, bool> = LIBRARY.iter().chain(MODELS).map(|n| (*n, false)).collect();
+        for (i, u) in self.units.iter().enumerate() {
+            let mut add = |d: &'a Json| *out.entry(name(d)).or_default() |= at(&self.lines[i], start(d)).is_some();
+            each(&u.ast, &mut |d| {
+                // In C, `struct node` and `node` are two things.
+                if ["FunctionDecl", "CXXMethodDecl", "FieldDecl", "EnumConstantDecl", "TypedefDecl", "TypeAliasDecl"].contains(&kind(d)) || self.cpp && kind(d) == "CXXRecordDecl" {
+                    add(d);
+                }
+            });
+            each_top(&u.ast, &mut |d| if d["kind"] == "VarDecl" { add(d) });
+        }
+        out.remove("");
+        out
     }
 
     /// Whether everything that this contract reaches is on the lists.
@@ -473,42 +507,52 @@ impl<'a> Look<'a> {
             && !self.globals[n].iter().any(|o| o.0 == i && o.1["storageClass"] == "extern" && o.1["mangledName"] == linked)
     }
 
-    /// Text to put into what CBMC reads, so that it checks more. Each with the line of the user's code, counted from the first one, and the place in it.
-    pub fn checks(&self, unit: usize) -> Result<Vec<(usize, usize, String)>, Refused> {
-        let mut out: Vec<(usize, usize, String)> = Vec::new();
+    /// Text to put into what CBMC reads, so that it checks more.
+    pub fn checks(&self, unit: usize) -> Result<Vec<Insertion>, Refused> {
+        let mut out: Vec<Insertion> = Vec::new();
         let lines = &self.lines[unit];
-        let mut add = |offset: usize, text: String, first: bool| {
+        let mut add = |offset: usize, text: String, first: bool, within: Option<&Json>| {
             let Some(i) = lines.partition_point(|l| l.start <= offset).checked_sub(1).filter(|i| offset <= lines[*i].start + lines[*i].text.len()) else { return false };
-            let new = (i, offset - lines[i].start, text);
+            let (from, end) = (lines[i].start, lines[i].start + lines[i].text.len());
+            let within = within.map(span).filter(|(a, b)| from <= *a && a < b && *b <= end).map(|(a, b)| (a - from, b - from));
+            let new = Insertion { line: i, at: offset - from, text, within };
             // What belongs around the others at the same place comes first at a start and last at an end.
-            let at = out.partition_point(|o| (o.0, o.1) < (new.0, new.1) || !first && (o.0, o.1) == (new.0, new.1));
+            let at = out.partition_point(|o| (o.line, o.at) < (new.line, new.at) || !first && (o.line, o.at) == (new.line, new.at));
             out.insert(at, new);
             true
         };
         // Several of them can start with the same `const`.
         let own: BTreeSet<usize> = self.globals.values().flatten().filter(|d| d.0 == unit && at(lines, start(d.1)).is_some() && !name(d.1).contains(self.key) && self.own(**d)).map(|d| span(d.1).0).collect();
         for from in own {
-            if !add(from, "static ".into(), true) {
+            if !add(from, "static ".into(), true, None) {
                 let l = at(lines, from);
                 return Err(Refused { file: l.map_or(String::new(), |l| l.file.clone()), line: l.map_or(0, |l| l.line), reason: "a constant is written over places that holdsup can't follow".into() });
             }
         }
+        let mut once = BTreeSet::new();
         for (i, d) in self.functions.values().flatten().filter(|(i, d)| *i == unit && has_body(d)) {
             let Some(line) = at(&self.lines[*i], start(d)) else { continue };
             let body = kids(d).find(|k| k["kind"] == "CompoundStmt").unwrap_or(&Json::Null);
             let stop = |reason: &str| Err(Refused { file: line.file.clone(), line: line.line, reason: reason.into() });
             let contract = name(d).starts_with(self.key);
             // From the outside to the inside, as what comes later.
-            let mut wrap: Vec<(&Json, String, String)> = Vec::new();
+            let mut wrap: Vec<(&Json, String, String, Option<&Json>)> = Vec::new();
             let mut fixed = Vec::new();
             each(d, &mut |n| if constant_here(n, self.cpp) { fixed.push(span(n)) });
             each(d, &mut |n| {
+                if !fixed.iter().any(|(a, b)| (*a..*b).contains(&start(n))) {
+                    self.values(n, &mut wrap);
+                    // Elsewhere, `each_formed` finds them.
+                    if let Some(Formed { of, items: Some(items) }) = into_array(n, true).filter(|_| contract) {
+                        wrap.push((of, "holdsup_index((".into(), format!("), {items}ul)"), Some(n)));
+                    }
+                }
                 // CBMC divides two constants by itself, and can be one bit off, as in `1 / 0.49999999999999994`. So it must not know one of them.
                 if let Some((by, t)) = divides(n).filter(|_| !contract && !fixed.iter().any(|(a, b)| (*a..*b).contains(&start(n)))) {
-                    wrap.push((by, format!("holdsup_{t}(("), "))".to_owned()));
+                    wrap.push((by, format!("holdsup_{t}(("), "))".to_owned(), None));
                 }
                 if let (false, Some((name, which))) = (contract, self.memory(*i, n)) {
-                    wrap.push((name, format!("holdsup_{which}_"), String::new()));
+                    wrap.push((name, format!("holdsup_{which}_"), String::new(), None));
                 }
                 if !self.cpp {
                     return;
@@ -517,26 +561,34 @@ impl<'a> Look<'a> {
                 let compared = n["kind"] == "BinaryOperator" && ["<", "<=", ">", ">="].contains(&n["opcode"].as_str().unwrap_or(""));
                 if compared || n["castKind"] == "IntegralCast" {
                     let own = |e: &Json| self.enum_type(ty(e)).and_then(|d| self.own_type(d)).filter(|t| t != "int");
-                    wrap.extend(kids(n).filter_map(|e| Some((e, format!("({})(", own(e)?), ")".to_owned()))));
+                    wrap.extend(kids(n).filter_map(|e| Some((e, format!("({})(", own(e)?), ")".to_owned(), None))));
                 }
                 if n["castKind"] == "IntegralCast" && self.is_enum(ty(n)) {
                     // What isn't supported is refused where a contract gets to it.
                     if let (Ok((own, end)), Some(e)) = (self.from_number(ty(n)), kids(n).last()) {
                         let fits = core(e)["kind"] == "IntegerLiteral" && core(e)["value"].as_str().and_then(|v| v.parse::<u64>().ok()).is_some_and(|v| v < end);
                         if !fits {
-                            wrap.push(if own.is_empty() { (e, "holdsup_enum((".to_owned(), format!("), {end}ul)")) } else { (e, format!("({own})("), ")".to_owned()) });
+                            wrap.push(if own.is_empty() { (e, "holdsup_enum((".to_owned(), format!("), {end}ul)"), None) } else { (e, format!("({own})("), ")".to_owned(), None) });
                         }
                     }
                 }
                 // CBMC takes the type of the last side for the whole. `Walk` refuses that in contracts.
                 let to = ty(n).trim_start_matches("const ");
                 if !contract && n["kind"] == "ConditionalOperator" && NUMBERS.contains(&to) {
-                    wrap.extend(kids(n).skip(1).filter(|s| converts(s)).map(|s| (s, format!("(({to})("), "))".to_owned())));
+                    wrap.extend(kids(n).skip(1).filter(|s| converts(s)).map(|s| (s, format!("(({to})("), "))".to_owned(), None)));
                 }
             });
-            for (e, before, after) in wrap {
+            for (e, before, after, within) in wrap {
                 let (a, b) = span(e);
-                if !(add(b, after, true) && add(a, before, false)) {
+                // clang lists a default argument again at each call, and a method of a class in a function twice.
+                if !once.insert((a, b, before.clone())) {
+                    continue;
+                }
+                // Where a line comes from would get lost in the comment.
+                if before.starts_with("*/") && within.and_then(|n| kids(n).next()).is_some_and(|p| self.units[*i].text.get(span(p).1..a).is_none_or(|t| t.contains('#'))) {
+                    return stop("a comparison of pointers is written over places that holdsup can't follow");
+                }
+                if !(add(b, after, true, within) && add(a, before, false, within)) {
                     return stop("a conversion is written over places that holdsup can't follow");
                 }
             }
@@ -559,9 +611,9 @@ impl<'a> Look<'a> {
                 // CBMC's C++ doesn't find arrays in `__typeof__`.
                 let to = if self.cpp { ty(f.of).to_owned() } else { format!("__typeof__({text})") };
                 let ok = match f.items {
-                    Some(n) => add(b, format!("), {n}ul)"), true) && add(a, "holdsup_index((".into(), false),
-                    None if kind(f.of) == "ArraySubscriptExpr" => add(b, format!("), sizeof({text}))))"), true) && add(a, format!("(*(({to} *)holdsup_there(&("), false),
-                    None => add(b, format!("), sizeof(*({text}))))"), true) && add(a, format!("(({to})holdsup_there(("), false),
+                    Some(n) => add(b, format!("), {n}ul)"), true, None) && add(a, "holdsup_index((".into(), false, None),
+                    None if kind(f.of) == "ArraySubscriptExpr" => add(b, format!("), sizeof({to}))))"), true, None) && add(a, format!("(*(({to} *)holdsup_there(&("), false, None),
+                    None => add(b, format!("), sizeof(*({text}))))"), true, None) && add(a, format!("(({to})holdsup_there(("), false, None),
                 };
                 if !ok {
                     return stop("the address of a part of something is written over places that holdsup can't follow");
@@ -569,7 +621,7 @@ impl<'a> Look<'a> {
             }
             if !open.is_empty() {
                 let (a, b) = span(body);
-                if kind(d) == "CXXConstructorDecl" || !(add(a + 1, format!(" {open}{{ {close}"), true) && add(b - 1, " }".into(), false)) {
+                if kind(d) == "CXXConstructorDecl" || !(add(a + 1, format!(" {open}{{ {close}"), true, None) && add(b - 1, " }".into(), false, None)) {
                     return stop("the address of a parameter, is not supported here. Copy it into a variable first");
                 }
             }
@@ -577,12 +629,27 @@ impl<'a> Look<'a> {
         Ok(out)
     }
 
+    /// What checks the pointers whose value counts here, see `holdsup_alive` in `models.c`.
+    fn values(&self, n: &'a Json, wrap: &mut Vec<(&'a Json, String, String, Option<&'a Json>)>) {
+        for e in tested(n, self.cpp) {
+            wrap.push((e, "holdsup_alive((".into(), "))".into(), Some(if kind(n).ends_with("Stmt") { e } else { n })));
+        }
+        // CBMC does the same for `<` and `-`.
+        if let Some((p, q)) = compared(n) {
+            wrap.push((p, "(holdsup_same((".into(), "), /*".into(), Some(n)));
+            wrap.push((q, "*/ (".into(), format!(")) {} 0)", if n["opcode"] == "==" { "!=" } else { "==" }), Some(n)));
+        }
+    }
+
     /// The name of the function in a call of `memcpy`, `memmove` or `memset`, and which one of those in `models.c` CBMC gets for it. The one with
-    /// the plain name is right for everything, but slow.
+    /// the plain name is right for everything, but slow. For `malloc` and the like it is the one that looks at the size.
     fn memory(&self, unit: usize, call: &'a Json) -> Option<(&'a Json, String)> {
-        let f = callee(call).filter(|f| call["kind"] == "CallExpr" && ["memcpy", "memmove", "memset"].contains(f))?;
+        let f = callee(call).filter(|f| call["kind"] == "CallExpr" && ["memcpy", "memmove", "memset", "malloc", "calloc", "realloc"].contains(f))?;
         let name = core(kids(call).next()?);
         let (a, b) = span(name);
+        if f.ends_with("alloc") {
+            return Some((name, "sized".into()));
+        }
         let args: Vec<&Json> = kids(call).skip(1).collect();
         let &[to, from, length] = &args[..] else { return None };
         if self.units[unit].text.get(a..b) != Some(f) {
@@ -640,16 +707,62 @@ impl<'a> Look<'a> {
             || self.types.get(t).is_some_and(|ds| ds.iter().all(|d| ["TypedefDecl", "TypeAliasDecl"].contains(&kind(d.1)) && self.small(ty(d.1))))
     }
 
+    /// The functions that CBMC may mean with a name such as `shop::Row::at(this,unsigned_long_int)`.
+    fn called(&self, function: &str) -> Option<&Vec<(usize, &'a Json)>> {
+        let f = function.split('(').next().unwrap_or(function);
+        let f = f.rsplit("::").next().unwrap_or(f);
+        let contract = f.strip_prefix("holdsup_").filter(|f| f.starts_with("contract_")).map(|f| format!("{}{f}", self.key));
+        self.functions.get(contract.as_deref().unwrap_or(f))
+    }
+
     /// Whether every `-` in the functions of this name is between two pointers. CBMC takes a negative result for an overflow there.
     pub fn only_distances(&self, function: &str) -> bool {
+        let Some(functions) = self.called(function) else { return false };
         let mut other = false;
-        for (_, d) in self.functions.get(function).into_iter().flatten() {
+        for (_, d) in functions {
             each(d, &mut |n| {
                 let op = n["opcode"].as_str().unwrap_or("");
                 other |= op == "-=" || op == "--" || op == "-" && !(n["kind"] == "BinaryOperator" && kids(n).all(|k| ty(k).ends_with('*')));
             });
         }
         !other
+    }
+
+    /// Whether a conversion that CBMC complains about, such as `(signed long int)(n + 1)`, may be the one that it makes for `p + n` or `p[n]`. There, a
+    /// number that doesn't fit is undefined behaviour. In a cast it is fine. CBMC mentions equal ones only once, so its line doesn't tell them
+    /// apart: only the names in it do. Without a function, it is about the first values of variables, or in C++ also about those of members in a
+    /// constructor, or about default arguments.
+    pub fn offset(&self, function: Option<&str>, conversion: &str) -> bool {
+        let (mut any, mut near, mut names) = (false, BTreeSet::new(), BTreeSet::new());
+        let named = |n: &'a Json| [name(&n["referencedDecl"]), if ["VarDecl", "ParmVarDecl", "MemberExpr"].contains(&kind(n)) { name(n) } else { "" }];
+        let mut read = |i: usize, d: &'a Json| each(d, &mut |n| {
+            names.extend(named(n));
+            let moves = n["kind"] == "ArraySubscriptExpr" || ["+", "-", "+=", "-="].contains(&n["opcode"].as_str().unwrap_or(""));
+            let points = |e: &Json| ty(e).contains(['*', '[']);
+            if moves && kids(n).any(points) {
+                for e in kids(n).filter(|e| !points(e)) {
+                    let (a, b) = span(e);
+                    any = true;
+                    each(e, &mut |n| near.extend(named(n)));
+                    near.extend(text::tokens(self.units[i].text.get(a..b).unwrap_or("")).into_iter().map(|t| t.1));
+                }
+            }
+        });
+        match function {
+            Some(f) => match self.called(f) {
+                Some(ds) => ds.iter().for_each(|(i, d)| read(*i, d)),
+                None => return true,
+            },
+            None => {
+                let lasts = |n: &Json| n["storageClass"] == "static" || self.globals.get(name(n)).is_some_and(|ds| ds.iter().any(|d| std::ptr::eq(d.1, n)));
+                self.units.iter().enumerate().for_each(|(i, u)| each(&u.ast, &mut |n| if ["CXXCtorInitializer", "ParmVarDecl"].contains(&kind(n)) || n["kind"] == "VarDecl" && lasts(n) { read(i, n) }));
+            }
+        }
+        // CBMC gives names of its own to results of calls and the like.
+        let own = |w: &str| w.starts_with("tmp") || w.starts_with("return_value");
+        let words = text::tokens(conversion);
+        let tag = |i: usize| i > 0 && ["struct", "union", "enum"].contains(&words[i - 1].1);
+        any && !words.iter().enumerate().any(|(i, (_, w))| names.contains(w) && !near.contains(w) && !own(w) && !tag(i))
     }
 
     fn is_enum(&self, t: &str) -> bool {
@@ -714,6 +827,47 @@ struct Formed<'a> {
     items: Option<u64>,
 }
 
+/// Whether a type is a pointer to a function, such as `int (*)(void (**)(int))`, and not one to such a pointer.
+fn to_function(t: &str) -> bool {
+    let Some((_, mut t)) = t.split_once("(*") else { return false };
+    loop {
+        t = t.trim_start().trim_start_matches("const").trim_start();
+        match t.strip_prefix("(*") {
+            // What a function returns stands around it.
+            Some(inner) => t = inner,
+            None => return t.strip_prefix(')').is_some_and(|t| t.trim_start().starts_with('(')),
+        }
+    }
+}
+/// A pointer to something else than a function, which always stays where it is.
+fn to_data(e: &Json) -> bool {
+    ty(e).contains('*') && !to_function(ty(e))
+}
+fn nowhere(e: &Json) -> bool {
+    ["IntegerLiteral", "GNUNullExpr", "CXXNullPtrLiteralExpr"].contains(&kind(core(e)))
+}
+/// The two pointers that this compares.
+fn compared(n: &Json) -> Option<(&Json, &Json)> {
+    let both = n["kind"] == "BinaryOperator" && ["==", "!="].contains(&n["opcode"].as_str().unwrap_or(""));
+    let (p, q) = (kids(n).next()?, kids(n).nth(1)?);
+    (both && to_data(p) && to_data(q) && !nowhere(p) && !nowhere(q)).then_some((p, q))
+}
+/// The pointers that this asks for being null.
+fn tested(n: &Json, cpp: bool) -> Vec<&Json> {
+    let op = n["opcode"].as_str().unwrap_or("");
+    let all: Vec<&Json> = match kind(n) {
+        "BinaryOperator" if ["==", "!="].contains(&op) && kids(n).any(nowhere) => kids(n).collect(),
+        "BinaryOperator" if ["&&", "||"].contains(&op) => kids(n).collect(),
+        "UnaryOperator" if op == "!" => kids(n).collect(),
+        "IfStmt" | "WhileStmt" | "ConditionalOperator" if !cpp => kids(n).take(1).collect(),
+        "DoStmt" if !cpp => kids(n).last().into_iter().collect(),
+        "ForStmt" if !cpp => kids(n).nth(2).into_iter().collect(),
+        _ if n["castKind"] == "PointerToBoolean" => kids(n).collect(),
+        _ => vec![],
+    };
+    all.into_iter().filter(|e| to_data(e) && !nowhere(e)).collect()
+}
+
 /// Whether a number is written in the code, so that CBMC knows it too.
 fn written(n: &Json) -> bool {
     let n = core(n);
@@ -725,9 +879,9 @@ fn written(n: &Json) -> bool {
     }
 }
 
-/// An index into an array of known length that something leads to, instead of a variable that has it. CBMC only checks there that the address is
-/// inside of the whole variable or memory, and not of the array.
-fn into_array(n: &Json) -> Option<Formed<'_>> {
+/// An index into an array of known length. CBMC only checks that the address is inside of the whole variable or memory if something leads to the
+/// array, not the lower end if it is a part of something, and nothing in `table[i](x)` with a constant table. `own` counts variables, too.
+fn into_array(n: &Json, own: bool) -> Option<Formed<'_>> {
     fn led_to(e: &Json) -> bool {
         let e = bare(e);
         let first = kids(e).next();
@@ -740,7 +894,7 @@ fn into_array(n: &Json) -> Option<Formed<'_>> {
     }
     let mut all = Vec::new();
     let array = kids(n).next().map(bare).filter(|b| n["kind"] == "ArraySubscriptExpr" && b["castKind"] == "ArrayToPointerDecay").and_then(|b| kids(b).next());
-    if array.is_some_and(led_to) {
+    if array.is_some_and(|a| own || led_to(a)) {
         formed(n, false, &mut all);
     }
     let index = kids(n).nth(1)?;
@@ -754,7 +908,7 @@ fn formed<'a>(e: &'a Json, last: bool, out: &mut Vec<Formed<'a>>) {
     match kind(e) {
         "MemberExpr" if e["isArrow"] == true => pointer(first, out),
         "MemberExpr" => formed(first, false, out),
-        "UnaryOperator" if e["opcode"] == "*" && !ty(e).contains('(') => pointer(first, out),
+        "UnaryOperator" if e["opcode"] == "*" && (!ty(e).contains('(') || ty(e).contains("(*")) => pointer(first, out),
         "UnaryOperator" | "CompoundAssignOperator" => {}
         "ArraySubscriptExpr" => {
             let (base, index) = (bare(first), kids(e).nth(1));
@@ -762,6 +916,8 @@ fn formed<'a>(e: &'a Json, last: bool, out: &mut Vec<Formed<'a>>) {
                 let array = kids(base).next().map_or(&Json::Null, bare);
                 let size = ty(array).split('[').nth(1).and_then(|n| n.split(']').next()?.parse::<u64>().ok());
                 let fits = |n: u64| index.map(core).filter(|i| kind(i) == "IntegerLiteral").and_then(|i| i["value"].as_str()?.parse::<u64>().ok()).is_some_and(|i| i < n);
+                // Behind a part of something comes the next part, and CBMC wouldn't notice if that is used.
+                let last = last && kind(array) == "DeclRefExpr" && !ty(&array["referencedDecl"]).contains('&');
                 if let (Some(n), Some(of)) = (size.map(|n| n + u64::from(last)), index) {
                     if !fits(n) {
                         out.push(Formed { of, items: Some(n) });
@@ -795,10 +951,12 @@ fn pointer<'a>(p: &'a Json, out: &mut Vec<Formed<'a>>) {
 
 /// The same for a whole function, from the outside to the inside. Without what has to be constant.
 fn each_formed<'a>(n: &'a Json, around: Option<&Json>, cpp: bool, out: &mut Vec<Formed<'a>>) {
-    if n["kind"] == "UnaryExprOrTypeTraitExpr" || fixed_start(n, cpp) {
+    if n["kind"] == "UnaryExprOrTypeTraitExpr" || constant_here(n, cpp) {
         return;
     }
-    for f in addresses(n, around).into_iter().chain(into_array(n)) {
+    // The one past the end is fine in `&xs[4]`, and `addresses` has looked at that.
+    let address = around.is_some_and(|p| p["opcode"] == "&");
+    for f in addresses(n, around).into_iter().chain(into_array(n, !address)) {
         if !out.iter().any(|o| std::ptr::eq(o.of, f.of)) {
             out.push(f);
         }
@@ -822,19 +980,45 @@ fn divides(n: &Json) -> Option<(&Json, &str)> {
     ["float", "double"].contains(&t).then_some((by, t))
 }
 
+/// `(*&table[i])(x)`, `(&xs[i])[0]` and `(&xs[i])->n` need the item itself, and CBMC doesn't always check that.
+fn used_at_once(around: Option<&Json>) -> bool {
+    around.is_some_and(|p| p["opcode"] == "*" && p["kind"] == "UnaryOperator" || p["kind"] == "ArraySubscriptExpr" || p["isArrow"] == true)
+}
+
 /// What a node itself makes an address of.
 fn addresses<'a>(n: &'a Json, around: Option<&Json>) -> Vec<Formed<'a>> {
     let mut out = Vec::new();
     let e = kids(n).next();
     match (kind(n), e) {
         // `&*p` is only `p`.
-        ("UnaryOperator", Some(e)) if n["opcode"] == "&" && !(kind(bare(e)) == "UnaryOperator" && bare(e)["opcode"] == "*") => formed(e, true, &mut out),
+        ("UnaryOperator", Some(e)) if n["opcode"] == "&" && !(kind(bare(e)) == "UnaryOperator" && bare(e)["opcode"] == "*") => formed(e, !used_at_once(around), &mut out),
         ("ImplicitCastExpr", Some(e)) if n["castKind"] == "ArrayToPointerDecay" && !around.is_some_and(|p| kind(p) == "ArraySubscriptExpr") => formed(e, false, &mut out),
         ("CXXMemberCallExpr", Some(f)) => formed(f, false, &mut out),
+        // CBMC doesn't check `(*(table + i))(x)` either.
+        ("CallExpr", Some(f)) if callee(n).is_none() => {
+            let mut f = core(f);
+            if let Some(p) = kids(f).next().filter(|p| f["opcode"] == "*" && to_function(ty(p))) {
+                f = core(p);
+            }
+            formed(f, false, &mut out);
+            out.retain(|f| f.items.is_none() && kind(f.of) != "ArraySubscriptExpr");
+        }
         _ => {}
     }
     kids(n).filter(|k| binds(n, k)).for_each(|k| formed(k, false, &mut out));
     out
+}
+
+/// Whether nothing constant can be changed after this conversion. A new `const` below the first pointer needs one at each level above it.
+fn keeps_const(from: &str, to: &str) -> bool {
+    let levels = |t: &str| t.split('*').map(|l| l.split(' ').any(|w| w == "const")).collect::<Vec<_>>();
+    let (from, to) = (levels(from), levels(to));
+    let mut above = true;
+    from.len() != to.len() || from.iter().zip(&to).rev().skip(1).all(|(f, t)| {
+        let fine = f == t || *t && above;
+        above &= *t;
+        fine
+    })
 }
 
 struct Walk<'a, 'l> {
@@ -1015,7 +1199,7 @@ impl<'a> Walk<'a, '_> {
         self.l.functions[n].iter().flat_map(|f| kids(f.1)).filter(|p| p["kind"] == "ParmVarDecl").try_for_each(|p| self.default_value(p))?;
         let e = self.l.effects.of(n);
         let has = |a: &str| self.l.functions[n].iter().any(|f| kids(f.1).any(|k| k["kind"] == a));
-        if (has("PureAttr") || has("ConstAttr")) && e.writes_anything() || has("ConstAttr") && e.reads_anything() {
+        if (has("PureAttr") || has("ConstAttr")) && (e.writes_anything() || e.allocates) || has("ConstAttr") && e.reads_anything() {
             return Err(format!("`{n}` is marked as `pure` or `const` but uses memory in a way that this doesn't allow"));
         }
         Ok(())
@@ -1081,7 +1265,7 @@ impl<'a> Walk<'a, '_> {
             if (self.contract || constant) && !addresses(n, Some(self.parent())).is_empty() && !self.stack.iter().any(|p| p["kind"] == "UnaryExprOrTypeTraitExpr") {
                 return no(format!("an address like this one {}", if self.contract { "in a contract, other than of a whole variable or of an item with a number. Make it in a function of its own" } else { "outside of functions" }));
             }
-            if self.contract && into_array(n).is_some() && !self.stack.iter().any(|p| p["kind"] == "UnaryExprOrTypeTraitExpr") {
+            if self.contract && into_array(n, false).is_some() && !self.stack.iter().any(|p| p["kind"] == "UnaryExprOrTypeTraitExpr") {
                 return no("an index that is not a number, or is too large, for an array that a pointer or a reference leads to, in a contract. Do that in a function of its own");
             }
             if self.l.cpp && addresses(n, Some(self.parent())).iter().any(row) {
@@ -1278,6 +1462,10 @@ impl<'a> Walk<'a, '_> {
     fn expression(&mut self, n: &'a Json, k: &str) -> Checked {
         let t = ty(n);
         let op = n["opcode"].as_str().unwrap_or("");
+        let before = !self.stack.iter().any(|p| ["CompoundStmt", "CXXCtorInitializer"].contains(&kind(p))) || self.stack.iter().any(|p| constant_here(p, self.l.cpp));
+        if before && (compared(n).is_some() || !tested(n, self.l.cpp).is_empty()) {
+            return no("a comparison of pointers that is worked out before the program starts, or in a default argument");
+        }
         match k {
             "BinaryOperator" | "CompoundAssignOperator" => {
                 if !BINARY.contains(&if k == "CompoundAssignOperator" { op.trim_end_matches('=') } else { op }) {
@@ -1304,12 +1492,13 @@ impl<'a> Walk<'a, '_> {
                     self.steps(t);
                 }
                 self.a_type(n["computeLHSType"]["qualType"].as_str().unwrap_or("int"), false)?;
-                let points = |x: &&Json| ty(x).ends_with('*') && !["IntegerLiteral", "GNUNullExpr", "CXXNullPtrLiteralExpr"].contains(&kind(core(x)));
-                if ["==", "!="].contains(&op) && kids(n).filter(points).count() == 2 {
-                    if kids(n).any(|x| kind(core(x)) == "StringLiteral") {
+                if let Some((p, q)) = compared(n) {
+                    if [p, q].iter().any(|x| kind(core(x)) == "StringLiteral") {
                         return Err("this asks where a text is, not what it says, and compilers may put it anywhere. Use `strcmp`".into());
                     }
-                    self.note("no pointer to one variable or text is compared with one to another text, or with one just past the end of another variable");
+                    if [p, q].iter().any(|x| pointee(&self.l.whole_type(ty(x))).is_none_or(|t| byte(&t.0))) {
+                        self.note("no pointer to a text such as \"abc\" is compared with one to another such text");
+                    }
                 }
             }
             "UnaryOperator" => {
@@ -1485,11 +1674,18 @@ impl<'a> Walk<'a, '_> {
                 if pointees.iter().any(|p| self.l.odd_enum(p)) {
                     return no(format!("`{f}` with an enum that has a type of its own"));
                 }
+                if f != "memcmp" && pointees.first().is_some_and(|p| self.fixed_part(p, 0)) {
+                    return Err(format!("`{f}` over something with a `const` member, and the prover doesn't notice when a constant is changed"));
+                }
                 let zero = callee(n) == Some("memset") && args.get(1).is_some_and(|v| core(v)["value"] == "0");
                 let same = f != "memcmp" && pointees.len() == 2 && pointees[0] == pointees[1];
                 if !zero && !same && pointees.iter().any(|p| self.fragile(p)) {
                     return Err(format!("`{f}` with single bytes of a `bool`, a pointer, an enum, a `float` or `double`, or a struct with gaps is not supported, because not every byte there means something"));
                 }
+            }
+            // `checks` puts the one that looks at the size there.
+            f @ ("malloc" | "calloc" | "realloc") if self.contract || self.source(core(kids(n).next().unwrap_or(&Json::Null))) != f => {
+                return no(if self.contract { format!("`{f}` in a contract. Call it in a function of its own") } else { format!("`{f}` with anything else than its name, such as `std::{f}`. Write `{f}`") });
             }
             "__builtin_add_overflow" | "__builtin_sub_overflow" | "__builtin_mul_overflow" => {
                 let to = args.get(2).and_then(|a| pointee(ty(a))).unwrap_or_default().0;
@@ -1538,12 +1734,29 @@ impl<'a> Walk<'a, '_> {
         let mut sizes = BTreeSet::new();
         !self.sizes(t, 0, &mut sizes) || sizes.len() > 1
     }
-    /// Whether a union has only whole numbers. A pointer or a `bool` can't have all values, and the bits of a NaN can be anything.
+    /// Whether a union has only whole numbers. A pointer or a `bool` can't have all values, and the bits of a NaN and the gaps of a struct can be anything.
     fn whole_numbers(&self, record: &Json) -> bool {
         kids(record).all(|k| match kind(k) {
-            "FieldDecl" if !ty(k).contains(" at ") => self.sizes(ty(k), 0, &mut BTreeSet::new()),
-            "RecordDecl" => self.whole_numbers(k),
+            "FieldDecl" if !ty(k).contains(" at ") => !self.fragile(ty(k)),
+            "RecordDecl" if k["tagUsed"] == "union" => self.whole_numbers(k),
+            "RecordDecl" => {
+                let mut sizes = BTreeSet::new();
+                kids(k).filter(|f| f["kind"] == "FieldDecl").all(|f| self.sizes(ty(f), 0, &mut sizes)) && sizes.len() < 2
+            }
             _ => true,
+        })
+    }
+    /// Whether a struct has a member that is a constant or a reference.
+    fn fixed_part(&self, t: &str, depth: u32) -> bool {
+        let t = self.l.whole_type(t.split('[').next().unwrap_or(t));
+        let n = t.rsplit([' ', ':']).next().unwrap_or("");
+        let whole = |n: &str| self.l.types.get(n).into_iter().flatten().filter(|d| kids(d.1).any(|f| f["kind"] == "FieldDecl")).collect::<Vec<_>>();
+        let mut all = whole(n);
+        if all.is_empty() && self.l.types.contains_key(n) {
+            all = whole(""); // One of those without a name
+        }
+        depth < 9 && !t.contains('*') && all.into_iter().any(|d| {
+            kids(d.1).any(|f| f["kind"] == "FieldDecl" && (self.l.whole_type(ty(f)).starts_with("const ") || ty(f).trim_end().ends_with("const") || ty(f).contains('&') || self.fixed_part(ty(f), depth + 1)))
         })
     }
     /// The sizes of the whole numbers in a type. False if it has something else.
@@ -1641,12 +1854,15 @@ impl<'a> Walk<'a, '_> {
             return Ok(());
         }
         let (from, to) = (self.l.whole_type(from), self.l.whole_type(to));
-        let consts = |t: &str| t.matches("const").count();
-        let strip = |t: &str| t.replace("const", "").split_whitespace().collect::<Vec<_>>().join(" ").replace(" *", "*");
+        let words = |t: &str| text::tokens(t).into_iter().map(|(_, w)| w.to_owned()).collect::<Vec<_>>();
+        let consts = |t: &str| words(t).iter().filter(|w| *w == "const").count();
+        let strip = |t: &str| words(t).into_iter().filter(|w| w != "const").collect::<Vec<_>>().join(" ").replace(" *", "*");
         if from.contains("(*") || to.contains("(*") {
             // Pointers to functions and to whole arrays
             let fresh = to.contains(") [") && matches!(callee(core(e)), Some("malloc" | "calloc"));
-            let same = strip(&from) == strip(&to) && consts(&from) <= consts(&to);
+            // A table with functions can become one that nobody changes. Any other `const` could be in the middle of the type.
+            let bare = |t: &str| t.replace(' ', "").replace("(*const*", "(**");
+            let same = strip(&from) == strip(&to) && consts(&from) <= consts(&to) && (consts(&from) == consts(&to) || to.matches('*').count() == 1 || bare(&from) == bare(&to));
             return if same || fresh { Ok(()) } else { no(format!("a pointer of the type `{from}` as one of the type `{to}`")) };
         }
         let (Some((a, constant)), Some((b, still))) = (pointee(&from), pointee(&to)) else { return Ok(()) };
@@ -1659,12 +1875,22 @@ impl<'a> Walk<'a, '_> {
                 "this drops a `const`, and the prover doesn't notice when a constant is changed".to_owned()
             });
         }
+        // A reference is one more way to get there.
+        let place = |t: &str| if n["valueCategory"] != "prvalue" { format!("{t} *") } else { t.to_owned() };
+        if callee(user) != Some("free") && !keeps_const(&place(&from), &place(&to)) {
+            return Err("this puts a `const` into the middle of a type, or takes one out, as in `(const int **)&p`. Then a pointer without `const` can get to a constant, and the prover doesn't notice when that is changed. `const int *const *` works in C++, and a pointer of the right type everywhere".into());
+        }
+        // What a `void *` becomes again has to be the same with each `const`.
+        let strip = |t: &str| if t.contains('*') && [&from, &to].iter().any(|t| t.starts_with("void") || t.starts_with("const void")) { t.trim().replace(" *", "*") } else { strip(t) };
         let (a, b) = (strip(&a), strip(&b));
         if a != b && a != "void" && callee(user) != Some("free") {
             self.steps.insert(a.clone());
         }
         if a == b || same_size(&a, &b) || library && b == "void" {
             return Ok(());
+        }
+        if !still && a != "void" && byte(&b) && self.fixed_part(&a, 0) {
+            return Err(format!("this makes single bytes of a `{a}`, which has a `const` member, and the prover doesn't notice when a constant is changed"));
         }
         if b == "void" {
             self.to_void.push(a);

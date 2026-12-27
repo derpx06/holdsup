@@ -4,15 +4,17 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// Functions that make a text. A text is a list of its bytes there, and otherwise only one of the strings that somebody wrote down, which is
-// far easier to prove. So each contract is read without texts first, and again with them if something needs that.
+// Functions that make a text, or take any at all. A text is a list of its bytes there, and otherwise only one of the strings that somebody
+// wrote down, which is far easier to prove. So each contract is read without texts first, and again with them if something needs that.
 //
 // The limits and most of the functions are those of frontends/typescript/src/texts.js. A text that gets longer than its limit meets the
 // capacity limit of `push`, so it is never cut off. Each round of a loop does 8 bytes, so that 16 rounds are enough for all of them.
@@ -27,7 +29,10 @@ var (
 	tRune = &T{k: kInt, bits: 32, signed: true}
 )
 
-const needsTexts = "building a string is not supported here"
+const (
+	onlyASCII  = "holdsup only knows what this does with ASCII here, because the other letters depend on the version of Unicode, and some of them can get here. For a string without them, the range is `holdsup.Texts{Max: 20, Last: '\\x7f'}`"
+	needsTexts = "building a string is not supported here"
+)
 
 // wantTexts stops the translation of a contract that is read without texts.
 func (b *body) wantTexts(at ast.Node) {
@@ -143,6 +148,8 @@ func (lw *lowerer) textFunction(from ast.Node, what, s string) (params []any, re
 		}
 	}
 	size := E{"len": xs}
+	let := func(name string, t any, from E) E { return E{"let": name, "type": t, "value": from} }
+	set := func(name string, e E) E { return E{"set": name, "value": e} }
 	begin := func(t any, from E) E { return E{"let": "out", "type": t, "value": from} }
 	push := func(e E) []E { return []E{{"push": "out", "value": e}} }
 	done := E{"return": out}
@@ -152,8 +159,20 @@ func (lw *lowerer) textFunction(from ast.Node, what, s string) (params []any, re
 		delete(e, "sure") // which is only for the code around it
 		return e
 	}
+	// units is each, but only for the bytes where something starts. `wide` says how many bytes it has, and they are left out after that.
+	units := func(wide func(i E) E, do func(i, wide E) []E) []E {
+		rest := variable("rest")
+		return append([]E{let("rest", count, integer(1))}, each(size, func(i E) []E {
+			first := append([]E{set("rest", wide(i))}, do(i, rest)...)
+			return []E{set("rest", sub(rest, integer(1))), when(le(rest, integer(0)), first...)}
+		})...)
+	}
+	letters := func(do func(i, wide E) []E) []E {
+		return units(func(i E) E { return inner("width", xs, i) }, do)
+	}
+	known := func(i E) E { return cond(here(xs, s, i), integer(len(s)), integer(1)) }
+	list := &T{k: kSlice, of: tText}
 	result = text
-	const ascii = "holdsup only knows what this does with ASCII here, but this text can have other characters in it"
 	switch what {
 	case "digits":
 		// A whole number in base 10 or 16, with a `-` in front of a negative one.
@@ -244,7 +263,7 @@ func (lw *lowerer) textFunction(from ast.Node, what, s string) (params []any, re
 	case "ascii":
 		// `xs`, if that has nothing but ASCII in it.
 		take("xs", text)
-		code = append(each(size, func(i E) []E { return []E{when(lt(integer(127), at(xs, i)), E{"gap": ascii})} }), answer(xs)...)
+		code = append(each(size, func(i E) []E { return []E{when(lt(integer(127), at(xs, i)), E{"gap": onlyASCII})} }), answer(xs)...)
 	case "lower", "upper", "swap":
 		// Each byte becomes another one, or stays. `swap` puts the second byte of `s` where the first one is.
 		take("xs", text)
@@ -274,18 +293,17 @@ func (lw *lowerer) textFunction(from ast.Node, what, s string) (params []any, re
 	case "trim":
 		// Without the bytes of `s` at both ends, or at the start only, or at the end only.
 		take("xs", text, "start", truth, "end", truth)
-		in := func(c E) E {
-			test := no
-			for k := range len(s) {
-				test = or(test, op("int.eq", c, integer(int(s[k]))))
-			}
-			return test
-		}
 		// The first byte that stays, and the place behind the last one.
 		code = []E{{"let": "lo", "type": count, "value": size}, {"let": "hi", "type": count, "value": integer(0)}}
 		code = append(code, each(size, func(i E) []E {
-			return []E{when(not(in(at(xs, i))), when(lt(i, lo), E{"set": "lo", "value": i}), E{"set": "hi", "value": add(i, integer(1))})}
+			return []E{when(not(oneOfThese(at(xs, i), s)), when(lt(i, lo), E{"set": "lo", "value": i}), E{"set": "hi", "value": add(i, integer(1))})}
 		})...)
+		if s == "" {
+			// Without white space, as Go sees it.
+			code = append(code[:2], units(func(i E) E { return inner("space", xs, i) }, func(i, wide E) []E {
+				return []E{when(le(wide, integer(0)), when(lt(i, lo), E{"set": "lo", "value": i}), E{"set": "hi", "value": add(i, integer(1))})}
+			})...)
+		}
 		code = append(code, when(not(variable("start")), E{"set": "lo", "value": integer(0)}), when(not(variable("end")), E{"set": "hi", "value": size}))
 		code = append(code, answer(cond(lt(lo, hi), inner("part", xs, lo, hi), lw.written("")))...)
 	case "join":
@@ -294,35 +312,213 @@ func (lw *lowerer) textFunction(from ast.Node, what, s string) (params []any, re
 		code = append(append([]E{begin(text, lw.written(""))}, each(size, func(i E) []E {
 			return []E{when(lt(integer(0), i), E{"set": "out", "value": inner("concat", out, ys)}), {"set": "out", "value": inner("concat", out, at(xs, i))}}
 		})...), done)
-	case "bytes", "runes":
+	case "findLast":
+		take("xs", text)
+		result = count
+		code = append([]E{let("n", count, integer(-1))}, each(sub(add(size, integer(1)), integer(len(s))), func(i E) []E { return []E{when(here(xs, s, i), set("n", i))} })...)
+		code = append(code, answer(n)...)
+	case "search":
+		// The same for a text that isn't known.
+		take("xs", text, "ys", text)
+		result = count
+		code = append(each(sub(add(size, integer(1)), E{"len": ys}), func(i E) []E { return []E{when(inner("stands", xs, ys, i), answer(i)...)} }), answer(integer(-1))...)
+	case "findAny":
+		// The first byte that is one of those in `s`, or -1.
+		take("xs", text)
+		result = count
+		code = append(each(size, func(i E) []E { return []E{when(oneOfThese(at(xs, i), s), answer(i)...)} }), answer(integer(-1))...)
+	case "count":
+		// How often `s` stands in `xs`, which isn't empty.
+		take("xs", text)
+		result = count
+		code = append([]E{let("n", count, integer(0))}, units(known, func(i, _ E) []E {
+			return []E{when(here(xs, s, i), set("n", add(n, integer(1))))}
+		})...)
+		code = append(code, answer(n)...)
+	case "split", "fields":
+		// What stands between each `s`, which isn't empty, or between white space.
+		take("xs", text)
+		result = lw.vir(list)
+		word := variable("word")
+		cut := []E{{"push": "out", "value": word}, set("word", lw.written(""))}
+		add := func(i E) E { return E{"push": "word", "value": at(xs, i)} }
+		code = []E{begin(result, lw.array(list)), let("word", text, lw.written(""))}
+		if what == "split" {
+			code = append(append(code, units(known, func(i, _ E) []E {
+				return []E{{"if": here(xs, s, i), "then": cut, "else": []E{add(i)}}}
+			})...), cut[0], done)
+			break
+		}
+		some := lt(integer(0), E{"len": word})
+		code = append(code, units(func(i E) E { return inner("space", xs, i) }, func(i, wide E) []E {
+			return []E{{"if": lt(integer(0), wide), "then": []E{when(some, cut...)}, "else": []E{add(i)}}}
+		})...)
+		code = append(code, when(some, cut...), done)
+	case "width":
+		// How many bytes the character at i has. A byte that is not part of one counts as one, and `rune` gives U+FFFD for it.
+		take("xs", text, "i", count)
+		result = count
+		c, next := at(xs, i), at(xs, add(i, integer(1)))
+		more := func(n int) E {
+			tests := []E{lt(add(i, integer(n)), size)}
+			for k := 1; k <= n; k++ {
+				tests = append(tests, between(at(xs, add(i, integer(k))), 0x80, 0xBF))
+			}
+			return and(tests[0], all(tests[1:]))
+		}
+		// The second byte has narrower limits after four of the first ones: no longer form than needed, no surrogates, and nothing above U+10FFFF.
+		limits := func(first, lo, hi byte) E {
+			return or(not(op("int.eq", c, integer(int(first)))), between(next, lo, hi))
+		}
+		code = []E{
+			when(lt(c, integer(0xC2)), answer(integer(1))...),
+			when(lt(c, integer(0xE0)), answer(cond(more(1), integer(2), integer(1)))...),
+			when(lt(c, integer(0xF0)), answer(cond(and(more(2), and(limits(0xE0, 0xA0, 0xBF), limits(0xED, 0x80, 0x9F))), integer(3), integer(1)))...),
+			when(lt(c, integer(0xF5)), answer(cond(and(more(3), and(limits(0xF0, 0x90, 0xBF), limits(0xF4, 0x80, 0x8F))), integer(4), integer(1)))...),
+			{"return": integer(1)},
+		}
+	case "rune":
+		// The character at i, which has so many bytes.
+		take("xs", text, "i", count, "wide", count)
+		result = count
+		wide := variable("wide")
+		code = []E{when(op("int.eq", wide, integer(1)), answer(cond(lt(at(xs, i), integer(0x80)), at(xs, i), integer(utf8.RuneError)))...)}
+		for k, first := range []int{0xC0, 0xE0, 0xF0} {
+			value := sub(at(xs, i), integer(first))
+			for j := range k + 1 {
+				value = add(op("int.mul", value, integer(64)), sub(at(xs, add(i, integer(j+1))), integer(0x80)))
+			}
+			code = append(code, when(op("int.eq", wide, integer(k+2)), answer(value)...))
+		}
+		code = append(code, answer(integer(utf8.RuneError))...)
+	case "space":
+		// How many bytes the white space at i has, or 0. Its characters are those of unicode.IsSpace.
+		take("xs", text, "i", count)
+		result = count
+		code = []E{when(lt(at(xs, i), integer(0x80)), answer(cond(oneOfThese(at(xs, i), "\t\n\v\f\r "), integer(1), integer(0)))...)}
+		for _, r := range wideSpaces {
+			code = append(code, when(here(xs, string(r), i), answer(integer(utf8.RuneLen(r)))...))
+		}
+		code = append(code, answer(integer(0))...)
+	case "runeCount", "valid":
+		take("xs", text)
+		if what == "valid" {
+			result = truth
+			code = letters(func(i, wide E) []E {
+				return []E{when(and(op("int.eq", wide, integer(1)), le(integer(0x80), at(xs, i))), answer(no)...)}
+			})
+			code = append(code, answer(yes)...)
+			break
+		}
+		result = count
+		code = append([]E{let("n", count, integer(0))}, letters(func(_, _ E) []E { return []E{set("n", add(n, integer(1)))} })...)
+		code = append(code, answer(n)...)
+	case "bytes":
 		take("xs", text)
 		t := &T{k: kSlice, of: tByte}
-		if what == "runes" {
-			t.of = tRune
-		}
 		result = lw.vir(t)
-		code = append(append([]E{begin(result, lw.array(t))}, each(size, func(i E) []E { return push(fromInt(at(xs, i), t.of)) })...), done)
-	case "ofBytes", "ofRunes":
-		t := &T{k: kSlice, of: tByte}
-		if what == "ofRunes" {
-			t.of = tRune
-		}
-		take("xs", lw.vir(t))
+		code = append(append([]E{begin(result, lw.array(t))}, each(size, func(i E) []E { return push(fromInt(at(xs, i), tByte)) })...), done)
+	case "runes":
+		take("xs", text)
+		t := &T{k: kSlice, of: tRune}
+		result = lw.vir(t)
+		code = append(append([]E{begin(result, lw.array(t))}, letters(func(i, wide E) []E { return push(fromInt(inner("rune", xs, i, wide), tRune)) })...), done)
+	case "ofBytes":
+		take("xs", lw.vir(&T{k: kSlice, of: tByte}))
+		code = append(append([]E{begin(text, lw.written(""))}, each(size, func(i E) []E { return push(op("bv.to_int", at(xs, i))) })...), done)
+	case "ofRunes":
+		take("xs", lw.vir(&T{k: kSlice, of: tRune}))
 		code = append(append([]E{begin(text, lw.written(""))}, each(size, func(i E) []E {
-			c := op("bv.to_int", at(xs, i))
-			if what == "ofRunes" {
-				return append([]E{when(not(between(c, 0, 127)), E{"gap": ascii})}, push(c)...)
-			}
-			return push(c)
+			return encoded(op("bv.to_int", at(xs, i)), func(bytes ...E) (out []E) {
+				for _, c := range bytes {
+					out = append(out, push(c)...)
+				}
+				return
+			})
 		})...), done)
 	case "character":
 		take("n", count)
-		code = []E{when(not(between(n, 0, 127)), E{"gap": ascii})}
-		code = append(code, answer(E{"array": []E{n}, "elem": "int", "max": textMost})...)
+		code = encoded(n, func(bytes ...E) []E { return answer(E{"array": bytes, "elem": "int", "max": textMost}) })
+	case "parse":
+		// A whole number in base 10, as strconv.ParseInt and ParseUint read it. `s` is how many bits it can have, with a `-` if it can be negative.
+		take("xs", text)
+		digits, signed := strings.CutPrefix(s, "-")
+		bits, _ := strconv.Atoi(digits)
+		t := &T{k: kInt, bits: 64, signed: signed}
+		result = lw.vir(orError(t))
+		gives := func(v E, err string) []E {
+			return answer(E{"record": []any{[]any{"0", v}, []any{"1", lw.err(err)}}})
+		}
+		power := func(n int) *big.Int { return new(big.Int).Lsh(big.NewInt(1), uint(n)) }
+		number := func(n *big.Int) E { return E{"int": n.String()} }
+		total, minus, sign := variable("total"), variable("minus"), variable("sign")
+		most := new(big.Int).Sub(power(bits), big.NewInt(1))
+		tooLarge := func(n *big.Int) []E { return gives(bigBv(n.String(), t), "error") }
+		var large []E
+		if signed {
+			large = []E{{"if": minus, "then": tooLarge(new(big.Int).Neg(power(bits - 1))), "else": tooLarge(new(big.Int).Sub(power(bits-1), big.NewInt(1)))}}
+		} else {
+			large = tooLarge(most)
+		}
+		is := func(c byte) E {
+			return and(E{"bool": signed}, and(lt(integer(0), size), op("int.eq", at(xs, integer(0)), integer(int(c)))))
+		}
+		code = []E{let("total", count, integer(0)), let("minus", truth, is('-')), let("sign", truth, or(minus, is('+')))}
+		code = append(code, when(le(size, cond(sign, integer(1), integer(0))), gives(bv(0, t), "error")...))
+		// A number that is too large counts before what comes behind it.
+		code = append(code, each(size, func(i E) []E {
+			c := at(xs, i)
+			return []E{when(not(and(sign, op("int.eq", i, integer(0)))),
+				when(not(between(c, '0', '9')), gives(bv(0, t), "error")...),
+				set("total", add(op("int.mul", total, integer(10)), sub(c, integer('0')))),
+				when(lt(number(most), total), large...))}
+		})...)
+		if signed {
+			code = append(code, when(lt(cond(minus, number(power(bits-1)), sub(number(power(bits-1)), integer(1))), total), large...), when(minus, set("total", op("int.neg", total))))
+		}
+		code = append(code, gives(fromWhole(total, t), "nil")...)
 	default:
 		panic("no function for texts is called " + what)
 	}
 	return params, result, code
+}
+
+// wideSpaces are the characters of unicode.IsSpace above ASCII.
+var wideSpaces = []rune("\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
+
+// oneOfThese says whether a number is one of the characters of a text.
+func oneOfThese(c E, s string) E {
+	tests := no
+	for _, r := range s {
+		tests = or(tests, op("int.eq", c, integer(int(r))))
+	}
+	return tests
+}
+
+// encoded gives the bytes of a character to `use`. Whatever is none becomes U+FFFD.
+func encoded(n E, use func(bytes ...E) []E) []E {
+	digit := func(k int) E {
+		return add(integer(0x80), op("int.floormod", op("int.floordiv", n, integer(1<<(6*k))), integer(64)))
+	}
+	first := func(mark, k int) E { return add(integer(mark), op("int.floordiv", n, integer(1<<(6*k)))) }
+	wrong := or(or(lt(n, integer(0)), lt(integer(utf8.MaxRune), n)), and(le(integer(0xD800), n), le(n, integer(0xDFFF))))
+	choice := func(test E, then, otherwise []E) []E { return []E{{"if": test, "then": then, "else": otherwise}} }
+	return choice(wrong, use(integer(0xEF), integer(0xBF), integer(0xBD)),
+		choice(lt(n, integer(0x80)), use(n),
+			choice(lt(n, integer(0x800)), use(first(0xC0, 1), digit(0)),
+				choice(lt(n, integer(0x10000)), use(first(0xE0, 2), digit(1), digit(0)),
+					use(first(0xF0, 3), digit(2), digit(1), digit(0))))))
+}
+
+// orError is the type of the results of strconv.Atoi and the like.
+func orError(t *T) *T { return &T{k: kTuple, fields: []field{{"0", t}, {"1", tError}}} }
+
+// fromWhole is any `int` that fits as a Go integer of 64 bits.
+func fromWhole(n E, t *T) E {
+	half := integer(1 << 32)
+	upper, lower := op("f64.to_int32", op("int.to_f64", op("int.floordiv", n, half))), op("f64.to_uint32", op("int.to_f64", op("int.floormod", n, half)))
+	whole := op("bv.add", op("bv.mul", cast(upper, t), bv(1<<32, t)), cast(lower, t)) // The solver can take these for whole numbers, unlike shifts.
+	return cond(and(le(integer(-1<<31), n), lt(n, integer(1<<31))), fromInt(n, t), whole)
 }
 
 // The rest is about Go code.
@@ -389,10 +585,12 @@ func (b *body) ascii(at ast.Node, x E) E {
 	return b.text(at, "ascii", "", x)
 }
 
-// pad makes a text at least n bytes long, with `by` in front of it or behind it.
+// pad makes a text at least n characters long, with `by` in front of it or behind it.
 func (b *body) pad(at ast.Node, x E, n int, by string, behind bool) E {
 	return b.share(x, func(x E) E {
-		more := b.text(at, "filler", "", x, integer(n), b.written(by))
+		// How many bytes that is.
+		size := add(integer(n), sub(E{"len": x}, b.text(at, "runeCount", "", x)))
+		more := b.text(at, "filler", "", x, size, b.written(by))
 		if behind {
 			return b.glue(at, x, more)
 		}
@@ -467,7 +665,8 @@ func (b *body) format(e *ast.CallExpr, args []ast.Expr, values []value) E {
 		case strings.HasPrefix(how, "0"):
 			zeros, how = true, how[1:]
 		case strings.HasPrefix(how, "+"):
-			plus, how = true, how[1:]
+			// For `%+v`, Go takes the flag as a wish for the names of fields, and no number gets a sign.
+			plus, how = verb != 'v', how[1:]
 		}
 		width := 0
 		if how != "" {
@@ -506,9 +705,6 @@ func (b *body) format(e *ast.CallExpr, args []ast.Expr, values []value) E {
 			}
 		case (verb == 's' || verb == 'v') && kind == kText && !zeros && !plus:
 			text = v.e
-			if width > 0 {
-				text = b.ascii(at, text) // The width counts characters.
-			}
 		case (verb == 't' || verb == 'v') && kind == kBool && !zeros && !plus:
 			text = b.shown(at, v)
 		case verb == 'c' && kind == kInt && !zeros && !plus:
@@ -529,6 +725,9 @@ func (b *body) format(e *ast.CallExpr, args []ast.Expr, values []value) E {
 	return out
 }
 
+// ofUTF8 are the functions of that package that stand for a whole loop here. The others are read from their source.
+var ofUTF8 = map[string]bool{"unicode/utf8.RuneCountInString": true, "unicode/utf8.ValidString": true, "unicode/utf8.DecodeRuneInString": true}
+
 // texts translates the functions of strings, strconv and fmt that make or read a text.
 func (b *body) textLibrary(e *ast.CallExpr, name string) (value, bool) {
 	if id, method := b.writesTo(e); method == "String" || method == "Len" {
@@ -545,11 +744,14 @@ func (b *body) textLibrary(e *ast.CallExpr, name string) (value, bool) {
 	short, _ := strings.CutPrefix(name, "strings.")
 	switch name {
 	case "strconv.Itoa", "strconv.FormatInt", "strconv.FormatUint", "strconv.FormatBool", "fmt.Sprintf", "fmt.Sprint",
-		"strings.HasPrefix", "strings.HasSuffix", "strings.Contains", "strings.Index", "strings.IndexByte", "strings.TrimPrefix", "strings.TrimSuffix",
+		"strings.HasPrefix", "strings.HasSuffix", "strings.Contains", "strings.Index", "strings.LastIndex", "strings.IndexByte", "strings.TrimPrefix", "strings.TrimSuffix",
 		"strings.Repeat", "strings.Join", "strings.ReplaceAll", "strings.ToLower", "strings.ToUpper", "strings.TrimSpace",
-		"strings.Trim", "strings.TrimLeft", "strings.TrimRight":
+		"strings.Trim", "strings.TrimLeft", "strings.TrimRight", "strings.ContainsAny", "strings.IndexAny", "strings.ContainsRune", "strings.IndexRune",
+		"strings.Count", "strings.Split", "strings.Fields", "strings.Cut", "strings.EqualFold", "strconv.Atoi", "strconv.ParseInt", "strconv.ParseUint":
 	default:
-		return value{}, false
+		if !ofUTF8[name] {
+			return value{}, false
+		}
 	}
 	b.wantTexts(e)
 	args := b.values(e, e.Args)
@@ -599,14 +801,114 @@ func (b *body) textLibrary(e *ast.CallExpr, name string) (value, bool) {
 		return asText(b.format(e, e.Args, args)), true
 	case "fmt.Sprint":
 		return asText(b.sprint(e, e.Args, args)), true
+	case "strconv.Atoi":
+		return value{e: b.text(e, "parse", "-64", args[0].e), t: orError(tGoInt)}, true
+	case "strconv.ParseInt", "strconv.ParseUint":
+		base, bits := b.info.About(e.Args[1]).Value, b.info.About(e.Args[2]).Value
+		if base == nil || base.ExactString() != "10" || bits == nil || constant.Sign(bits) < 0 || constant.Compare(constant.MakeInt64(64), token.LSS, bits) {
+			b.refuse(e, "`%s` is only supported with base 10 and up to 64 bits, both written out", name)
+		}
+		t, size := tGoInt, bits.ExactString()
+		if size == "0" {
+			size = "64"
+		}
+		if name == "strconv.ParseUint" {
+			t = &T{k: kInt, bits: 64}
+		} else {
+			if size == "1" {
+				b.refuse(e, "`%s` is not supported for a number with 1 bit. Go accepts every negative number there, also `-5`", name)
+			}
+			size = "-" + size
+		}
+		return value{e: b.text(e, "parse", size, args[0].e), t: orError(t)}, true
+	case "unicode/utf8.RuneCountInString":
+		return asInt(b.text(e, "runeCount", "", args[0].e), tGoInt), true
+	case "unicode/utf8.ValidString":
+		return truth(b.text(e, "valid", "", args[0].e))
+	case "unicode/utf8.DecodeRuneInString":
+		return value{t: &T{k: kTuple, fields: []field{{"0", tRune}, {"1", tGoInt}}}, e: all(func(x []E) E {
+			pair := func(r, size E) E {
+				return E{"record": []any{[]any{"0", fromInt(r, tRune)}, []any{"1", fromInt(size, tGoInt)}}}
+			}
+			return cond(op("int.eq", E{"len": x[0]}, integer(0)), pair(integer(utf8.RuneError), integer(0)), b.share(b.text(e, "width", "", x[0], integer(0)), func(wide E) E {
+				return pair(b.text(e, "rune", "", x[0], integer(0), wide), wide)
+			}))
+		})}, true
+	}
+	// place gives the first place of the second text in the first one, or -1.
+	place := func(xs, ys E) E {
+		if s, ok := spelled(ys); ok {
+			return b.text(e, "find", s, xs)
+		}
+		return b.text(e, "search", "", xs, ys)
+	}
+	ascii := func(i int) string {
+		s := known(i)
+		if strings.IndexFunc(s, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+			b.refuse(e.Args[i], "`%s` is only supported for ASCII characters", name)
+		}
+		return s
 	}
 	switch short {
 	case "HasPrefix", "HasSuffix":
 		return truth(b.starts(e, args[0].e, args[1].e, short == "HasSuffix"))
 	case "Contains":
-		return truth(le(integer(0), b.text(e, "find", known(1), args[0].e)))
+		return truth(le(integer(0), place(args[0].e, args[1].e)))
 	case "Index":
-		return asInt(b.text(e, "find", known(1), args[0].e), tGoInt), true
+		return asInt(place(args[0].e, args[1].e), tGoInt), true
+	case "LastIndex":
+		return asInt(b.text(e, "findLast", known(1), args[0].e), tGoInt), true
+	case "ContainsAny":
+		return truth(le(integer(0), b.text(e, "findAny", ascii(1), args[0].e)))
+	case "IndexAny":
+		return asInt(b.text(e, "findAny", ascii(1), args[0].e), tGoInt), true
+	case "ContainsRune", "IndexRune":
+		v := b.info.About(e.Args[1]).Value
+		if v == nil {
+			b.refuse(e.Args[1], "`%s` is only supported with a character that is written out here", name)
+		}
+		// U+FFFD also stands for any broken byte there.
+		r, _ := constant.Int64Val(constant.ToInt(v))
+		if !utf8.ValidRune(rune(r)) || r == utf8.RuneError {
+			b.refuse(e.Args[1], "`%s` is only supported for a valid character other than U+FFFD. `utf8.ValidString` finds broken ones", name)
+		}
+		at := b.text(e, "find", string(rune(r)), args[0].e)
+		if short == "ContainsRune" {
+			return truth(le(integer(0), at))
+		}
+		return asInt(at, tGoInt), true
+	case "Count", "Split":
+		s := known(1)
+		if s == "" {
+			b.refuse(e.Args[1], "`%s` is not supported for an empty text", name)
+		}
+		if short == "Count" {
+			return asInt(b.text(e, "count", s, args[0].e), tGoInt), true
+		}
+		return value{e: b.text(e, "split", s, args[0].e), t: &T{k: kSlice, of: tText}}, true
+	case "Fields":
+		return value{e: b.text(e, "fields", "", args[0].e), t: &T{k: kSlice, of: tText}}, true
+	case "Cut":
+		return value{t: &T{k: kTuple, fields: []field{{"0", tText}, {"1", tText}, {"2", tBool}}}, e: all(func(x []E) E {
+			return b.share(place(x[0], x[1]), func(i E) E {
+				size, cut := E{"len": x[0]}, E{"len": x[1]}
+				if s, ok := spelled(x[1]); ok {
+					cut = integer(len(s))
+				}
+				part := func(lo, hi E) E {
+					e := b.text(e, "part", "", x[0], lo, hi)
+					e["sure"] = true
+					return e
+				}
+				three := func(before, after, found E) E {
+					return E{"record": []any{[]any{"0", before}, []any{"1", after}, []any{"2", found}}}
+				}
+				return cond(lt(i, integer(0)), three(x[0], b.written(""), no), three(part(integer(0), i), part(add(i, cut), size), yes))
+			})
+		})}, true
+	case "EqualFold":
+		lower := func(i int) E { return b.text(e, "lower", "", b.ascii(e, args[i].e)) }
+		return truth(b.sameText(e, lower(0), lower(1)))
 	case "IndexByte":
 		v := b.info.About(e.Args[1]).Value
 		if v == nil {
@@ -652,13 +954,48 @@ func (b *body) textLibrary(e *ast.CallExpr, name string) (value, bool) {
 	case "ToLower", "ToUpper":
 		return asText(b.text(e, strings.ToLower(short[2:]), "", b.ascii(e, args[0].e))), true
 	case "TrimSpace":
-		return asText(b.text(e, "trim", "\t\n\v\f\r ", b.ascii(e, args[0].e), yes, yes)), true
+		return asText(b.text(e, "trim", "", args[0].e, yes, yes)), true
 	}
-	set := known(1)
-	if strings.IndexFunc(set, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
-		b.refuse(e.Args[1], "`%s` is only supported for ASCII characters", name)
+	if known(1) == "" {
+		return args[0], true
 	}
-	return asText(b.text(e, "trim", set, args[0].e, E{"bool": short != "TrimRight"}, E{"bool": short != "TrimLeft"})), true
+	return asText(b.text(e, "trim", ascii(1), args[0].e, E{"bool": short != "TrimRight"}, E{"bool": short != "TrimLeft"})), true
+}
+
+// unicode translates the functions of that package. holdsup knows all white space, and the letters and digits of ASCII.
+func (b *body) unicode(e *ast.CallExpr, name string) value {
+	if !slices.Contains([]string{"IsSpace", "IsDigit", "IsNumber", "IsLetter", "IsUpper", "IsLower", "ToUpper", "ToLower"}, name) {
+		b.refuse(e, "`unicode.%s` is not supported", name)
+	}
+	to := strings.HasPrefix(name, "To")
+	t := tBool
+	if to {
+		t = tRune
+	}
+	return value{t: t, e: b.share(b.expr(e.Args[0]).int(), func(c E) E {
+		upper, lower, digit := between(c, 'A', 'Z'), between(c, 'a', 'z'), between(c, '0', '9')
+		var is E
+		switch name {
+		case "IsSpace":
+			return oneOfThese(c, "\t\n\v\f\r "+string(wideSpaces))
+		case "IsDigit", "IsNumber":
+			is = digit
+		case "IsLetter":
+			is = or(upper, lower)
+		case "IsUpper":
+			is = upper
+		case "IsLower":
+			is = lower
+		case "ToUpper":
+			is = cond(lower, sub(c, integer(32)), c)
+		case "ToLower":
+			is = cond(upper, add(c, integer(32)), c)
+		}
+		if to {
+			is = fromInt(is, t)
+		}
+		return cond(lt(c, integer(utf8.RuneSelf)), is, E{"gap": onlyASCII, "type": b.vir(t)})
+	})}
 }
 
 // builder says whether a variable is a strings.Builder. It becomes the text that it has so far. Go refuses to write to a copy of one, so

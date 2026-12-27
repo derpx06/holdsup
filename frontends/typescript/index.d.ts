@@ -20,6 +20,11 @@ export function boolean(): Domain<boolean>;
 export function oneOf<const S extends string>(...values: S[]): Domain<S>;
 /** Exactly this. For the field that says which kind of object it is, as in `object({ ok: oneOf(true), value: number() })`. */
 export function oneOf<const V extends number | boolean>(value: V): Domain<V>;
+/**
+ * Every string with a length from `min` (0 if left out) to `max`, as `.length` counts it: in UTF-16 units, so a character above U+FFFF, such as "😀", counts as 2, and
+ * halves of such characters are included. With `first` and `last`, only the units from the one to the other: `texts({ max: 20, first: " ", last: "~" })`.
+ */
+export function texts(size: { min?: number; max: number; first?: string; last?: string }): Domain<string>;
 /** Arrays with a length from `min` (0 if left out) to `max`. A proof says nothing about longer ones. */
 export function array<D extends Domain<any>>(item: D, size: { min?: number; max: number }): Domain<Value<D>[]>;
 export function tuple<const D extends readonly Domain<any>[]>(...items: D): Domain<{ -readonly [K in keyof D]: Value<D[K]> }>;

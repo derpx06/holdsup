@@ -25,7 +25,6 @@ from inner import (
     shares_through_two,
     sorted_by_itself,
     sorts_by_nan,
-    sorts_by_text,
     value_of_append,
 )
 
@@ -78,7 +77,5 @@ contract(ends_early_by_hand, inputs={"xs": lists(ints(0, 5), min=1, max=3)}, ens
 contract(sorted_by_itself, inputs={"xs": lists(ints(0, 5), min=1, max=3)}, ensures={"is itself": lambda result: result == result})
 
 contract(sorts_by_nan, inputs={"xs": lists(floats(), max=2)}, ensures={"is itself": lambda result: result == result})
-
-contract(sorts_by_text, inputs={"xs": lists(ints(0, 5), min=1, max=3)}, ensures={"is itself": lambda result: result == result})
 
 contract(method_of_none, inputs={"xs": lists(ints(0, 5), max=1)}, ensures={"is itself": lambda result: result == result})

@@ -1,6 +1,5 @@
 // Runs the real functions for the checker. One JSON object per line each way; see protocol/PROTOCOL.md.
 
-import { createInterface } from "node:readline";
 import { realpathSync, writeSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -20,12 +19,13 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 
 // The translation relies on what these do, so the project may not replace them. Nothing of the project has run yet.
 const iterator = Object.getPrototypeOf([][Symbol.iterator]());
+const characters = Object.getPrototypeOf(""[Symbol.iterator]());
 const builtins = Object.entries({
   "": globalThis, Math, Number, Object, BigInt, Array, String, JSON, "Object.prototype": Object.prototype, "Array.prototype": Array.prototype, "Number.prototype": Number.prototype,
   "BigInt.prototype": BigInt.prototype, "Boolean.prototype": Boolean.prototype, "String.prototype": String.prototype, "Function.prototype": Function.prototype, "Error.prototype": Error.prototype,
-  "the iterator of arrays": iterator, "Iterator.prototype": Object.getPrototypeOf(iterator),
+  "the iterator of arrays": iterator, "the iterator of strings": characters, "Iterator.prototype": Object.getPrototypeOf(iterator),
 });
-const USED = new Set(["Math", "Number", "Object", "BigInt", "Array", "Boolean", "String", "JSON", "Symbol", "isNaN", "isFinite", "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError"]);
+const USED = new Set(["Math", "Number", "Object", "BigInt", "Array", "Boolean", "String", "JSON", "Symbol", "isNaN", "isFinite", "parseInt", "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError"]);
 /** What every built-in holds and inherits, by name. This and the comparison use nothing that the project can have replaced by then. */
 const { ownKeys, getOwnPropertyDescriptor, getPrototypeOf } = Reflect;
 const { is } = Object;
@@ -100,6 +100,8 @@ function decode(d, j) {
       return typeof j === "string" ? (j === "-0" ? -0 : Number(j)) : j;
     case "bigint":
       return BigInt(j);
+    case "texts":
+      return String.fromCharCode(...j);
     case "array":
       return j.map((x) => decode(d.item, x));
     case "tuple":
@@ -134,6 +136,8 @@ function could(d, j) {
       return typeof j === "boolean";
     case "oneOf":
       return d.values.some((v) => nameOf(v) === j);
+    case "texts":
+      return Array.isArray(j) && j.every((x) => Number.isInteger(x) && x >= 0 && x <= 0xffff);
     case "array":
       return Array.isArray(j) && j.every((x) => could(d.item, x));
     case "tuple":
@@ -177,7 +181,7 @@ function encode(v, t, shown = false) {
   if (t?.k === "only" && is(v, t.value)) return nameOf(v);
   if (t?.k === "union") {
     const kind = t.variants.find((r) => has(v, r[1]));
-    if (kind) return { variant: kind[0], value: encode(v, kind[1], shown) };
+    if (kind) return shown ? encode(v, kind[1], shown) : { variant: kind[0], value: encode(v, kind[1], shown) };
   }
   switch (typeof v) {
     case "number":
@@ -332,11 +336,17 @@ function call({ contract, inputs }) {
   }
   const returned = encode(result, results[contract]);
   const answers = Object.entries(c.spec.ensures).map(([n, r]) => [n, answer(r, structuredClone(result), fresh())]);
-  const unsure = answers.filter(([, a]) => typeof a !== "boolean").map(([n]) => n);
+  // The rules get copies, so they can't know whether the result is one of the inputs, or shares a part with them. If a rule gives another answer
+  // for the same values when they do, it asks for that.
+  const shares = ([n]) => {
+    const both = [result, given];
+    return answer(() => c.spec.ensures[n](...structuredClone(both))) !== answer(() => c.spec.ensures[n](...both.map((x) => structuredClone(x))));
+  };
+  const unsure = answers.filter((a) => typeof a[1] !== "boolean" || shares(a)).map(([n]) => n);
   return { allowed, returned, shown: encode(result, results[contract], true), rules: Object.fromEntries(answers.map(([n, a]) => [n, a === true])), unsure };
 }
 
-for await (const line of createInterface({ input: process.stdin })) {
+async function obey(line) {
   const request = JSON.parse(line);
   try {
     if (request.op === "load") {
@@ -350,4 +360,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   } catch (e) {
     reply({ error: e?.stack ?? String(e) });
   }
+}
+
+// `node:readline` would also end a line at U+2028 and U+2029, which can stand in JSON as they are.
+let rest = "";
+for await (const chunk of process.stdin.setEncoding("utf8")) {
+  const lines = (rest + chunk).split("\n");
+  rest = lines.pop();
+  for (const line of lines) await obey(line);
 }

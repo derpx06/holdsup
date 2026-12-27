@@ -133,6 +133,8 @@ string\(append\(\[]byte
 string\(\[]rune\(
 string\(\[]byte\(
 string\(rune\(
+rune\(m%0x120000\)
+(min|max)\([^,]*(d|s|c|"[^"]*")\)*, 
 labels\[
 codes\[
 changes\[
@@ -146,6 +148,40 @@ surround\(
 ^for i := range len\(
 slices\.IndexFunc\(
 ^v[0-9]+f := \[]func\(\) int
+, d string, 
+^d = (odd|real)\(d\)$
+^d = edge\(d\)$
+^d = few\(d\)$
+^for i, r := range (d|(odd|edge)\(d\)) \{
+0x7fe\+k
+0x10fffd\+k
+"(922337203685477580|1844674407370955161)" \+ nearly
+utf8\.RuneCountInString\(
+utf8\.ValidString\(
+utf8\.DecodeRuneInString\(
+utf8\.DecodeLastRuneInString\(
+utf8\.Rune(Start|Len)\(
+strings\.(Contains|Index)Any\(
+strings\.(Contains|Index)Rune\(
+strings\.(Contains|Index)\([^"]*, [a-z(]
+strings\.Count\(
+strings\.LastIndex\(
+strings\.Cut\(
+strings\.EqualFold\(
+strings\.Fields\(
+strings\.Split\(
+strconv\.Atoi\(
+\(nearly\(d\)
+strconv\.Parse.*\(atLimit\(n\)
+strings\.Count\(few\(d\), "a(a|ba)"\)
+utf8\.ValidString\(odd\(d\[:min
+strconv\.ParseInt\(.*, 10, (0|8|64)\)
+strconv\.ParseUint\(.*, 10, (16|64)\)
+len\(\[]rune\(
+unicode\.Is(Digit|Letter|Upper|Lower)\(
+unicode\.IsSpace\(
+unicode\..*\(rune\(edges\[
+unicode\.To(Upper|Lower)\(
 KINDS
 rm made
 # Every run is a new project, so its cache goes away with it.
@@ -175,6 +211,6 @@ skipped=$(grep -c '"go1\.2[4-6][^ ]* can skip this array' why) || true
 grep -v '"go1\.2[4-6][^ ]* can skip this array' why > rest || true
 mv ./rest ./why
 if grep -v 'is changed in this function and also shared\|replacing a slice and then writing into the old one\|could be called before or after that\|used as a value can'\''t read\|Go leaves open whether a panic' why | cut -c1-300 | grep . >&2; then exit 1; fi
-# In a few functions, a panic can come before a call that may not end.
+# In a few functions, a panic can come before a call that may not end. One that is skipped can also be called by another.
 open=$(grep 'Go leaves open whether a panic' why | grep -c '\$call"') || true
-[ "$open" -le $((1 + ${2:-1100} / 25)) ] && [ "$refused" -le $((shares + open + again + joined + skipped)) ] || { echo "$refused functions can't be read, but only $shares give a slice that changes a second name, and $open leave the order of a panic open" >&2; exit 1; }
+[ "$open" -le $((1 + ${2:-1100} / 25)) ] && [ "$refused" -le $((shares + open + again + joined + skipped * 2)) ] || { echo "$refused functions can't be read, but only $shares give a slice that changes a second name, and $open leave the order of a panic open" >&2; exit 1; }

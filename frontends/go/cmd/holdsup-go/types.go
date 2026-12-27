@@ -103,7 +103,7 @@ func (lw *lowerer) vir(t *T) any {
 	case kString:
 		return E{"union": lw.strings}
 	case kText:
-		return E{"array": E{"elem": "int", "max": textMost}}
+		return E{"array": E{"elem": "int", "max": textMost, "text": "utf-8"}}
 	case kError:
 		return E{"union": units([]string{"nil", "error"})}
 	case kFunc:

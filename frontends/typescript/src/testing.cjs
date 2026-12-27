@@ -5,6 +5,7 @@ const { randomUUID } = require("node:crypto");
 const { existsSync, readFileSync, realpathSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
+const { fileURLToPath } = require("node:url");
 const { others } = require("./loaded.cjs");
 
 function engine() {
@@ -83,7 +84,23 @@ function linkTo(root, file) {
 }
 
 /** Checks contracts and returns one result for each rule, whatever it is. Throws if the check itself could not be done. */
-const results = (paths, settings) => ask(paths, settings).results;
+const results = (paths, settings) => ask(paths, settings, packageOf(caller())).results;
+
+/** The file outside of this one that made the call. The tests can be started anywhere, and another package there can have a `src` too. */
+function caller() {
+  const { prepareStackTrace: before, stackTraceLimit: limit } = Error;
+  try {
+    Error.stackTraceLimit = 100;
+    Error.prepareStackTrace = (_, sites) => sites.map((s) => s.getFileName());
+    const files = new Error().stack.filter(Boolean).map((f) => (f.startsWith("file:") ? fileURLToPath(f) : f));
+    const file = files.find((f) => f !== __filename && path.isAbsolute(f));
+    if (!file) throw new Error("holdsup can't tell which test file calls it, and so in which project. Call it in a function of that file, as in `() => check(\"src\")`");
+    return file;
+  } finally {
+    Error.prepareStackTrace = before;
+    Error.stackTraceLimit = limit;
+  }
+}
 
 /** The same, but throws if a rule is not fine, so that nobody has to look at the results. */
 function check(paths, settings) {
@@ -120,16 +137,23 @@ const LATE = "`checkContracts` never ran, or ran when it was too late to add tes
 /** The folder of the package that a file belongs to. A `package.json` without a name only has settings for its folder. */
 function packageOf(file) {
   for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
-    try {
-      if (JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")).name) return dir;
-    } catch {}
+    const about = path.join(dir, "package.json");
+    if (existsSync(about)) {
+      try {
+        // Some editors on Windows start a file with this mark, which Node.js accepts in a package.json.
+        if (JSON.parse(readFileSync(about, "utf8").replace(/^\uFEFF/, "")).name) return dir;
+      } catch (e) {
+        // The next one above is another package.
+        throw new Error(`can't tell to which package ${file} belongs, because ${about} can't be read: ${e.message}`);
+      }
+    }
     if (dir === path.dirname(dir)) return process.cwd();
   }
 }
 
 /**
  * Declares a group for each contract and a test for each of its rules. `session` is how this test runner finds files, and `root` the folder that
- * paths count from. Gives what has to run again after the tests, because they can replace the code too.
+ * paths count from. Gives what has to run again after the tests, because they can replace the code too, with `bad`: what is not fine.
  */
 function declare({ describe, test, session, root }, paths, settings) {
   const contracts = new Map();
@@ -151,7 +175,7 @@ function declare({ describe, test, session, root }, paths, settings) {
   } catch (e) {
     // Not every runner counts an exception in `describe` as a failure, and the caller may catch it.
     test(DONE, () => fail(e));
-    return () => {};
+    return Object.assign(() => {}, { bad: [{ id: DONE, message: e?.message ?? String(e) }] });
   }
   const same = async () => {
     try {
@@ -170,6 +194,7 @@ function declare({ describe, test, session, root }, paths, settings) {
       }
     });
   }
+  same.bad = [...contracts.values()].flat().filter((r) => !r.ok);
   return same;
 }
 

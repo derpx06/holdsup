@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // `frontend.js ROOT [PATH...]` prints a VIR module for the proof files it finds.
 import module from "node:module";
-import { writeFileSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
 import { getHeapStatistics } from "node:v8";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
@@ -12,7 +12,9 @@ if (isMainThread) {
   new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits }).on("message", (text) => process.stdout.write(text));
 } else {
   const { find, translate } = await import("./contracts.js");
-  const [root, ...paths] = process.argv.slice(2);
+  const [at, ...paths] = process.argv.slice(2);
+  // Files of other packages have their real paths, and what a report calls a file may not depend on the way to the project.
+  const root = realpathSync(at);
   const files = find(root, paths);
   // The runner needs this. Without it, every rule would fail with the same riddle.
   const old = !module.registerHooks && {

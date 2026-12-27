@@ -5,7 +5,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // Texts that holdsup can't work out exactly. All of the rules are true in Go.
@@ -54,32 +53,6 @@ func inBase2(x int) string { return strconv.FormatInt(int64(x), 2) }
 func digits17(x int) string { return strconv.Itoa(x + 10_000_000_000_000_000) }
 
 func otherLetters(x int) string { return strings.ToUpper("é" + strconv.Itoa(x)) }
-
-func paddedLetters(x int) string { return fmt.Sprintf("%6s", "é"+strconv.Itoa(x)) }
-
-func eachLetter(x int) (n int) {
-	for range "é" + strconv.Itoa(x) {
-		n++
-	}
-	return
-}
-
-func asRunes(x int) int { return len([]rune("é" + strconv.Itoa(x))) }
-
-func ofRune(x int) string { return string(rune(x + 200)) }
-
-func split(x int) int { return len(strings.Split(strconv.Itoa(x)+",1", ",")) }
-
-func fields(x int) int { return len(strings.Fields(strconv.Itoa(x) + " 1")) }
-
-func parsed(x int) int {
-	n, _ := strconv.Atoi(strconv.Itoa(x))
-	return n
-}
-
-func contained(x int) bool { return strings.Contains("0123456789", strconv.Itoa(x)) }
-
-func countedRunes(x int) int { return utf8.RuneCountInString(strconv.Itoa(x)) }
 
 func byFunction(x int) string {
 	return strings.Map(func(r rune) rune { return r + 1 }, strconv.Itoa(x))

@@ -12,8 +12,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime/metrics"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -49,7 +53,7 @@ func Serve() {
 		used := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 		for ; ; time.Sleep(10 * time.Millisecond) {
 			if metrics.Read(used); used[0].Value.Uint64() > memoryLimit {
-				fmt.Fprintln(os.Stderr, "the function used more than 1 GB of memory")
+				fmt.Fprintln(os.Stderr, "out of memory: the function used more than 1 GB") // The checker looks for the first words.
 				os.Exit(2)
 			}
 		}
@@ -136,20 +140,19 @@ func answer(all map[string]found, line []byte) (reply map[string]any) {
 	for name, r := range c.spec.Ensures {
 		rules[name] = holds(r, append(append([]reflect.Value{}, results...), inputs()...))
 	}
-	returned := func(texts bool) any {
+	returned := func(as texts) any {
 		switch len(results) {
 		case 0:
 			return nil
 		case 1:
-			return encode(results[0], texts)
+			return encode(results[0], as)
 		}
-		return list(len(results), func(i int) reflect.Value { return results[i] }, texts)
+		return list(len(results), func(i int) reflect.Value { return results[i] }, as)
 	}
-	reply = map[string]any{"allowed": true, "returned": returned(c.entry.Texts), "rules": rules}
 	if c.entry.Texts {
-		reply["shown"] = returned(false)
+		return map[string]any{"allowed": true, "returned": returned(asBytes), "shown": returned(inQuotes), "rules": rules}
 	}
-	return reply
+	return map[string]any{"allowed": true, "returned": returned(asNames), "rules": rules}
 }
 
 // call says why the function failed, if it did. In old modules `panic(nil)` can't be told apart by what recover returns.
@@ -209,7 +212,14 @@ func decode(v reflect.Value, raw json.RawMessage) {
 		check(err)
 		v.SetFloat(x)
 	case reflect.String:
-		v.SetString(text(raw))
+		if raw[0] != '[' {
+			v.SetString(text(raw))
+			break
+		}
+		// Any string at all comes as its bytes, because JSON has no broken characters.
+		var bytes []byte
+		check(json.Unmarshal(raw, &bytes))
+		v.SetString(string(bytes))
 	case reflect.Slice, reflect.Array:
 		var items []json.RawMessage
 		check(json.Unmarshal(raw, &items))
@@ -232,16 +242,50 @@ func decode(v reflect.Value, raw json.RawMessage) {
 	}
 }
 
-func list(n int, at func(int) reflect.Value, texts bool) []any {
+func list(n int, at func(int) reflect.Value, as texts) []any {
 	out := make([]any, n)
 	for i := range out {
-		out[i] = encode(at(i), texts)
+		out[i] = encode(at(i), as)
 	}
 	return out
 }
 
-// encode makes JSON of a value. With `texts`, a string becomes the list of its bytes.
-func encode(v reflect.Value, texts bool) any {
+// texts says what a string in a result becomes.
+type texts int
+
+const (
+	asNames texts = iota
+	asBytes
+	inQuotes // for people
+)
+
+// quoted is a text that can't look like something else, as in crates/engine/src/texts.rs.
+func quoted(s string) string {
+	out := []byte{'"'}
+	for i, r := range s {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		// Marks on the letter before, letters that show nothing, and the scripts from right to left.
+		odd := unicode.IsMark(r) || slices.Contains([]rune{0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0}, r) || 0x590 <= r && r <= 0x8FF ||
+			0xFB1D <= r && r <= 0xFDFF || 0xFE70 <= r && r <= 0xFEFF || 0x10800 <= r && r <= 0x10FFF || 0x1E800 <= r && r <= 0x1EFFF
+		switch {
+		case r == utf8.RuneError && size == 1:
+			out = fmt.Appendf(out, "\\x%02x", s[i])
+		case strings.ContainsRune("\n\r\t\"\\", r):
+			q := strconv.Quote(string(r))
+			out = append(out, q[1:len(q)-1]...)
+		case unicode.IsPrint(r) && !odd:
+			out = utf8.AppendRune(out, r)
+		case r < 0x10000:
+			out = fmt.Appendf(out, "\\u%04x", r)
+		default:
+			out = fmt.Appendf(out, "\\U%08x", r)
+		}
+	}
+	return string(append(out, '"'))
+}
+
+// encode makes JSON of a value.
+func encode(v reflect.Value, as texts) any {
 	switch v.Kind() {
 	case reflect.Bool:
 		return v.Bool()
@@ -269,16 +313,20 @@ func encode(v reflect.Value, texts bool) any {
 			return json.Number(strconv.FormatFloat(x, 'g', -1, 64))
 		}
 	case reflect.String:
-		if s := v.String(); texts {
-			return list(len(s), func(i int) reflect.Value { return reflect.ValueOf(s[i]) }, texts)
+		s := v.String()
+		switch as {
+		case asBytes:
+			return list(len(s), func(i int) reflect.Value { return reflect.ValueOf(s[i]) }, as)
+		case inQuotes:
+			return quoted(s)
 		}
-		return v.String()
+		return s
 	case reflect.Slice, reflect.Array:
-		return list(v.Len(), v.Index, texts)
+		return list(v.Len(), v.Index, as)
 	case reflect.Struct:
 		out := map[string]any{}
 		for i := range v.NumField() {
-			out[v.Type().Field(i).Name] = encode(v.Field(i), texts)
+			out[v.Type().Field(i).Name] = encode(v.Field(i), as)
 		}
 		return out
 	case reflect.Interface:

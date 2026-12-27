@@ -504,8 +504,8 @@ pub fn behind_dyn<'a>(all: &[Reached<'a>], program: &str, aligned: bool) -> Opti
     fn head(t: &str) -> &str {
         t.split('<').next().unwrap_or("")
     }
-    // Not `Box<dyn Price>`, which is a pointer.
-    let has_dyn = |t: &str| t.split_once('<').is_some_and(|(_, inside)| inside.split(", ").any(|t| t.starts_with("dyn ")) || inside.contains("<dyn ")) && !["*", "&", "("].iter().any(|p| t.starts_with(p));
+    // Not `Box<dyn Price>`, which is a pointer. A closure and what is in a list always have a known size.
+    let has_dyn = |t: &str| t.split_once('<').is_some_and(|(_, inside)| inside.split(", ").any(|t| t.starts_with("dyn ")) || inside.contains("<dyn ")) && !["*", "&", "(", "[", "{"].iter().any(|p| t.starts_with(p));
     let is_open = |t: &str| t.starts_with("dyn ") || has_dyn(t) && (!is_own(head(t), ALL) || HOLDS.contains(&head(t).rsplit("::").next().unwrap_or("")));
     all.iter().filter(|r| by.contains_key(r.symbol)).find_map(|r| {
         let types = r.types();
@@ -732,6 +732,14 @@ fn of_pointers(name: &str) -> bool {
     let own_types = name.matches(" {").count() - name.matches(" {closure").count();
     let inside = name.find('<').map_or("", |i| &name[i..]);
     ["*const ", "*mut ", "NonNull<"].iter().any(|p| inside.match_indices(p).any(|(i, _)| !inside[..i].ends_with("<impl "))) || name.matches("fn(").count() > own_types
+}
+
+/// The first use of a `Vec`'s own iterator for items without a size. It counts these by the distance of two addresses, and CBMC only has 48 bits
+/// for that. The iterator of a slice has the number itself. Every other caller could be one of `HARMLESS`, so the first use counts.
+pub fn counts_units<'a>(all: &[Reached<'a>], program: &str) -> Option<&'a str> {
+    let by = callers(program);
+    // `if T::IS_ZST`, with the value for this type filled in.
+    all.iter().find(|r| r.path.starts_with("<std::vec::IntoIter as ") && by.contains_key(r.symbol) && r.body.contains("switchInt(true)")).map(|r| r.name)
 }
 
 /// Which functions mention each function in the program that Kani made, by symbol.

@@ -129,6 +129,13 @@ pub struct Changes {
     tracked: Vec<PathBuf>,
 }
 
+impl Changes {
+    /// All files that git has here.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.tracked.iter()
+    }
+}
+
 pub fn changes(root: &Path, commit: &str) -> Result<Changes, String> {
     let git = |args: &[&str]| git(root, args);
     let top = git(&["rev-parse", "--show-toplevel"])?.pop().ok_or("this is not a git repository")?;
@@ -322,30 +329,74 @@ pub fn describe(p: &Project, root: &Path) -> Map<String, Json> {
     let functions = p.raw["functions"].as_array().map(Vec::as_slice).unwrap_or_default();
     // `source` is there if not all of the rule can be read: the whole text of it and of what it calls. `text` is only the part to show.
     let text = |r: &Json| r.get("source").unwrap_or(&r["text"]).as_str().map(|t| t.replace("\r\n", "\n"));
-    let rule = |r: &Json| json!({"name": r["name"], "text": text(r), "logic": if r.get("source").is_some() { Json::Null } else { logic(functions, r["function"].as_str().unwrap_or("")) }});
-    let rules = |j: &Json| Json::Array(j.as_array().into_iter().flatten().map(rule).collect());
+    let rule = |r: &Json, c: &Json, checked: &[&Json]| {
+        let mut out = json!({"name": r["name"], "text": text(r), "logic": if r.get("source").is_some() { Json::Null } else { logic(functions, r["function"].as_str().unwrap_or(""), c, checked) }});
+        // Values from the code are in the logic as they are now.
+        if let Some(own) = r["own"].as_str() {
+            out["uses"] = json!({"from the code": r["uses"], "in": hash(own.as_bytes())});
+        }
+        out
+    };
     let mut out = Map::new();
     for c in p.raw["contracts"].as_array().into_iter().flatten() {
         let result = functions.iter().find(|f| f["name"] == c["function"]).map_or(Json::Null, |f| f["result"].clone());
+        let checked = checked(functions, c);
+        let rules = |j: &Json| Json::Array(j.as_array().into_iter().flatten().map(|r| rule(r, c, &checked)).collect());
         let trusted = c.get("trusted").cloned().unwrap_or_else(|| json!([]));
         let mut about = json!({
                 "target": c.get("target").unwrap_or(&c["label"]), "inputs": c["inputs"], "result": result,
                 "requires": rules(&c["requires"]), "ensures": rules(&c["ensures"]),
-                "may_fail": if c["may_fail"].is_object() { rule(&c["may_fail"]) } else { Json::Null },
+                "may_fail": if c["may_fail"].is_object() { rule(&c["may_fail"], c, &checked) } else { Json::Null },
                 "unroll": c["unroll"], "timeout_ms": c["timeout_ms"], "trusted": trusted,
         });
+        if let Some(own) = c["own"].as_str() {
+            about["uses"] = json!({"from the code": c["uses"], "in": hash(own.as_bytes())});
+        }
         // In case a frontend doesn't find everything that such a rule uses. It is mostly in the same file.
         let rules = [&about["requires"], &about["ensures"]].into_iter().flat_map(|k| k.as_array().into_iter().flatten()).chain([&about["may_fail"]]);
         if rules.into_iter().any(|r| r.is_object() && r["logic"].is_null()) {
-            about["unread"] = json!(hash(&std::fs::read(root.join(c["file"].as_str().unwrap_or(""))).unwrap_or_default()));
+            // Without comments, if the frontend can say what the file is like then.
+            let text = c["proof"].as_str().map_or_else(|| std::fs::read(root.join(c["file"].as_str().unwrap_or(""))).unwrap_or_default(), |t| t.into());
+            about["unread"] = json!(hash(&text));
         }
         out.insert(c["id"].as_str().unwrap_or("").to_owned(), about);
     }
     out
 }
 
+/// The name of a function without the number that tells apart versions of it for other types: `pay.ts#fee@3:16$2`, `pay.py#fee@3~2`, `pay.go#fee@3.2`.
+fn stem(name: &Json) -> &str {
+    let name = name.as_str().unwrap_or("");
+    let short = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    if short.len() < name.len() { short.strip_suffix(['$', '~', '.']).unwrap_or(name) } else { name }
+}
+
+/// The function that a contract is about. Some contracts have one of their own around it, which fills in the defaults. If it isn't clear
+/// which one that calls, this has none, and then more has to be approved.
+fn checked<'a>(functions: &'a [Json], c: &Json) -> Vec<&'a Json> {
+    let Some(f) = functions.iter().find(|f| f["name"] == c["function"]) else { return vec![] };
+    if !f["name"].as_str().is_some_and(|n| n.ends_with("$call")) {
+        return vec![f];
+    }
+    let mut called = vec![];
+    plain(&f["body"], &mut vec![], &mut called);
+    let label = c["label"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("");
+    let start = format!("{}#{label}@", f["file"].as_str().unwrap_or(""));
+    functions.iter().filter(|g| g["name"].as_str().is_some_and(|n| n.starts_with(&start) && called.iter().any(|c| c == n)) && g["file"] == f["file"] && g["line"] == f["line"]).collect()
+}
+
+/// Whose a function in the logic of a rule is. Nothing stands for the proof file, and for what comes with the language.
+fn whose(f: &Json, c: &Json, checked: &[&Json]) -> Option<&'static str> {
+    let file = f["file"].as_str().unwrap_or("");
+    if checked.iter().any(|g| stem(&g["name"]) == stem(&f["name"]) && g["file"] == f["file"] && g["line"] == f["line"]) {
+        Some("checked")
+    } else {
+        (f["file"] != c["file"] && !file.is_empty() && file != "(built in to Python)" && f["name"].as_str().is_some_and(|n| n.contains('#'))).then_some("code")
+    }
+}
+
 /// A rule and every function it calls, with names, lines and messages taken out. `null` if the frontend refused any of it.
-fn logic(functions: &[Json], rule: &str) -> Json {
+fn logic(functions: &[Json], rule: &str, c: &Json, checked: &[&Json]) -> Json {
     let mut names = vec![rule.to_owned()];
     let mut out = Vec::new();
     while out.len() < names.len() {
@@ -353,7 +404,15 @@ fn logic(functions: &[Json], rule: &str) -> Json {
         let mut vars = Vec::new();
         let params: Vec<Json> = f["params"].as_array().into_iter().flatten().map(|p| json!([variable(&p[0], &mut vars), p[1]])).collect();
         let body = plain(&f["body"], &mut vars, &mut names);
-        out.push(json!({"params": params, "result": f["result"], "body": body}));
+        let mut one = json!({"params": params, "result": f["result"], "body": body});
+        if let Some(from) = whose(f, c, checked) {
+            one["from"] = json!(from);
+            // The values that it takes from the code are in the logic as they are now.
+            if let Some(text) = f["reads"].as_str().filter(|_| from == "code") {
+                one["reads"] = json!(hash(text.as_bytes()));
+            }
+        }
+        out.push(one);
     }
     Json::Array(out)
 }

@@ -67,6 +67,7 @@ impl<'a> Case<'a> {
             file: shown.to_owned(),
             line: c.line,
             input: None,
+            readable: None,
             actual: None,
             failure: None,
             replayed: false,

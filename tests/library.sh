@@ -26,7 +26,8 @@ TMPDIR=${TMPDIR:-$root/.tools/scratch/libs1/tmp}
 export TMPDIR
 mkdir -p "$TMPDIR"
 dir=$(mktemp -d "$TMPDIR/$lang.XXXXXX")
-trap 'rm -rf "$dir"' EXIT
+# On Windows, no file can be removed that a program still has open. That says nothing about what was tested.
+trap 'rm -rf "$dir" || true' EXIT
 mkdir "$dir/bin" "$dir/project" "$dir/project/empty"
 ln -s "$engine" "$dir/bin/holdsup$exe"
 onpath=$(cd "$dir/bin" && pwd)

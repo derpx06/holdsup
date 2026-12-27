@@ -82,10 +82,6 @@ def lower_case(s):
     return s.lower()
 
 
-def one_of_two(s):
-    return s.startswith(("a", "b"))
-
-
 def product_of_floats(xs):
     return math.prod(xs)
 

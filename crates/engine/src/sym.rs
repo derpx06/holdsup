@@ -48,6 +48,8 @@ pub struct Sym<'a> {
     pub failures: Vec<Failure>,
     /// Conditions under which a loop or an array outgrew the model.
     pub limits: Vec<T>,
+    /// How long the lists can get that something is added to, and the texts.
+    pub longest: std::collections::BTreeSet<(bool, usize)>,
     pub gaps: Vec<Gap>,
     unroll: usize,
     /// How many more rounds there may be of loops that are certain to go on, as over the 24 hours of a day. They need no choice, so they are cheap.
@@ -84,7 +86,7 @@ impl<'a> Sym<'a> {
     pub fn new(m: &'a Module, unroll: usize) -> Self {
         let mut pool = Pool::new();
         let path = pool.bool(true);
-        Self { m, pool, path, failures: vec![], limits: vec![], gaps: vec![], turns: HashMap::new(), closely: false, at: 0, unroll, certain: 1000, file: String::new(), line: 0, too_big: false }
+        Self { m, pool, path, failures: vec![], limits: vec![], longest: std::collections::BTreeSet::new(), gaps: vec![], turns: HashMap::new(), closely: false, at: 0, unroll, certain: 1000, file: String::new(), line: 0, too_big: false }
     }
 
     /// Runs `f` from the current path. Afterwards the path is the condition for `f` to have returned.
@@ -165,13 +167,18 @@ impl<'a> Sym<'a> {
             }
             StmtKind::Push(x, e) => {
                 let v = self.eval(e, &mut fr.env);
-                let Type::Array { max, .. } = fr.func.slots[*x].1 else { unreachable!("type-checked") };
+                let Type::Array { elem, max } = &fr.func.slots[*x].1 else { unreachable!("type-checked") };
+                // No other list of a frontend has this type.
+                let (text, max) = (**elem == Type::Int && *max == 128, *max);
                 let V::Array { len, mut elems } = fr.env[*x].clone() else { unreachable!("type-checked") };
                 let cap = self.pool.int(max);
                 let room = self.pool.op(Op::IntLt, &[len, cap], &Type::Bool);
                 let full = self.pool.not(room);
                 let over = self.pool.and(&[self.path, full]);
                 self.limits.push(over);
+                if self.pool.as_bool(over) != Some(false) {
+                    self.longest.insert((text, max));
+                }
                 self.path = self.pool.and(&[self.path, room]);
                 let Range::Int(_, Some(hi)) = self.pool.range(len).clone() else { unreachable!("lengths are bounded") };
                 // One past the longest it can be now.
@@ -596,7 +603,7 @@ impl<'a> Sym<'a> {
             Domain::BvRange { lo, hi, bits, signed } => V::S(self.pool.sym(name, Type::Bv { bits: *bits, signed: *signed }, int(lo, hi))),
             Domain::BoolAny => V::S(self.pool.sym(name, Type::Bool, Range::Bool)),
             Domain::Unit => V::Unit,
-            Domain::Array { elem, min, max } => {
+            Domain::Array { elem, min, max, .. } => {
                 let r = int(&(*min).into(), &(*max).into());
                 let len = if min == max { self.pool.int(*min) } else { self.pool.sym(&format!("{name}.length"), Type::Int, r) };
                 V::Array { len, elems: (0..*max).map(|i| self.input(&format!("{name}[{i}]"), elem)).collect() }
@@ -655,7 +662,7 @@ mod tests {
     fn every_part_of_an_input_is_its_own_unknown() {
         let int = || Domain::IntRange(None, None);
         let d = |fs: Vec<(&str, Domain)>| Domain::Record(fs.into_iter().map(|(n, d)| (n.to_owned(), d)).collect());
-        let list = |min| Domain::Array { elem: Box::new(int()), min, max: 2 };
+        let list = |min| Domain::Array { elem: Box::new(int()), min, max: 2, text: None };
         let maybe = |d| Domain::Option(Box::new(d), None);
         let all = d(vec![
             ("a", d(vec![("b", int()), ("0:b", int())])),

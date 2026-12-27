@@ -111,7 +111,7 @@ const EXPRESSIONS: &[&[&str]] = &[
     &["let_in", "value", "in"],
     &["gap", "type"],
 ];
-const CONTRACT: &[&str] = &["id", "label", "target", "function", "file", "line", "inputs", "requires", "ensures", "may_fail", "unroll", "timeout_ms", "trusted", "here"];
+const CONTRACT: &[&str] = &["id", "label", "target", "function", "file", "line", "inputs", "requires", "ensures", "may_fail", "unroll", "timeout_ms", "trusted", "here", "uses", "own", "proof"];
 
 fn size(v: &Value) -> R<usize> {
     v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| ParseError(format!("expected a count, got {}", brief(v))))
@@ -125,6 +125,15 @@ fn bits64(v: &Value) -> R<u64> {
 }
 fn line_of(v: &Value) -> u32 {
     v.get("line").and_then(Value::as_u64).unwrap_or(0) as u32
+}
+
+/// What a list says about being a text. Proofs don't need it, but messages and the gate do. It only makes sense for a list of whole numbers.
+fn units(v: &Value, whole: bool) -> R<Option<Units>> {
+    let Some(mark) = v.get("text") else { return Ok(None) };
+    match Units::of(mark) {
+        Some(u) if whole => Ok(Some(u)),
+        _ => bad(format!("`text` can only be true, \"utf-16\" or \"utf-8\", and only for a list of integers, in {}", brief(v))),
+    }
 }
 
 pub fn parse_type(v: &Value) -> R<Type> {
@@ -148,7 +157,9 @@ pub fn parse_type(v: &Value) -> R<Type> {
         return Ok(Type::Record(typed_names(fs)?));
     }
     if let Some(a) = v.get("array") {
-        return Ok(Type::Array { elem: Box::new(parse_type(get(a, "elem")?)?), max: size(get(a, "max")?)? });
+        let (elem, max) = (Box::new(parse_type(get(a, "elem")?)?), size(get(a, "max")?)?);
+        units(a, *elem == Type::Int)?;
+        return Ok(Type::Array { elem, max });
     }
     if let Some(o) = v.get("option") {
         return Ok(Type::Option(Box::new(parse_type(o)?)));
@@ -673,7 +684,9 @@ pub fn parse_domain(v: &Value) -> R<Domain> {
     }
     if let Some(d) = v.get("array_of") {
         let (min, max) = (size(get(v, "min")?)?, size(get(v, "max")?)?);
-        return Ok(Domain::Array { elem: Box::new(parse_domain(d)?), min, max });
+        let elem = Box::new(parse_domain(d)?);
+        let text = units(v, matches!(*elem, Domain::IntRange(..)))?;
+        return Ok(Domain::Array { elem, min, max, text });
     }
     if let Some(fs) = v.get("record_of") {
         return Ok(Domain::Record(named(fs)?));
@@ -758,7 +771,7 @@ fn parse(v: &Value, strict: bool) -> R<Module> {
                     function: sig.name.clone(),
                     file: text(get(f, "file")?)?,
                     line: line_of(f),
-                    reason: format!("holdsup translated this function wrongly, which is a bug in holdsup: {}", e.0),
+                    reason: format!("{TRANSLATED_WRONGLY}: {}", e.0),
                 }));
                 vec![]
             }
@@ -966,6 +979,28 @@ mod tests {
             j["contracts"][0]["ensures"] = json!([{"name": "in range", "function": "r", "text": ""}, {"name": other, "function": "r", "text": ""}]);
             assert_eq!(parse_module(&j).is_ok(), fine, "{other}");
         }
+    }
+
+    #[test]
+    fn a_text_is_a_list_of_whole_numbers() {
+        let range = |of: Value, text: Value| parse_domain(&json!({"array_of": of, "min": 0, "max": 3, "text": text}));
+        let whole = json!({"int_range": ["0", "127"]});
+        for (mark, units) in [(json!(true), Units::CodePoints), (json!("utf-16"), Units::Utf16), (json!("utf-8"), Units::Utf8)] {
+            assert!(matches!(range(whole.clone(), mark.clone()), Ok(Domain::Array { text: Some(u), .. }) if u == units));
+            assert!(range(json!({"bool_any": true}), mark.clone()).is_err());
+            assert_eq!(parse_type(&json!({"array": {"elem": "int", "max": 3, "text": mark}})).unwrap(), parse_type(&json!({"array": {"elem": "int", "max": 3}})).unwrap());
+        }
+        assert!(matches!(parse_domain(&json!({"array_of": whole, "min": 0, "max": 3})), Ok(Domain::Array { text: None, .. })));
+        for text in [json!(false), json!(null), json!("true"), json!(1), json!("utf16"), json!("UTF-8"), json!(""), json!(["utf-8"])] {
+            assert!(range(whole.clone(), text.clone()).is_err(), "{text}");
+            assert!(parse_type(&json!({"array": {"elem": "int", "max": 3, "text": text}})).is_err(), "{text}");
+        }
+        for of in [json!({"f64_whole": ["0", "9"]}), json!({"bool_any": true}), json!({"array_of": whole, "min": 0, "max": 3}), json!({"bv_range": ["0", "9"], "bits": 8, "signed": false})] {
+            assert!(range(of.clone(), json!(true)).is_err(), "{of}");
+        }
+        // A type stays the same type.
+        assert_eq!(parse_type(&json!({"array": {"elem": "int", "max": 3, "text": true}})).unwrap(), parse_type(&json!({"array": {"elem": "int", "max": 3}})).unwrap());
+        assert!(parse_type(&json!({"array": {"elem": "f64", "max": 3, "text": true}})).is_err());
     }
 
     /// Otherwise a misspelt `else` would silently mean that there is none.

@@ -7,7 +7,6 @@ contract(common.text_in_a_long_range, inputs={"n": ints()}, ensures={"is itself"
 contract(common.step_from_input, inputs={"n": ints(1, 3)}, ensures={"is itself": lambda result: result == result})
 contract(common.tuple_of_a_list, inputs={"xs": lists(ints(), max=2)}, ensures={"is itself": lambda result: result == result})
 contract(common.lower_case, inputs={"s": one_of("\u0130")}, ensures={"is itself": lambda result: result == result})
-contract(common.one_of_two, inputs={"s": one_of("a", "c")}, ensures={"is itself": lambda result: result == result})
 contract(common.product_of_floats, inputs={"xs": lists(floats(0, 9), min=1, max=2)}, ensures={"is itself": lambda result: result == result})
 contract(common.decorated, inputs={"n": ints(0, 3)}, ensures={"is itself": lambda result: result == result})
 contract(common.from_a_tuple, inputs={"n": ints(0, 3)}, ensures={"is itself": lambda result: result == result})

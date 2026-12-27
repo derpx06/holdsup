@@ -1,5 +1,6 @@
 """`_frontend.py ROOT FILE...` prints a VIR module for the contracts in the proof files. It never runs any of the code."""
 
+import importlib.util
 import sys
 
 # Nothing is left behind, neither here nor in the project.
@@ -74,7 +75,7 @@ def translate(root, files):
             reader.errors.append({"file": project.shown(f), "line": getattr(e, "lineno", None) or 1, "message": str(e) if known else bug(e)})
             continue
         contracts = reader.file(module)
-        manifest.append({"file": f, "path": project.path, "contracts": contracts})
+        manifest.append({"file": f, "path": project.path, "inner": project.inner, "own": project.own(), "contracts": contracts})
     return {
         "module": {"vir": 1, "language": "python", "frontend": "holdsup-python 0.1.0", "functions": [f for f in lw.functions if f["name"] in reader.needed], "contracts": reader.contracts, "refusals": lw.refusals},
         "errors": reader.errors,
@@ -181,6 +182,10 @@ class Reader:
 
         source = lambda node: ast.get_source_segment(self.module.source.decode("utf-8", "replace"), node) or ast.unparse(node)
 
+        def borrowed(node):
+            uses, own = self.project.borrowed(self.module, node)
+            return {"uses": uses, "own": f"{normal(f'({source(node)})')[2:-2]}\n{own}"} if uses else {}
+
         def rule(label, n, node, with_result):
             f = f"{cid}${label}${n}"
             self.check_names(node, types, with_result)
@@ -200,6 +205,7 @@ class Reader:
             self.project.used = {**before, **self.project.used}
             about.setdefault(label, []).append([n, place(node)])
             out = {"name": n, "function": f, "text": " ".join(source(node.body).split())}
+            out.update(borrowed(node))
             # A gap hides what the code there says, and results that the function can't be seen to have are left out of the rule.
             if not read or "gap" in self.parts(f) or with_result and result is not None and (not result or "gap" in self.parts(name)):
                 # The brackets are for a lambda of more than one line.
@@ -218,7 +224,10 @@ class Reader:
         used = set().union(*(self.parts(r) for r in (name, *(r["function"] for r in (*requires, *ensures, *([may_fail] if may_fail else []))))))
         self.needed |= used
         kept = self.kept(self.project.used.values())
+        # For the gate: where it can't read a rule, it compares the proof file, and comments are no part of that.
+        unread = any("source" in r for r in (*requires, *ensures, may_fail) if r)
         return {
+            **({"proof": normal(importlib.util.decode_source(self.project.proof.source))} if unread else {}),
             "id": cid,
             "function": name,
             "label": fn.id if isinstance(fn, ast.Name) else fn.attr,
@@ -232,7 +241,8 @@ class Reader:
             "unroll": self.positive(parts, "unroll", max([16, *(r._longest for r in ranges.values())]), int),
             "timeout_ms": int(self.positive(parts, "timeout", 10, (int, float)) * 1000) or 1,
             "trusted": [*self.classes(types), *self.defaults],
-            "here": [*([ASSERTS] if "assert" in used else []), *kept, *(self.looked() if kept else [])],
+            **borrowed(parts["inputs"]),
+            "here": [*([ASSERTS] if "assert" in used else []), *(f"`{n}` is {self.project.shown(self.project.places[n])} when the program runs, and not {other}" for n, other in self.project.twice.items()), *(f"`{n}` is Python's own when the program runs, not the file of that name beside {self.project.proof.shown}" for n in self.project.own()), *kept, *(self.looked() if kept else [])],
         }
 
     def means(self):
@@ -277,7 +287,8 @@ class Reader:
         if changes.around and not where:
             but.append(f"not in the project around this one, in {shown(changes.around)},")
         unread = {f for f in changes.unread if f.startswith(os.path.join(changes.top, ""))}
-        if left := sorted({*map(shown, {*changes.left, *unread})}):
+        # holdsup's own folder has no code of the project.
+        if left := sorted(x for x in {*map(shown, {*changes.left, *unread})} if ".holdsup" not in x.split("/")):
             but.append(f"not in {', '.join(left[:3])}" + (f" and {len(left) - 3} more" if left[3:] else ""))
         where += ", but " + " and ".join(but).rstrip(",") if but else ""
         return [f"holdsup looked for code that replaces something{where}"] if where else []
@@ -465,7 +476,7 @@ class Reader:
             kind = self.library(call.func) if isinstance(call, ast.Call) else None
         except Refuse as e:
             raise Mistake(node, e.reason)
-        makers = {"ints": holdsup.ints, "floats": holdsup.floats, "bools": holdsup.bools, "one_of": holdsup.one_of, "lists": holdsup.lists, "tuples": holdsup.tuples, "optional": holdsup.optional}
+        makers = {"ints": holdsup.ints, "floats": holdsup.floats, "bools": holdsup.bools, "one_of": holdsup.one_of, "texts": holdsup.texts, "lists": holdsup.lists, "tuples": holdsup.tuples, "optional": holdsup.optional}
         if kind not in (*makers, "record"):
             raise Mistake(node, "use a range from holdsup here, such as `ints(0, 100)`")
         if any(isinstance(a, ast.Starred) for a in call.args) or any(w.arg is None for w in call.keywords):

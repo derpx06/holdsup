@@ -99,6 +99,7 @@ final class Prepare {
         Method m = null;
         for (Method x : Class.forName(f.className, false, loader).getDeclaredMethods())
           if (x.getName().equals(f.method) && x.isAnnotationPresent(Contract.class)) m = x;
+        if (m == null) throw new Wrong(f.line, "the annotation `Contract` of `" + f.method + "` is not the one from holdsup. Write the full name of the other one, and import `holdsup.Contract`");
         if (!Modifier.isStatic(m.getModifiers()) || Modifier.isPrivate(m.getModifiers()) || m.getReturnType() != void.class)
           throw new Wrong(f.line, "the contract `" + f.method + "` must be a static void method that is not private");
         Contract c = m.getAnnotation(Contract.class);

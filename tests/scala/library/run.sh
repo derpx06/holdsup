@@ -120,3 +120,5 @@ expect "without its library, code can't be compiled" fail "Not found: prices" PR
 expect "another version of the library is checked again" fail "BROKEN: " PROOFS=needs HOLDSUP_CLASSPATH="$dir/old/prices.jar"
 scalac -d "$dir/old/own.jar" "$here/project/good/Shop.scala"
 expect "an old jar file of the code itself doesn't hide the code" fail "BROKEN: " PROOFS=broken HOLDSUP_CLASSPATH="$dir/old/own.jar"
+cp -r "$here/project/good" "$dir/two${sep}folders"
+(tests() { cd "$dir/two${sep}folders" && "$HOLDSUP_BIN" check --accept TESTED; }; expect "a folder that Java would split is an error" fail "Java can't run a program in a folder with \`$sep\` in its name" PROOFS=.)

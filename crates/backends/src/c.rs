@@ -5,6 +5,7 @@ use crate::look::{self, LIBRARY, Look, Refused};
 use crate::own::{Own, Read};
 use crate::text::{tokens, unseen, user_lines};
 use crate::tool::{Output, Stopped, on_path, prove, prover, run};
+use crate::made::{self, Made};
 use crate::{Problem, Settings, cpp, decide, places, relative};
 use engine::inputs::numbers_in;
 use engine::runner::{Program, Real, RunError, Runner, RunnerCommand};
@@ -16,9 +17,37 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use vir::{Contract, Number, Refusal};
 
+/// What to do if the second run doesn't work.
+fn install(clang: &Path, work: &Path) -> String {
+    let version = run(clang, &["-dumpversion".into()], work, COMPILE, 0).ok().and_then(|o| o.out.trim().split('.').next().filter(|v| v.parse::<u32>().is_ok()).map(str::to_owned));
+    format!("It is in the package `libclang-rt-{}-dev` on Debian and Ubuntu, and in `compiler-rt` elsewhere", version.as_deref().unwrap_or("<version of clang>"))
+}
+
+/// Whether the second run of C code can work here, for `holdsup doctor`.
+pub fn second_run() -> Result<String, String> {
+    let dir = crate::tool::WorkDir::new().map_err(|e| format!("can't make a temporary folder: {e}"))?;
+    let work = dir.0.as_path();
+    let (code, program) = (work.join("second.c"), work.join("second"));
+    std::fs::write(&code, "int main(void) { return 0; }\n").map_err(|e| e.to_string())?;
+    let clang = on_path("clang").ok_or("`clang` is not installed")?;
+    let args = ["-fsanitize=memory".into(), code.display().to_string(), "-o".into(), program.display().to_string()];
+    let ran = |program: &Path, args: &[String]| match run(program, args, work, COMPILE, 0) {
+        Ok(o) if o.code == Some(0) => Ok(()),
+        Ok(o) => Err(o.err.lines().find(|l| !l.trim().is_empty()).unwrap_or("it failed").trim().to_owned()),
+        Err(Stopped::Late) => Err("it did not finish".to_owned()),
+        Err(Stopped::CantStart(e)) => Err(e),
+    };
+    ran(&clang, &args).and_then(|()| ran(&program, &[])).map(|()| "works".to_owned()).map_err(|why| format!("doesn't work: {why}. Without it, running C code shows fewer mistakes, and each proof says so. {}", install(&clang, work)))
+}
+
 /// The linked program, without and with CBMC's checks for variables that are read before they are written.
 const PLAIN: &str = "plain.gb";
 const TRACKED: &str = "tracked.gb";
+
+/// How CBMC says that a number without a sign becomes one that is too large for its new type.
+const CONVERSION: &str = "unsigned to signed type conversion in ";
+
+const TOO_FAR: &str = "a pointer moves by a number that is too large, such as (size_t)-1";
 
 const COMPILE: Duration = Duration::from_secs(120);
 
@@ -34,7 +63,7 @@ struct Unit {
     /// The same for clang to list what is in it.
     look: PathBuf,
     /// The same for clang to run it. It preprocesses that itself, because it can't read all of what gcc makes of the system's headers.
-    msan: Option<PathBuf>,
+    msan: Result<PathBuf, String>,
 }
 
 struct Build<'a> {
@@ -56,18 +85,40 @@ struct Build<'a> {
     divides: AtomicBool,
 }
 
-pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>, Problem> {
-    let fail = |m: String| Problem::at(file, s, m);
+/// The compilers and the options for a proof file, and the source files of its proof.
+fn set_up<'a>(file: &'a Path, s: &'a Settings<'a>, work: &'a Path) -> Result<(Build<'a>, Vec<PathBuf>), String> {
     let cpp = file.extension().is_none_or(|e| e != "c");
     let (names, var): (&[&str], _) = if cpp { (&["clang++"], "CXX") } else { (&["gcc", "clang"], "CC") };
     let cc = std::env::var_os(var).map(PathBuf::from).filter(|c| !cpp || c.to_string_lossy().contains("clang")).or_else(|| names.iter().find_map(|n| on_path(n)));
-    let cc = cc.ok_or_else(|| fail(format!("{} is not installed. It is needed to run your code. Set {var} if it has another name", names.join(" or "))))?;
-    let clang = if cpp { cc.clone() } else { on_path("clang").ok_or_else(|| fail("clang is not installed. holdsup needs it to know what your code is made of, also if you use gcc".into()))? };
-    let (flags, mut sources) = options(file).map_err(fail)?;
+    let cc = cc.ok_or_else(|| format!("{} is not installed. It is needed to run your code. Set {var} if it has another name", names.join(" or ")))?;
+    let clang = if cpp { cc.clone() } else { on_path("clang").ok_or("clang is not installed. holdsup needs it to know what your code is made of, also if you use gcc")? };
+    let (flags, mut sources) = options(file)?;
     sources.insert(0, file.to_owned());
     let dir = s.home.join("frontends/c");
-    let (headers, key) = headers(&dir, work).map_err(|e| fail(format!("can't set up its headers: {e}")))?;
-    let b = Build { file, s, work, dir, headers, key, cbmc: if s.visit.is_some() { PathBuf::new() } else { prover("cbmc", s.home).map_err(fail)? }, cc, clang, cpp, flags, divides: false.into() };
+    let (headers, key) = headers(&dir, work).map_err(|e| format!("can't set up its headers: {e}"))?;
+    let b = Build { file, s, work, dir, headers, key, cbmc: if s.visit.is_some() { PathBuf::new() } else { prover("cbmc", s.home)? }, cc, clang, cpp, flags, divides: false.into() };
+    Ok((b, sources))
+}
+
+/// What each contract of a proof file is made of. Nothing is run.
+pub fn made(file: &Path, s: &Settings, work: &Path) -> Result<Made, String> {
+    let (b, sources) = set_up(file, s, work)?;
+    let mut views = Vec::new();
+    for (i, f) in sources.into_iter().enumerate() {
+        let u = b.preprocess(i, f)?;
+        let hidden = unseen(&std::fs::read_to_string(&u.user).map_err(|e| e.to_string())?, s.root);
+        if let Some(why) = hidden.map(|h| h.2).or_else(|| u.forged.then(|| "it has lines that look different when they are read again".into())) {
+            return Err(why);
+        }
+        views.push(look::read(&b.clang, &u.look, &b.headers, &b.std(), s.root)?.map_err(|r| r.reason)?);
+    }
+    Ok(made::made(&views, &b.key, s.root))
+}
+
+pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>, Problem> {
+    let fail = |m: String| Problem::at(file, s, m);
+    let (b, sources) = set_up(file, s, work).map_err(fail)?;
+    let cpp = b.cpp;
 
     let units = sources.into_iter().enumerate().map(|(i, f)| b.preprocess(i, f)).collect::<Result<Vec<_>, _>>().map_err(fail)?;
     let texts: Vec<String> = units.iter().map(|u| std::fs::read_to_string(&u.user)).collect::<Result<_, _>>().map_err(|e| fail(e.to_string()))?;
@@ -90,7 +141,7 @@ pub fn check_file(file: &Path, s: &Settings, work: &Path) -> Result<Vec<Report>,
     };
     let (refused, depends) = match refused {
         Some(r) => (Some(r), vec![]),
-        None => match b.own(|o| o.compare(&units.iter().map(|u| u.source.clone()).collect::<Vec<_>>())).map_err(fail)? {
+        None => match b.own(|o| o.compare(&units.iter().map(|u| u.source.clone()).collect::<Vec<_>>(), &look.declared())).map_err(fail)? {
             Ok(notes) => (None, notes),
             Err(r) => (Some(b.refusal(r)), vec![]),
         },
@@ -139,18 +190,39 @@ fn refuse(c: &Contract, r: &Refusal) -> Vec<Report> {
 }
 
 /// Puts texts into what CBMC reads. Their places are those in the user's lines of `seen`, which differ only where holdsup's names stood.
-fn insert(text: &str, seen: &str, new: &[(usize, usize, String)], own: &Path) -> Result<String, (String, u32)> {
+fn insert(text: &str, seen: &str, new: &[look::Insertion], own: &Path) -> Result<String, (String, u32)> {
     let (to, from) = (user_lines(text, own), user_lines(seen, own));
     let mut out = text.to_owned();
-    for (line, at, what) in new.iter().rev() {
+    for look::Insertion { line, at, text: what, within } in new.iter().rev() {
         let l = &from[*line];
         let there = to.get(*line).filter(|t| to.len() == from.len() && t.line == l.line && t.file == l.file).ok_or((l.file.clone(), l.line))?;
         let same = l.text.bytes().zip(there.text.bytes()).take_while(|(a, b)| a == b).count();
         let same_end = l.text.bytes().rev().zip(there.text.bytes().rev()).take_while(|(a, b)| a == b).count();
-        let at = if *at <= same { *at } else if l.text.len() - at <= same_end { there.text.len() - (l.text.len() - at) } else { return Err((l.file.clone(), l.line)) };
+        let at = match within {
+            _ if *at <= same => *at,
+            Some(w) => again(l.text, there.text, *w, *at).ok_or((l.file.clone(), l.line))?,
+            // The brackets of a macro can look like the end of what the user wrote.
+            None if l.text.len() - at <= same_end => there.text.len() - (l.text.len() - at),
+            None => return Err((l.file.clone(), l.line)),
+        };
         out.insert_str(there.start + at, what);
     }
     Ok(out)
+}
+
+/// Where a place in an expression of one line is in another one, in which holdsup's names mean something else. Both have what the user wrote in the
+/// same order, so if they have the expression equally often, it is the same one.
+fn again(from: &str, to: &str, (start, end): (usize, usize), at: usize) -> Option<usize> {
+    let (a, b) = (tokens(from), tokens(to));
+    let part: Vec<&str> = a.iter().filter(|t| (start..end).contains(&t.0)).map(|t| t.1).collect();
+    let places = |all: &[(usize, &str)]| all.windows(part.len().max(1)).enumerate().filter(|(_, w)| w.iter().map(|t| t.1).eq(part.iter().copied())).map(|w| w.0).collect::<Vec<_>>();
+    let (here, there) = (places(&a), places(&b));
+    let which = here.iter().position(|i| a[*i].0 == start).filter(|_| here.len() == there.len())?;
+    let (i, j) = (here[which], there[which]);
+    (0..part.len()).find_map(|k| {
+        let (x, y) = (a[i + k], b[j + k]);
+        if x.0 == at { Some(y.0) } else { (x.0 + x.1.len() == at).then_some(y.0 + y.1.len()) }
+    })
 }
 
 fn refusal(file: &str, line: u32, reason: impl Into<String>) -> Refusal {
@@ -255,8 +327,7 @@ impl Build<'_> {
             let o = self.cc(cc, a)?;
             if o.code == Some(0) { Ok(to) } else { Err(format!("it does not compile: {}", self.complaint(&o))) }
         };
-        // Only a second opinion, so a clang that doesn't work is no problem.
-        let msan = on_path("clang").filter(|_| !self.cpp).and_then(|clang| with(&clang, &make(&clang, "msan-user", &[]).ok()?, "run.h", "msan").ok());
+        let msan = if self.cpp { Err(String::new()) } else { make(&self.clang, "msan-user", &[]).and_then(|user| with(&self.clang, &user, "run.h", "msan")) };
         let user = make(&self.cc, "user", &[])?;
         // Without the compiler's own notes about where lines come from, so every one that is left was made up by the code.
         let plain = std::fs::read_to_string(make(&self.cc, "plain", &["-P"])?).map_err(|e| e.to_string())?;
@@ -324,14 +395,20 @@ impl Build<'_> {
         };
         let sanitize = "-fsanitize=undefined,float-cast-overflow,address,pointer-compare,pointer-subtract";
         let mut all = vec![command(build("run", &self.cc, &c_compiler, &[sanitize], units.iter().map(|u| &u.run).collect())?)];
-        if let Some((clang, sources)) = on_path("clang").zip(units.iter().map(|u| u.msan.as_ref()).collect()) {
-            all.extend(build("run-msan", &clang, &clang, &["-fsanitize=memory,undefined"], sources).ok().map(command));
+        let mut lost = None;
+        if !self.cpp {
+            // Only a second opinion, so a clang that can't do this is no error. But a proof says so.
+            let second = units.iter().map(|u| u.msan.as_ref().map_err(Clone::clone)).collect::<Result<_, _>>().and_then(|sources| build("run-msan", &self.clang, &self.clang, &["-fsanitize=memory,undefined"], sources));
+            match second {
+                Ok(program) => all.push(command(program)),
+                Err(why) => lost = Some(why),
+            }
         }
-        Ok(Runners(all))
+        Ok(Runners { all, lost })
     }
 
     fn contracts(&self, runner: &mut Runners) -> Result<Vec<(Contract, u64)>, String> {
-        let j = runner.0[0].describe().map_err(|e| format!("can't read its contracts: {e}"))?;
+        let j = runner.all[0].describe().map_err(|e| format!("can't read its contracts: {e}"))?;
         let mut out = Vec::new();
         for c in j["contracts"].as_array().into_iter().flatten() {
             let label = c["label"].as_str().unwrap_or("").to_owned();
@@ -420,7 +497,7 @@ impl Build<'_> {
                 let seen = std::fs::read_to_string(&u.look).map_err(|e| e.to_string())?;
                 text = match insert(&text, &seen, &checks, &self.headers) {
                     Ok(t) => t,
-                    Err((file, line)) => return Ok(Some(refusal(&self.short(&file), line, "an address or a value of an enum that needs a check of its own, in a line that also has a part of a contract, is not supported. Put them in different lines"))),
+                    Err((file, line)) => return Ok(Some(refusal(&self.short(&file), line, "an address, a comparison of pointers or a value of an enum that needs a check of its own, in a line that also has a part of a contract, is not supported. Put them in different lines"))),
                 };
             }
             if self.cpp {
@@ -460,10 +537,10 @@ impl Build<'_> {
         for part in body[..end].split("\"holdsup|\"").skip(1) {
             let call = part.split(");").next().unwrap_or("");
             let glued: String = call.split('"').skip(1).step_by(2).collect();
-            if let Some((n, t)) = glued.strip_prefix("ensures|").and_then(|r| r.split_once(" |=| ")) {
-                if !out.iter().any(|r| r.name == n) {
-                    out.push(rule(n, t));
-                }
+            if let Some((n, t)) = glued.strip_prefix("ensures|").and_then(|r| r.split_once(" |=| "))
+                && !out.iter().any(|r| r.name == n)
+            {
+                out.push(rule(n, t));
             }
         }
         out
@@ -595,13 +672,21 @@ impl Build<'_> {
         // What `a++` does for a type smaller than `int` always fits. CBMC doesn't know that it is worked out as an `int`.
         let fits = |p: &Json| {
             let of = p["expression"].as_str().and_then(|e| e.strip_suffix(", 1)")).and_then(|e| e.strip_prefix("!overflow(\"+\", ").or_else(|| e.strip_prefix("!overflow(\"-\", ")));
-            let distance = || p["expression"].as_str().is_some_and(|e| e.starts_with("!overflow(\"-\", ")) && p["sourceLocation"]["function"].as_str().is_some_and(|f| look.only_distances(f.split('(').next().unwrap_or(f)));
+            let distance = || p["expression"].as_str().is_some_and(|e| e.starts_with("!overflow(\"-\", ")) && p["sourceLocation"]["function"].as_str().is_some_and(|f| look.only_distances(f));
             p["class"] == "overflow" && (of.and_then(|e| e.split_once(", ")).is_some_and(|e| look.small(e.0)) || distance())
         };
         let again: Json = if program == PLAIN { Json::Null } else { serde_json::from_str(&self.cc(&self.cbmc, self.cbmc(c, program, &["--show-properties", "--json-ui"]))?.out).map_err(|_| "CBMC could not list the rules".to_owned())? };
-        let fits: BTreeSet<&str> = if program == PLAIN { &listed } else { &again }.as_array().into_iter().flatten().flat_map(|m| m["properties"].as_array().into_iter().flatten()).filter(|p| fits(p)).filter_map(|p| p["name"].as_str()).collect();
+        let listed: Vec<&Json> = if program == PLAIN { &listed } else { &again }.as_array().into_iter().flatten().flat_map(|m| m["properties"].as_array().into_iter().flatten()).collect();
+        let offset = |p: &Json| {
+            let at = &p["sourceLocation"];
+            let own = at["file"].as_str().is_some_and(|f| f.starts_with('<') || Path::new(f).starts_with(&self.dir));
+            !own && p["description"].as_str().and_then(|d| d.split_once(CONVERSION)).is_some_and(|(_, what)| look.offset(at["function"].as_str(), what))
+        };
+        let of = |yes: &dyn Fn(&Json) -> bool| -> BTreeSet<&str> { listed.iter().filter(|p| yes(p)).filter_map(|p| p["name"].as_str()).collect() };
+        let (fits, offsets) = (of(&fits), of(&offset));
         let kind = |id: &str, text: &str| match text.strip_prefix("use of uninitialized local variable ").filter(|_| id.contains(".uninitialized")) {
             _ if fits.contains(id) => Kind::Ignore,
+            _ if offsets.contains(id) => Kind::Fault,
             // CBMC also complains about variables that were written through a pointer.
             Some(name) if !facts.unwritten.iter().any(|u| u.0 == name) => Kind::Ignore,
             _ => classify(&c.label, &c.ensures, id, text),
@@ -611,6 +696,13 @@ impl Build<'_> {
             items
         };
         let job = Job { c, started, tries: self.s.inputs, numbers: numbers.to_vec(), assumptions, malloc: true, unseen: "MemorySanitizer", explain: &|m| self.explain(m), exclude: "REQUIRES" };
+        // Compilers define what a cast of a large number does, but not how to go that far from a pointer.
+        let shorten = |mut items: Vec<Item>| {
+            for i in items.iter_mut().filter(|i| i.kind == Kind::Fault && i.text.contains(CONVERSION)) {
+                i.text = TOO_FAR.into();
+            }
+            shorten(items)
+        };
         let ask = || -> Result<Vec<Item>, String> {
             let mut items = prove(&self.cbmc, &args, self.s.root, limit, &kind)?;
             places::same_ranges(&job.c.inputs, &items)?;
@@ -627,7 +719,24 @@ impl Build<'_> {
             }
             Ok(shorten(items))
         };
-        Ok(job.check(runner, ask))
+        let built = runner.lost.clone();
+        let mut reports = job.check(runner, ask);
+        // No mistakes of holdsup: gcc's sanitizer doesn't notice the first, no sanitizer looks at the first values of variables, or notices the others.
+        for r in reports.iter_mut().filter(|r| r.reason.as_ref().is_some_and(|m| [TOO_FAR, "its memory is gone", "just past the end of one variable", "pointer relation: dead", "pointer relation: deallocated", "more memory than", "an item outside of its array"].iter().any(|t| m.contains(t)))) {
+            r.tool_bug = None;
+        }
+        if let Some(why) = std::mem::replace(&mut runner.lost, built) {
+            let clang = self.clang.file_name().unwrap_or_default().to_string_lossy();
+            let without = format!("the second run of the real code, built with {clang}'s MemorySanitizer, did not work ({why}). It notices memory that is read before it was written, and more pointers that go too far. {}", install(&self.clang, &self.dir));
+            for r in &mut reports {
+                match (&r.verdict, &mut r.reason) {
+                    (Verdict::Proven, _) => r.assumptions.insert(r.assumptions.len().saturating_sub(1), without.clone()),
+                    (Verdict::Unknown, Some(reason)) if reason.contains(decide::NOT_SEEN) => *reason += &format!(". Also, {without}"),
+                    _ => {}
+                }
+            }
+        }
+        Ok(reports)
     }
 
     /// What a sanitizer printed, as one sentence and a place.
@@ -858,20 +967,25 @@ fn gave_up(message: &str) -> bool {
 }
 
 /// The same program, built in different ways. A failure in any of them is a failure.
-struct Runners(Vec<Runner>);
+struct Runners {
+    all: Vec<Runner>,
+    /// Why the second one couldn't be built, or said nothing about some input.
+    lost: Option<String>,
+}
 
 impl Program for Runners {
     fn call(&mut self, contract: &str, inputs: &Json) -> Result<Real, RunError> {
-        let first = self.0[0].call(contract, inputs).map_err(|e| match e {
+        let first = self.all[0].call(contract, inputs).map_err(|e| match e {
             RunError::Died(m) if gave_up(&m) => RunError::Protocol(format!("the compiler's sanitizer doesn't work on this system: {}", m.trim())),
             e => e,
         })?;
-        for r in &mut self.0[1..] {
+        for r in &mut self.all[1..] {
             match r.call(contract, inputs) {
-                Err(RunError::Died(m)) if gave_up(&m) => {}
+                Err(RunError::Died(m)) if gave_up(&m) => self.lost = Some(m.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned()),
                 Err(e @ RunError::Died(_)) => return Err(e),
                 Ok(other) if other.rules.iter().any(|(n, ok)| !ok && first.rules.contains(&(n.clone(), true))) => return Ok(other),
-                _ => {}
+                Err(e) => self.lost = Some(if let RunError::Protocol(m) = e { m } else { "it ran out of time or memory".into() }),
+                Ok(_) => {}
             }
         }
         Ok(first)

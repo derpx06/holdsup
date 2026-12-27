@@ -23,6 +23,7 @@ import atexit
 import builtins
 import dis
 import functools
+import itertools
 import json
 import linecache
 import os
@@ -93,7 +94,9 @@ class _Verdict(str):
             asked = sys._getframe(1)
             how, by = dis.opname[asked.f_code.co_code[asked.f_lasti]], asked.f_code
             # `assertEqual` compares two sets with `difference`.
-            if how != "CONTAINS_OP" and by.co_name != "assertNotEqual" if asked.f_globals.get("__name__") == "unittest.case" else how == "COMPARE_OP" and asked.f_lineno in _claims(by.co_filename):
+            # Python 3.10 only knows the line.
+            place = next(itertools.islice(by.co_positions(), asked.f_lasti // 2, None)) if hasattr(by, "co_positions") else (asked.f_lineno,)
+            if how != "CONTAINS_OP" and by.co_name != "assertNotEqual" if asked.f_globals.get("__name__") == "unittest.case" else how == "COMPARE_OP" and place in _claims(by.co_filename):
                 _open.pop(id(self.result), None)
         return same
 
@@ -104,23 +107,27 @@ class _Verdict(str):
 
 
 @functools.lru_cache(None)
-def _claims(file: str) -> set[int]:
-    """The lines of this file where an `assert` says that two things are the same."""
+def _claims(file: str) -> set[tuple[int | None, ...]]:
+    """The places in this file where an `assert` says that two things are the same: from line and column to line and column."""
 
-    def lines(n: ast.expr) -> Iterator[int]:
+    def places(n: ast.expr) -> Iterator[tuple[int | None, ...]]:
         if isinstance(n, ast.Compare) and [type(o) for o in n.ops] == [ast.Eq]:
-            yield from range(n.lineno, (n.end_lineno or n.lineno) + 1)
+            yield n.lineno, n.end_lineno, n.col_offset, n.end_col_offset
         elif isinstance(n, ast.BoolOp) and isinstance(n.op, ast.And):
             for x in n.values:
-                yield from lines(x)
+                yield from places(x)
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "all" and len(n.args) == 1 and isinstance(n.args[0], (ast.GeneratorExp, ast.ListComp)):
-            yield from lines(n.args[0].elt)
+            yield from places(n.args[0].elt)
 
     try:
         tree = ast.parse("".join(linecache.getlines(file)))
     except (SyntaxError, ValueError):
         return set()
-    return {i for n in ast.walk(tree) if isinstance(n, ast.Assert) for i in lines(n.test)}
+    claims = {i for n in ast.walk(tree) if isinstance(n, ast.Assert) for i in places(n.test)}
+    if sys.version_info < (3, 11):
+        others = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Compare) and (n.lineno, n.end_lineno, n.col_offset, n.end_col_offset) not in claims]
+        return {(i[0],) for i in claims if i[0] not in others}
+    return claims
 
 
 @dataclass
@@ -139,9 +146,12 @@ class _Case:
 _open: dict[int, _Case] = {}
 
 
-def _settle(cases: Iterable[_Case], failed: bool) -> str | None:
+def _settle(cases: Iterable[_Case], failed: bool, keep: bool = False) -> str | None:
     """What to say about the ones that are still open. If a test failed, somebody who looked at a result has probably said it already."""
-    left = [c.result.message for c in cases if _open.pop(id(c.result), None) and not (failed and c.read)]
+    cases = [c for c in cases if id(c.result) in _open]
+    left = [c.result.message for c in cases if not (failed and c.read)]
+    for c in () if keep else cases:
+        _open.pop(id(c.result), None)
     return "\n\n".join(["nobody looked at `ok` of these results of `check`, or accepted them, and their rules are not fine:", *left]) if left else None
 
 
@@ -188,7 +198,7 @@ def check(*paths: str, accept: Sequence[str] = (), options: Sequence[str] = ()) 
     accepted it: name its verdict in `accept`, or say `assert r.verdict == "BROKEN"`. `check_contracts` is simpler for most tests.
     Raises a `RuntimeError` if the check itself could not be done, and also if there are no contracts.
     """
-    results = Results(_check(paths, accept, options))
+    results = Results(_check(paths, accept, options, sys._getframe(1).f_globals.get("__file__")))
     results.fine = all(r.ok for r in list.__iter__(results))
     if plugin := _keep(results):
         results.early = not plugin.collected()
@@ -228,16 +238,42 @@ def _keep(results: list[Result], read: bool = False) -> "_Plugin | None":
     return plugin
 
 
-def _check(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]) -> list[Result]:
+def _check(paths: Sequence[str], accept: Sequence[str], options: Sequence[str], test: str | None) -> list[Result]:
     try:
-        return _checked(paths, accept, options)
+        return _checked(paths, accept, options, _project(test, paths))
     except RuntimeError as e:
         if _apart():
             _keep([Result("holdsup", "check", "ERROR", False, f"the check could not be done: {e}")], read=True)
         raise
 
 
-def _checked(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]) -> list[Result]:
+def _project(test: str | None, paths: Sequence[str]) -> str:
+    """The folder that paths count from: the project of this test file. The tests can be started anywhere, and another project there can have a `src` too."""
+    from ._changes import PROJECT
+
+    here, library = Path.cwd(), os.path.join(os.path.dirname(os.path.abspath(os.__file__)), "")
+    # In another thread, Python's own code calls `check`.
+    if not test or os.path.abspath(test).startswith(library) and "site-packages" not in test:
+        return str(here)
+    above = [*Path(os.path.abspath(test)).parents]
+    root = next((d for d in above if any((d / n).is_file() for n in PROJECT)), here)
+    named = [p for p in ((paths,) if isinstance(paths, (str, os.PathLike)) else paths) if not os.path.isabs(p) and os.path.normpath(p)[0] != "."]
+    inner = [d for d in above[: above.index(root)] if any(_has_proofs(d / p) for p in named)] if root in above else []
+    # One pyproject.toml can be for several projects. Then only one folder has what the test asks for.
+    if len(inner) == 1 and all(_has_proofs(inner[0] / p) and not (root / p).exists() for p in named):
+        return str(inner[0])
+    for d in inner:
+        p = next(p for p in named if _has_proofs(d / p))
+        raise RuntimeError(f"`{os.fspath(p)}` can be {root / p} or {d / p}. If {d} is a project of its own, put a pyproject.toml there, or else give the whole path")
+    return str(root)
+
+
+def _has_proofs(p: Path) -> bool:
+    # Tests often have the same folders as the code, such as tests/shop.
+    return p.name.endswith("_proof.py") and p.exists() or any(f.endswith("_proof.py") for _, _, files in os.walk(p, followlinks=True) for f in files)
+
+
+def _checked(paths: Sequence[str], accept: Sequence[str], options: Sequence[str], root: str) -> list[Result]:
     if sys.flags.optimize:
         raise RuntimeError("Python runs with -O or PYTHONOPTIMIZE here, which removes every `assert`, and a proof counts on them. Run the tests without -O")
     # One of them needs no list.
@@ -258,7 +294,7 @@ def _checked(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]
         # The code has to run in the Python that runs the tests, and from the same files. Another Python may lack the project's packages.
         env = {**os.environ, "HOLDSUP_PYTHON3": sys.executable, "HOLDSUP_SESSION": str(session), **env}
         try:
-            run = subprocess.run([command, *args], capture_output=True, encoding="utf-8", env=env)
+            run = subprocess.run([command, *args], capture_output=True, encoding="utf-8", env=env, cwd=root)
         except OSError as e:
             raise RuntimeError(f"holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.\n{e}") from None
         used = Path(f"{session}.used")
@@ -278,8 +314,10 @@ def _checked(paths: Sequence[str], accept: Sequence[str], options: Sequence[str]
     problems = [f"{e['file']}:{e['line']}: {e['message']}" for e in report["errors"]]
     if problems or not report["results"]:
         raise RuntimeError("\n".join(problems) or "holdsup found no contracts")
+    if not about:
+        raise RuntimeError("holdsup's engine didn't say which files it read, so nobody knows whether the tests run the same code. If HOLDSUP_BIN is a script, it has to pass on the environment")
     for line in run.stderr.splitlines():
-        if "is not checked, because" in line:
+        if "is not checked, because" in line or "has a contract, and no proof file mentions it" in line:
             _warn(line.removeprefix("holdsup: "))
     # If none of them could be run, each says why.
     if any(r["verdict"] != "ERROR" for r in report["results"]) and (what := _changed([n for a in about for n in a["names"]])):
@@ -299,7 +337,7 @@ def check_contracts(*paths: str, accept: Sequence[str] = (), options: Sequence[s
     Every call in a file needs a name of its own, because a second `test_contracts = ...` replaces the first.
     Where pytest can't collect it any more, as inside a test or a fixture, and without pytest, this raises an `AssertionError` if a rule fails.
     """
-    results = _check(paths, accept, options)
+    results = _check(paths, accept, options, sys._getframe(1).f_globals.get("__file__"))
     plugin = _plugin(sys._getframe())
     if not plugin or plugin.collected():
         if failed := [r.message for r in results if not r.ok]:
@@ -336,6 +374,7 @@ class _Plugin:
         self.taken: list[object] = []
         self.results: list[Any] = []
         self.unseen: list[str] = []
+        self.said: list[str] = []
         # The files with tests, and whether all of those run, here or in another worker of pytest-xdist.
         self.modules: dict[str, dict[str, Any]] = {}
         self.all = True
@@ -394,12 +433,21 @@ class _Plugin:
             if space and "<locals>" not in c.__qualname__ and not any(isinstance(x, type) and issubclass(x, c) for x in _values(space)):
                 yield f"{space.get('__file__')}: something else has the name of `{c.__qualname__}`, so its contracts are never checked"
 
-    def left(self, session: Any) -> str | None:
-        """What nobody accepted in the whole run. If only some of the tests ran, another one may look at what these didn't."""
-        away = [_open.pop(id(c.result)) for c in list(_open.values()) if c.early and not self.all and not c.shown]
-        if away:
+    def left(self, session: Any, keep: bool = False) -> Iterator[str]:
+        """What nobody looked at or accepted in the whole run. If only some of the tests ran, another one may look at what these didn't.
+
+        After the last test, a plugin can run a test again, and that one can still look at them. So `keep` leaves everything as it is.
+        """
+        for r in [r for ref in self.results if (r := ref()) is not None and not r.seen]:
+            r.seen = not keep
+            # The test that looks at it may be one that didn't run here. The rest warns about what isn't fine, and with pytest-xdist that is an error.
+            if not (r.early and (r.fine if hasattr(session.config, "workerinput") else not self.all)):
+                yield "nobody looked at the results of `check`, which are still there after the last test. Look at `ok` of each"
+        away = [c for c in _open.values() if c.early and not self.all and not c.shown]
+        if away and not keep:
             _warn("\n\n".join(["nobody looked at these results of `check` in this run, which left out some of the tests, and their rules are not fine:", *(c.result.message for c in away)]))
-        return _settle(list(_open.values()), session.testsfailed > 0)
+        if message := _settle([c for c in _open.values() if c not in away], session.testsfailed > 0, keep):
+            yield message
 
     def pytest_runtest_teardown(self, item: Any, nextitem: object) -> None:
         import pytest
@@ -407,23 +455,20 @@ class _Plugin:
         problems = list(self.unseen)
         self.unseen.clear()
         if nextitem is None:
-            # After the last test, nobody looks at the ones that are still there either.
-            for r in [r for ref in self.results if (r := ref()) is not None and not r.seen]:
-                r.seen = True
-                # The test that looks at it may be one that didn't run here. `left` warns about what isn't fine, and with pytest-xdist that is an error.
-                if r.early and (r.fine if hasattr(item.config, "workerinput") else not self.all):
-                    continue
-                problems.append("nobody looked at the results of `check`, which are still there after the last test. Look at `ok` of each")
-            problems += filter(None, [self.left(item.session)])
+            problems += self.left(item.session, keep=True)
+            self.said += problems
         if problems:
             pytest.fail("\n\n".join(problems), pytrace=False)
 
     def pytest_sessionfinish(self, session: Any) -> None:
         # What came later, as from the end of a fixture or from a thread.
-        if problems := [*self.unseen, *filter(None, [self.left(session)])]:
+        problems = [*self.unseen, *self.left(session)]
+        if problems := [p for p in problems if not session.exitstatus or p not in self.said]:
             self.unseen.clear()
             session.exitstatus = session.exitstatus or 1
             session.config.get_terminal_writer().line("\n\nERROR: " + "\n\n".join(problems), red=True)
+            if hasattr(session.config, "workerinput"):
+                session.config.workeroutput["shouldfail"] = "\n\n".join(problems)
         _open.clear()
 
 
@@ -440,6 +485,10 @@ def _plugin(frame: FrameType) -> _Plugin | None:
     for x in _running(frame):
         if manager := getattr(getattr(x, "config", None), "pluginmanager", None):
             if not manager.has_plugin("holdsup"):
+                import pytest
+
+                # At the end of a fixture, a test can still check something.
+                pytest.hookimpl(trylast=True)(_Plugin.pytest_runtest_teardown)
                 manager.register(_Plugin(manager), "holdsup")
             return manager.get_plugin("holdsup")  # type: ignore[no-any-return]
     return None
@@ -469,7 +518,7 @@ class ContractTests(unittest.TestCase):
     def test_contracts(self) -> None:
         if type(self) is ContractTests:
             self.skipTest("this is only the base class")
-        for r in _check(self.paths, self.accept, ()):
+        for r in _check(self.paths, self.accept, (), getattr(sys.modules.get(type(self).__module__), "__file__", None)):
             with self.subTest(r.id):
                 if not r.ok:
                     self.fail(r.message)
@@ -643,7 +692,9 @@ def _exe(own: str | None) -> str | None:
 def _engine() -> tuple[str, dict[str, str]]:
     windows = os.name == "nt"
     if own := os.environ.get("HOLDSUP_BIN"):
-        return windows and _exe(own) or own, {}
+        own = windows and _exe(own) or own
+        # The engine starts in another folder than the tests.
+        return os.path.abspath(own) if os.path.dirname(own) and os.path.exists(own) else own, {}
     here = Path(__file__).resolve().parent
     for name in ("holdsup", "holdsup.exe"):
         if (bundled := here / "_engine" / name).is_file():
@@ -653,3 +704,7 @@ def _engine() -> tuple[str, dict[str, str]]:
     if os.environ.get("HOLDSUP_ON_PATH") or not found:
         return os.path.join(here, "_engine", "holdsup"), {}
     return found, {"HOLDSUP_ON_PATH": "1"}
+
+
+# With the first `check`, it could be too late to hear of the end of a test.
+_plugin(sys._getframe())

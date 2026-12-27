@@ -2,7 +2,7 @@
 
 import ts from "typescript";
 import { nameOf } from "./names.js";
-import { DIGITS, FUNCTIONS, TEXT_SIZE, append, endsWith, find, isText, startsWith, units, written as spelled } from "./texts.js";
+import { DIGITS, FUNCTIONS, TEXT_SIZE, above, append, below, character, endsWith, find as findIn, inCase, isText, pair, parseWhole, replaceAll, split, startsWith, trim, units, written as spelled } from "./texts.js";
 import { BOOL, CAPACITY, F64, INT, NEVER, NULL, Refuse, TEXT, UNDEFINED, checkName, fromTs, hasFunction, isReference, isType, only, option, parts, readType, records, sameType, show, toVir, union, wellFormed, whole } from "./types.js";
 
 const K = ts.SyntaxKind;
@@ -42,6 +42,8 @@ export class Lowerer {
     this.checker = program.getTypeChecker();
     this.relative = relative;
     this.functions = [];
+    // The code of each of them that is a function of the project.
+    this.codes = new Map();
     this.refusals = [];
     this.done = new Map();
     this.files = new Set();
@@ -53,9 +55,13 @@ export class Lowerer {
     this.active = new Map();
     // The functions of texts.js that something needs, by what they do.
     this.texts = new Map();
+    /** What the stack was too small for, by its place, with what to say about it. */
+    this.lost = new Map();
     // What depends on the project around the code, set by who knows it: why an import may lead to another file than the one that TypeScript
     // found, what is taken for granted about it, and how the files are put together.
     this.elsewhere = () => undefined;
+    /** The name of the tsconfig that turns the loops of a file into those of ES5. */
+    this.old = () => undefined;
     this.granted = () => [];
     this.modules = undefined;
     // What each function that was translated takes for granted. `current` is the one at work.
@@ -78,6 +84,14 @@ export class Lowerer {
   note(text, kind = "said") {
     if (!this.notes.has(this.current)) this.notes.set(this.current, { said: new Set(), builtins: new Set(), kept: new Set(), looked: new Set() });
     this.notes.get(this.current)[kind].add(text);
+  }
+
+  /** Notes the method that a value of type `t` really has, which can be another one than its type in the code says. */
+  method(name, t) {
+    const of = isString(t) ? "String" : { array: "Array", f64: "Number", int: "BigInt", bool: "Boolean" }[t.k];
+    if (of) this.note(`${of}.prototype.${name}`, "builtins");
+    // They ask what they look for, a text here, whether it does this in its own way.
+    if (of === "String" && /^(replace|replaceAll|split)$/.test(name)) this.note(`String.prototype[Symbol.${name.replace("All", "")}]`, "builtins");
   }
 
   /** Notes something in the project that other code could change. */
@@ -106,9 +120,17 @@ export class Lowerer {
     if (ts.isPropertyAccessExpression(n) && n.name.text !== "length" && !(ts.isIdentifier(n.expression) && library(this.declaration(n.expression)))) {
       const of = this.declaration(n.name);
       // Without types, a method is one of an array.
-      if (library(of) || (!of.decls.length && ts.isCallExpression(p) && p.expression === n)) uses(`${of.decls[0]?.parent.name?.text.replace("Readonly", "") ?? "Array"}.prototype.${n.name.text}`);
+      if (library(of) || (!of.decls.length && ts.isCallExpression(p) && p.expression === n)) {
+        uses(`${of.decls[0]?.parent.name?.text.replace("Readonly", "") ?? "Array"}.prototype.${n.name.text}`);
+      }
     }
     if (ts.isForOfStatement(n) || ts.isSpreadElement(n) || ts.isArrayBindingPattern(n) || n.getText() === "Array.from" || (ts.isBinaryExpression(n) && n.operatorToken.kind === K.EqualsToken && ts.isArrayLiteralExpression(ts.skipParentheses(n.left)))) uses("Array.prototype[Symbol.iterator]");
+    const over = ts.isForOfStatement(n) || ts.isSpreadElement(n) ? n.expression : n.getText() === "Array.from" && ts.isCallExpression(p) ? p.arguments[0] : undefined;
+    // Whatever isn't an array for sure can be a text: a `T extends string`, or a text that is called an `Iterable<string>`.
+    const type = over && this.checker.getTypeAtLocation(over);
+    if (over && (type.flags & ts.TypeFlags.Any || !this.checker.isArrayLikeType(type))) uses("String.prototype[Symbol.iterator]");
+    const old = over && n.getText() !== "Array.from" && (type.flags & ts.TypeFlags.Any || !this.checker.isArrayLikeType(type)) && this.old(n.getSourceFile().fileName);
+    if (old) throw new Refuse(over, `${old} makes tsc turn this into ES5, where it goes through the UTF-16 units of a text and not its characters. Set \`target\` to ES2015 or later there, or \`downlevelIteration\``);
     // What isn't there is looked up in the prototype.
     const looks = (name) => (uses("Object.prototype"), this.note(name, "looked"));
     const text = (e) => (ts.isStringLiteralLike(e) ? e.text : ts.isNumericLiteral(e) || this.checker.isArrayLikeType(this.checker.getTypeAtLocation(n.expression ?? n)) ? "#" : "*");
@@ -140,8 +162,9 @@ export class Lowerer {
   shared(what, node, make, args) {
     if (!this.texts.has(what)) {
       const { file, line } = this.place(node);
-      const name = `${file}#${what}@${line}:${node.getStart()}$${this.count++}`;
-      const { params, result, body } = make();
+      // Marked, so that `holdsup strength` plants no mistakes in it.
+      const name = `(built in) ${file}#${what}@${line}:${node.getStart()}$${this.count++}`;
+      const { params, result, body } = make((what, ...args) => this.text(what, node, ...args));
       placed(body, line);
       this.functions.push({ name, file, line, params, result, body });
       this.texts.set(what, name);
@@ -196,7 +219,7 @@ export class Lowerer {
   }
 
   refuse(name, error, fallback) {
-    if (!(error instanceof Refuse)) error = new Refuse(fallback, bug(error));
+    if (!(error instanceof Refuse)) error = new Refuse(fallback, bug(error, fallback));
     this.refusals.push({ function: name, ...this.place(error.node ?? fallback), reason: error.message });
   }
 
@@ -432,6 +455,8 @@ export class Lowerer {
     } catch (e) {
       throw this.failed(entry, e, fn);
     }
+    const lost = this.lost.get(spotOf(fn));
+    if (lost) throw this.failed(entry, new Refuse(fn, lost));
     const wrong = this.program.getSemanticDiagnostics(fn.getSourceFile()).find((d) => d.category === ts.DiagnosticCategory.Error && d.start >= fn.getStart() && d.start < fn.getEnd() && !UNTYPED.has(d.code));
     try {
       this.checkQuiet(fn);
@@ -454,6 +479,7 @@ export class Lowerer {
       checkDepth(statements, fn);
       placed(statements, line);
       this.functions.push({ name, file, line, params, result: toVir(entry.result), body: statements });
+      this.codes.set(name, fn);
     } catch (e) {
       if (!entry.params || !entry.result || special) throw this.failed(entry, e, fn);
       this.refuse(name, e, fn);
@@ -475,7 +501,7 @@ export class Lowerer {
 
   /** Records why a function can't even be called, for this caller and later ones. */
   failed(entry, error, fallback) {
-    if (!(error instanceof Refuse)) error = new Refuse(fallback, bug(error));
+    if (!(error instanceof Refuse)) error = new Refuse(fallback, bug(error, fallback));
     error.node ??= fallback;
     Object.defineProperty(entry, "params", {
       get() {
@@ -539,6 +565,8 @@ export class Lowerer {
     if (typeof e !== "object" || e === null) return true;
     if ("fail" in e || "gap" in e || "while" in e || /^int\.trunc/.test(e.op)) return false;
     if (typeof e.call === "string") {
+      // Those of texts.js go through a text once, so their loops always end.
+      if ([...this.texts.values()].includes(e.call)) return Object.values(e).every((x) => this.quiet(x, inside));
       const f = this.functions.find((f) => f.name === e.call);
       if (!f?.body || inside.includes(e.call) || !this.quiet(f.body, [...inside, e.call])) return false;
     }
@@ -1301,6 +1329,7 @@ class Body {
     if (!(s.initializer.flags & ts.NodeFlags.BlockScoped)) this.checkVar(s.initializer);
     const { name } = this.look(s.initializer.declarations[0]);
     const of = this.entries(s.expression, name);
+    if (of) this.lw.method("entries", { k: "array" });
     if (of) return this.each(s, of, this.expr(of), [name.elements[1]?.name, name.elements[0].name], () => this.loopBody(s.statement));
     return this.each(s, s.expression, this.expr(s.expression), [name], () => this.loopBody(s.statement));
   }
@@ -1317,11 +1346,14 @@ class Body {
 
   /** A loop over an array. `names` are for the item, its index and the array. */
   each(s, of, list, names, body) {
-    const xs = this.present(list, of);
-    if (xs.t.k !== "array") throw new Refuse(of, `looping over \`${show(xs.t)}\` is not supported yet`);
+    let xs = this.present(list, of);
+    // The characters of a text, which can be of two units. They have no numbers: a text has no `entries`.
+    const text = isString(xs.t) && names.length === 1;
+    if (text) xs = val(this.coerce(xs, TEXT, of), TEXT);
+    if (xs.t.k !== "array" && !text) throw new Refuse(of, `looping over \`${show(xs.t)}\` is not supported yet`);
     if (this.isChanged(of)) throw new Refuse(of, "looping over an array that this function changes is not supported yet");
     const [all, i] = [this.fresh("all"), this.fresh("i")];
-    const values = [val({ index: { var: i }, of: { var: all } }, xs.t.of), val(op("int.to_f64", { var: i }), F64), val({ var: all }, xs.t)];
+    const values = [text ? val(character({ var: all }, { var: i }), TEXT) : val({ index: { var: i }, of: { var: all } }, xs.t.of), val(op("int.to_f64", { var: i }), F64), val({ var: all }, xs.t)];
     const outer = this.prologue;
     this.prologue = [];
     names.forEach((name, n) => {
@@ -1339,7 +1371,7 @@ class Body {
       {
         while: op("int.lt", { var: i }, { len: { var: all } }),
         body: [...start, ...body(values)],
-        step: [{ set: i, value: op("int.add", { var: i }, int(1)) }],
+        step: [{ set: i, value: op("int.add", { var: i }, text ? cond(pair({ var: all }, { var: i }), int(2), int(1)) : int(1)) }],
       },
     ];
   }
@@ -1351,6 +1383,7 @@ class Body {
     if (!f || e.arguments.length !== 1 || ts.isSpreadElement(e.arguments[0])) return undefined;
     const [pre, xs] = this.apart(() => this.present(this.expr(f), f));
     if (xs.t.k !== "array") return undefined;
+    this.lw.method("forEach", xs.t);
     if (pre.length) throw new Refuse(f, "an assignment inside an expression is not supported here. Make it a statement of its own");
     const fn = ts.skipParentheses(e.arguments[0]);
     this.look(this.look(e).expression);
@@ -1653,6 +1686,7 @@ class Body {
     if (v.t.k === "undefined") return this.after(v.e, NAN);
     if (v.t.k === "null") return this.after(v.e, num(0));
     if (v.t.k === "option") return this.cases(v, (e) => this.number(val(e, v.t.of), node, any), v.t.absent === "null" ? num(0) : NAN);
+    if (any && isString(v.t)) return (this.worked([v], node, Number) ?? val(this.lw.text("number", node, this.coerce(v, TEXT, node)), F64)).e;
     throw new Refuse(node, `using \`${show(v.t)}\` as a number is not supported`);
   }
 
@@ -1954,7 +1988,7 @@ class Body {
     if (this.lw.isGlobal(node, "undefined")) return val({ unit: true }, UNDEFINED);
     if (this.lw.isGlobal(node, "NaN")) return val(NAN, F64);
     if (this.lw.isGlobal(node, "Infinity")) return val(num(Infinity), F64);
-    for (const name of ["Boolean", "String", "isNaN", "isFinite"]) if (this.lw.isGlobal(node, name)) return this.lw.native(name);
+    for (const name of ["Boolean", "Number", "String", "isNaN", "isFinite"]) if (this.lw.isGlobal(node, name)) return this.lw.native(name);
     const known = this.lw.builtin(node);
     if (known) return this.builtin(known, node);
     const { decl } = this.lw.declaration(node);
@@ -1969,7 +2003,7 @@ class Body {
 
   softDeclared(symbol, node) {
     try {
-      return fromTs(this.checker, this.checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration ?? node), node, this.given);
+      return fromTs(this.checker, this.checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration ?? node), node, new Map([...(this.given ?? []), ["string", TEXT]]));
     } catch (e) {
       if (e instanceof Refuse) return undefined;
       throw e;
@@ -2173,7 +2207,12 @@ class Body {
       if (!name) throw new Refuse(node, "this operator is not supported on bigints yet");
       return name.startsWith("swap ") ? val(this.settle([a, b], (a, b) => op(name.slice(5), b.e, a.e)), BOOL) : val(op(name, a.e, b.e), /lt|le/.test(name) ? BOOL : INT);
     }
-    if (isString(a.t) || isString(b.t)) throw new Refuse(node, `\`${ts.tokenToString(kind)}\` is not supported on texts yet`);
+    const both = [a, b].map((v) => parts(v.t));
+    if (both.every((p) => p.core && isString(p.core) && !p.null) && /lt|le/.test(NUMBER[kind])) {
+      // `undefined` is NaN to all of these.
+      return val(this.settle([a, b], (a, b) => this.share(b.e, (o) => this.deep(a, (a) => this.deep(val(o, b.t), (b) => this.before(kind, a, b, node), no), no))), BOOL);
+    }
+    if (isString(a.t) || isString(b.t)) throw new Refuse(node, `\`${ts.tokenToString(kind)}\` is not supported on texts and other values yet`);
     const [x, y] = [this.number(a, left), this.number(b, right)];
     if (kind === K.AsteriskAsteriskToken) return val(this.power(x, y, node), F64);
     const bits = BITS[kind];
@@ -2187,6 +2226,19 @@ class Body {
     const name = NUMBER[kind];
     if (!name) throw new Refuse(node, `the operator \`${ts.tokenToString(kind)}\` is not supported yet`);
     return name.startsWith("swap ") ? val(this.settle([val(x, F64), val(y, F64)], (x, y) => op(name.slice(5), y.e, x.e)), BOOL) : val(op(name, x, y), /lt|le/.test(name) ? BOOL : F64);
+  }
+
+  /** `a < b` and its relatives for two texts, which can be used more than once. */
+  before(kind, a, b, node) {
+    const known = this.worked([a, b], node, { [K.LessThanToken]: (x, y) => x < y, [K.LessThanEqualsToken]: (x, y) => x <= y, [K.GreaterThanToken]: (x, y) => x > y, [K.GreaterThanEqualsToken]: (x, y) => x >= y }[kind]);
+    if (known) return this.plainly(known).e;
+    // `a <= b` is the opposite of `b < a`.
+    if (kind === K.LessThanEqualsToken || kind === K.GreaterThanEqualsToken) return not(this.before(kind === K.LessThanEqualsToken ? K.GreaterThanToken : K.LessThanToken, a, b, node));
+    if (kind === K.GreaterThanToken) [a, b] = [b, a];
+    const short = (v) => v.t.k === "enum" && v.t.values.every((s) => s.length <= 16);
+    if (short(b)) return this.share(this.coerce(a, TEXT, node), (x) => this.among(b, (s) => below(x, s)));
+    if (short(a)) return this.share(this.coerce(b, TEXT, node), (y) => this.among(a, (s) => above(y, s)));
+    return this.lw.text("before", node, this.coerce(a, TEXT, node), this.coerce(b, TEXT, node));
   }
 
   /** `===` */
@@ -2280,14 +2332,20 @@ class Body {
   /** A method of a text. */
   textMethod(name, of, node) {
     const refuse = (why) => new Refuse(node, `\`.${name}()\` is ${why}`);
-    const args = node.arguments.map((a) => this.expr(a));
+    if (node.arguments.some((a) => ts.isRegularExpressionLiteral(ts.skipParentheses(a)))) throw refuse("only supported with a text, not with a regular expression");
+    let args = node.arguments.map((a) => this.expr(a));
     if (name === "concat") return node.arguments.reduce((all, a, i) => this.glue(all, this.asText(args[i], a), node), of);
-    const wants = { includes: "text", indexOf: "text", startsWith: "text", endsWith: "text", padStart: "number text", padEnd: "number text", slice: "number number", charAt: "number", repeat: "number" }[name]?.split(" ") ?? [];
-    const texts = [of, ...args].filter((v) => v.t.k === "enum").flatMap((v) => v.t.values);
-    if (args.some((a) => !isString(a.t) && a.t.k !== "f64") || (wants.length && args.some((a, i) => !wants[i] || isString(a.t) !== (wants[i] === "text")))) throw refuse(`only supported with ${wants.length ? `a ${wants.join(" and a ")}` : "texts and numbers"}`);
-    // Which characters are letters or spaces beyond these, and what their other case is, depends on the version of Unicode.
-    if (/^(to(Upper|Lower)Case|trim)/.test(name) && !texts.every((s) => /^[\0-\x7f]*$/.test(s))) throw refuse("only supported for ASCII texts");
-    const known = this.worked([of, ...args], node, (s, ...rest) => {
+    // What isn't there means something else in each of them, such as the text "undefined".
+    args = args.map((v, i) => (v.t.k === "option" && parts(v.t).core ? val(this.coerce(v, parts(v.t).core, node.arguments[i]), parts(v.t).core) : v));
+    // A `?` is behind what can be left out.
+    const wants = TEXT_METHODS[name].split(" ").filter(Boolean);
+    const fits = (a, want) => want && (want.startsWith("text") ? isString(a.t) : a.t.k === "f64");
+    if (wants.some((w, i) => !w.endsWith("?") && !args[i]) || !args.every((a, i) => fits(a, wants[i]))) {
+      throw refuse(`only supported ${wants.length ? `with ${wants.map((w) => `${w.startsWith("text") ? "a text" : "a number"}${w.endsWith("?") ? " that can be left out" : ""}`).join(" and ")}` : "without arguments"}`);
+    }
+    // What the other case of other letters is depends on the version of Unicode.
+    if (/^to/.test(name) && of.t.k === "enum" && !of.t.values.every((s) => /^[\0-\x7f]*$/.test(s))) throw refuse("only supported for ASCII texts");
+    const known = name !== "split" && this.worked([of, ...args], node, (s, ...rest) => {
       if (/^(pad|repeat)/.test(name) && rest.some((x) => x > TEXT_SIZE)) throw refuse(`only supported with numbers up to ${TEXT_SIZE}`);
       try {
         return s[name](...rest);
@@ -2296,24 +2354,99 @@ class Body {
       }
     });
     if (known) return known;
-    if (!wants.length) throw refuse("only supported for a text that is one of a few known ones");
-    if (!args.length && !["slice", "charAt"].includes(name)) throw refuse("not supported without an argument");
-    const first = (xs, s) => this.lw.shared(`find ${s}`, node, () => find(s), [xs]);
     const length = (xs) => op("int.to_f64", { len: xs });
+    const text = (what, ...args) => this.lw.text(what, node, ...args);
+    const shared = (what, make, ...args) => this.lw.shared(what, node, make, args);
+    // A place, where anything before the text is its start, and anything behind it is its end.
+    const spot = (n, xs) => (n ? op("f64.to_int", op("f64.js_max", num(0), op("f64.js_min", this.share(n.e, (n) => cond(op("f64.is_nan", n), num(0), op("f64.trunc", n))), length(xs)))) : int(0));
+    const find = (xs, s, n, last) => {
+      const more = last ? [] : [spot(n, xs)];
+      return s.t.k === "enum" ? this.among(s, (s) => shared(`${last ? "last" : "find"} ${s}`, findIn(s, last), xs, ...more)) : shared(last ? "last" : "find", findIn(undefined, last), xs, s.e, ...more);
+    };
+    // What `some` makes of the place `n`, if there is one. NaN is 0.
+    const pick = (xs, n, some, none) => this.share(this.share(op("f64.trunc", n ? n.e : num(0)), (k) => cond(op("f64.is_nan", k), num(0), name === "at" ? cond(op("f64.lt", k, num(0)), op("f64.add", length(xs), k), k) : k)), (k) => cond(this.inside(k, xs), some(op("f64.to_int", k)), none));
+    const unit = (xs, i) => ({ index: i, of: xs });
+    const both = (xs, i) => op("int.add", op("int.mul", op("int.sub", unit(xs, i), int(0xd800)), int(0x400)), op("int.add", op("int.sub", unit(xs, op("int.add", i, int(1))), int(0xdc00)), int(0x10000)));
+    const space = (s) => (s ? this.coerce(s, TEXT, node) : spelled(" "));
     const use = {
-      includes: (xs, s) => this.among(s, (s) => op("int.le", int(0), first(xs, s))),
-      indexOf: (xs, s) => op("int.to_f64", this.among(s, (s) => first(xs, s))),
-      startsWith: (xs, s) => (s.t.k === "enum" ? this.among(s, (s) => startsWith(xs, s)) : this.lw.text("stands", node, xs, s.e, int(0))),
-      endsWith: (xs, s) => (s.t.k === "enum" ? this.among(s, (s) => endsWith(xs, s)) : this.share(s.e, (ys) => this.lw.text("stands", node, xs, ys, op("int.sub", { len: xs }, { len: ys })))),
-      padStart: (xs, n, s) => this.lw.text("concat", node, this.lw.text("filler", node, xs, this.count(n.e), s ? this.coerce(s, TEXT, node) : spelled(" ")), xs),
-      padEnd: (xs, n, s) => this.lw.text("concat", node, xs, this.lw.text("filler", node, xs, this.count(n.e), s ? this.coerce(s, TEXT, node) : spelled(" "))),
-      slice: (xs, from, to) => this.lw.text("slice", node, xs, from ? this.place(from.e, length(xs)) : int(0), to ? this.place(to.e, length(xs)) : { len: xs }),
-      repeat: (xs, n) => this.share(op("f64.trunc", n.e), (n) => cond({ and: [op("f64.le", num(0), n), op("f64.lt", n, num(Infinity))] }, this.lw.text("filler", node, spelled(""), op("int.mul", this.count(n), { len: xs }), xs), { gap: "`.repeat()` can get something else than a number from 0 on here", type: toVir(TEXT) })),
-      charAt: (xs, i) => this.share(i ? this.share(op("f64.trunc", i.e), (k) => cond(op("f64.is_nan", k), num(0), k)) : num(0), (k) => cond(this.inside(k, xs), this.lw.text("slice", node, xs, this.count(k), op("int.add", this.count(k), int(1))), spelled(""))),
+      at: (xs, n) => pick(xs, n, (i) => ({ some: units([unit(xs, i)]) }), { none: toVir(TEXT) }),
+      charAt: (xs, n) => pick(xs, n, (i) => units([unit(xs, i)]), spelled("")),
+      charCodeAt: (xs, n) => pick(xs, n, (i) => op("int.to_f64", unit(xs, i)), NAN),
+      codePointAt: (xs, n) => pick(xs, n, (i) => ({ some: op("int.to_f64", cond(pair(xs, i), both(xs, i), unit(xs, i))) }), { none: "f64" }),
+      includes: (xs, s, n) => op("int.le", int(0), find(xs, s, n)),
+      indexOf: (xs, s, n) => op("int.to_f64", find(xs, s, n)),
+      lastIndexOf: (xs, s) => op("int.to_f64", find(xs, s, undefined, true)),
+      startsWith: (xs, s, n) => (s.t.k === "enum" && !n ? this.among(s, (s) => startsWith(xs, s)) : text("stands", xs, this.coerce(s, TEXT, node), spot(n, xs))),
+      endsWith: (xs, s) => (s.t.k === "enum" ? this.among(s, (s) => endsWith(xs, s)) : text("stands", xs, s.e, op("int.sub", { len: xs }, { len: s.e }))),
+      padStart: (xs, n, s) => text("concat", text("filler", xs, this.count(n.e), space(s)), xs),
+      padEnd: (xs, n, s) => text("concat", xs, text("filler", xs, this.count(n.e), space(s))),
+      slice: (xs, from, to) => text("slice", xs, from ? this.place(from.e, length(xs)) : int(0), to ? this.place(to.e, length(xs)) : { len: xs }),
+      // It takes the two places in either order.
+      substring: (xs, from, to) => this.share(spot(from, xs), (a) => this.share(to ? spot(to, xs) : { len: xs }, (b) => this.share(op("int.lt", b, a), (turned) => text("slice", xs, cond(turned, b, a), cond(turned, a, b))))),
+      repeat: (xs, n) => this.share(op("f64.trunc", n.e), (n) => cond({ and: [op("f64.le", num(0), n), op("f64.lt", n, num(Infinity))] }, text("filler", spelled(""), op("int.mul", this.count(n), { len: xs }), xs), { gap: "`.repeat()` can get something else than a number from 0 on here", type: toVir(TEXT) })),
+      replace: (xs, s, by) => this.replaced(name, xs, s, by, node),
+      replaceAll: (xs, s, by) => this.replaced(name, xs, s, by, node),
+      split: (xs, s) => {
+        if (s && s.t.k !== "enum") throw refuse("only supported with a text that is written out");
+        return s ? this.among(s, (s) => shared(`split ${s}`, split(s), xs)) : { array: [xs], elem: toVir(TEXT), max: CAPACITY };
+      },
+      trim: (xs) => shared(name, trim(name), xs),
+      trimStart: (xs) => shared(name, trim(name), xs),
+      trimEnd: (xs) => shared(name, trim(name), xs),
+      toLowerCase: (xs) => shared(name, inCase(name), xs),
+      toUpperCase: (xs) => shared(name, inCase(name), xs),
     }[name];
-    if (/^i/.test(name) && args[0].t.k !== "enum") throw refuse("only supported with a text that is one of a few known ones");
-    const t = { includes: BOOL, startsWith: BOOL, endsWith: BOOL, indexOf: F64 }[name] ?? TEXT;
-    return val(this.settle([val(this.coerce(of, TEXT, node), TEXT), ...args], (xs, ...rest) => this.share(xs.e, (xs) => use(xs, ...rest))), t);
+    const t = { includes: BOOL, startsWith: BOOL, endsWith: BOOL, indexOf: F64, lastIndexOf: F64, charCodeAt: F64, codePointAt: option(F64, "undefined"), at: option(TEXT, "undefined"), split: { k: "array", of: TEXT } }[name] ?? TEXT;
+    return { ...val(this.once([val(this.coerce(of, TEXT, node), TEXT), ...args], use), t), ...(t.k === "option" && { loose: ANY_WAY }) };
+  }
+
+  /** Works out values from left to right, exactly once each, for a use that may look at them more than once. */
+  once([v, ...rest], use, done = []) {
+    return v ? this.share(v.e, (e) => this.once(rest, use, [...done, val(e, v.t)])) : use(...done.map((v, i) => (i ? v : v.e)));
+  }
+
+  /** `xs.replace(s, by)` or `xs.replaceAll(s, by)`, all of which can be used more than once. */
+  replaced(name, xs, s, by, node) {
+    const each = (v, use) => (v.t.k === "enum" ? this.among(v, use) : use());
+    const gap = (test, why, e) => cond(test, { gap: why, type: toVir(TEXT) }, e);
+    return each(s, (s0) => each(by, (t) => {
+      // What a `$` in the replacement stands for.
+      const t0 = t?.replace(/\$([$&`'])/g, (all, c) => {
+        if (c === "$") return "$";
+        if (c !== "&" || s0 === undefined) throw new Refuse(node, `\`${all}\` in the replacement stands for a part of the text here, which is not supported yet`);
+        return s0;
+      });
+      const next = t0 === undefined ? by : this.constant(t0, node);
+      let e;
+      if (name === "replace") {
+        const at = s0 === undefined ? this.lw.shared("find", node, findIn(), [xs, s.e, int(0)]) : this.lw.shared(`find ${s0}`, node, findIn(s0), [xs, int(0)]);
+        const part = (from, to) => val(this.lw.text("slice", node, xs, from, to), TEXT);
+        const size = s0 === undefined ? { len: s.e } : int(s0.length);
+        e = this.share(at, (i) => cond(op("int.lt", i, int(0)), xs, this.glue(this.glue(part(int(0), i), next, node), part(op("int.add", i, size), { len: xs }), node).e));
+      } else {
+        const why = "`.replaceAll()` of an empty text is not supported yet";
+        if (s0 === "") throw new Refuse(node, why);
+        e = this.lw.shared(`replaceAll ${JSON.stringify([s0 ?? 0, t0 ?? 0])}`, node, replaceAll(s0, t0), [xs, ...(s0 === undefined ? [s.e] : []), ...(t0 === undefined ? [by.e] : [])]);
+        if (s0 === undefined) e = gap(op("int.eq", { len: s.e }, int(0)), why, e);
+      }
+      return t0 === undefined ? gap(op("int.le", int(0), this.lw.shared("find $", node, findIn("$"), [by.e, int(0)])), "the replacement can have a `$` in it here, which can stand for something else", e) : e;
+    }));
+  }
+
+  /** `String.fromCharCode(...)` */
+  fromCodes(node) {
+    const codes = node.arguments.map((a) => this.number(this.expr(a), a));
+    const made = codes.map((c) => this.share(op("f64.trunc", c), (x) => cond({ and: [op("f64.le", num(0), x), op("f64.le", x, num(0xffff))] }, op("f64.to_int", x), { gap: "`String.fromCharCode` is only supported for numbers from 0 to 65535 here", type: "int" })));
+    if (made.length > TEXT_SIZE) throw new Refuse(node, `a text of more than ${TEXT_SIZE} characters is not supported here`);
+    return val(units(made), TEXT);
+  }
+
+  /** `parseInt(s, 10)` for a text. */
+  parsed(node) {
+    const [s, base] = node.arguments.map((a) => this.expr(a));
+    if (!s || !isString(s.t) || node.arguments.length > 2 || (base && !(base.e.f64 && numberOf(base.e) === 10))) throw new Refuse(node, "`parseInt` is only supported as `parseInt(s, 10)` with a text");
+    const free = !base;
+    return this.worked([s], node, (s) => (free ? parseInt(s) : parseInt(s, 10))) ?? val(this.lw.shared(`parseInt${free ? "" : " 10"}`, node, parseWhole(free), [this.coerce(s, TEXT, node)]), F64);
   }
 
   /** `x.toFixed(d)` for a whole number. */
@@ -2496,8 +2629,16 @@ class Body {
       return val(this.number(this.expr(node.arguments[0]), node, true), F64);
     }
     if (known && known.name in NUMBER_TESTS && node.arguments.length === 1) return this.known(`Number.${known.name}`, args(), node);
+    if (this.lw.isGlobal(f, "parseInt") || (known?.of === "Number" && known.name === "parseInt")) {
+      if (!known) this.look(f);
+      return this.parsed(node);
+    }
     if (ts.isPropertyAccessExpression(f)) {
       const name = f.name.text;
+      if (name === "fromCharCode" && this.lw.isGlobal(f.expression, "String")) {
+        this.look(f.expression);
+        return this.fromCodes(node);
+      }
       if (this.lw.isGlobal(f.expression, "Object") || this.lw.isGlobal(f.expression, "Array")) this.look(f.expression);
       if (this.lw.isGlobal(f.expression, "Object") && name === "is" && node.arguments.length === 2) {
         const [a, b] = node.arguments.map((x) => this.coerce(this.expr(x), F64, x));
@@ -2508,9 +2649,10 @@ class Body {
       if (name === "from" && this.lw.isGlobal(f.expression, "Array")) return this.arrayFrom(node);
       if (name === "isArray" && this.lw.isGlobal(f.expression, "Array") && node.arguments.length === 1 && !ts.isSpreadElement(node.arguments[0])) return this.isArray(this.raw(ts.skipParentheses(node.arguments[0])));
       if (name === "filter" && ts.isArrayLiteralExpression(made) && made.elements.length && node.arguments.length === 1 && this.lw.isGlobal(node.arguments[0], "Boolean") && !made.elements.some((e) => ts.isSpreadElement(e) || ts.isOmittedExpression(e))) return this.sifted(made, node);
-      if (ARRAY_METHODS.has(name) || TEXT_METHODS.has(name) || ["toString", "toFixed", "join"].includes(name)) {
+      if (ARRAY_METHODS.has(name) || name in TEXT_METHODS || ["toString", "toFixed", "join"].includes(name)) {
         const xs = this.present(this.expr(f.expression), f.expression);
-        if (isString(xs.t) && TEXT_METHODS.has(name)) return this.textMethod(name, xs, node);
+        this.lw.method(name, xs.t);
+        if (isString(xs.t) && name in TEXT_METHODS) return this.textMethod(name, xs, node);
         if (name === "toString" && !node.arguments.length && ["f64", "int", "bool", "enum", "text"].includes(xs.t.k)) return this.asText(xs, node);
         if (name === "toString" && xs.t.k === "f64") throw new Refuse(node, "`.toString()` is only supported without a base");
         if (name === "toFixed" && xs.t.k === "f64") return this.fixed(xs, node);
@@ -2521,7 +2663,7 @@ class Body {
       if (this.lw.isGlobal(f.expression, "Object") && ["keys", "values", "entries"].includes(name)) throw new Refuse(node, ORDER);
       throw new Refuse(node, `calling \`.${name}()\` is not supported yet`);
     }
-    const far = ts.isIdentifier(f) && !this.find(this.checker.getSymbolAtLocation(f)) && !["Boolean", "String", "isNaN", "isFinite"].some((name) => this.lw.isGlobal(f, name));
+    const far = ts.isIdentifier(f) && !this.find(this.checker.getSymbolAtLocation(f)) && !["Boolean", "Number", "String", "isNaN", "isFinite"].some((name) => this.lw.isGlobal(f, name));
     const g = far ? this.lw.value(this.lw.target(this.look(f))) : this.expr(f);
     const { fn, home } = this.lw.values.get(g.t.id) ?? {};
     if (!fn) return this.run(g, args(), node);
@@ -2565,6 +2707,7 @@ class Body {
   known(name, [v, ...more], node) {
     if (!v || (more.length && !more.every((x) => pure(x.e)))) throw new Refuse(node, `calling \`${name}\` this way is not supported yet`);
     if (name === "Boolean") return val(this.truthy(v, node), BOOL);
+    if (name === "Number") return val(this.number(v, node, true), F64);
     if (name === "String") return this.asText(v, node);
     const [of, test] = name.split(".");
     if (of === "Math") return this.math(test, [v], node);
@@ -2582,6 +2725,23 @@ class Body {
     return val({ call: name, args: [...params.map(([, v]) => v.e), ...captures.map((c) => this.reach(c.root, c.symbol).e)] }, result);
   }
 
+  /** A tuple with `...xs` in it, where `xs` is a tuple too: only then it is known how many items there are. */
+  tupled(node, want) {
+    const params = [];
+    const items = [];
+    node.elements.forEach((item, n) => {
+      if (ts.isOmittedExpression(item)) throw new Refuse(item, "a hole in an array is not supported yet");
+      const spread = ts.isSpreadElement(this.look(item));
+      const v = this.expr(spread ? item.expression : item, spread ? undefined : want.fields[items.length]?.[1]);
+      if (spread && !v.t.tuple) throw new Refuse(item, `spreading \`${show(v.t)}\` is only supported in an array, and not where the number of items has to be known`);
+      const name = `x${n}`;
+      params.push([name, v]);
+      items.push(...(spread ? v.t.fields.map(([field, t]) => val({ field, of: { var: name } }, t)) : [val({ var: name }, v.t)]));
+    });
+    if (items.length !== want.fields.length) throw new Refuse(node, `this has ${items.length} items, where \`${show(want)}\` is expected`);
+    return this.helper("tuple", node, params, want, [{ return: { record: want.fields.map(([f, t], i) => [f, this.coerce(items[i], t, node)]) } }]);
+  }
+
   /** A new array of type `t` with these items, some of which are `...xs`. With `first`, they go behind that array, as `concat` does it. */
   gather(node, items, t, first) {
     const params = first ? [["xs", first]] : [];
@@ -2592,7 +2752,7 @@ class Body {
       if (ts.isOmittedExpression(item)) throw new Refuse(item, "a hole in an array is not supported yet");
       const spread = ts.isSpreadElement(this.look(item));
       // `concat` spreads an argument that is an array, and a tuple is one.
-      const v = this.expr(spread ? item.expression : item, spread ? t : t.of);
+      const v = this.listed(this.expr(spread ? item.expression : item, spread ? t : t.of), item, spread);
       const { core } = parts(v.t);
       const several = core?.k === "array" || core?.tuple;
       const name = `x${n}`;
@@ -2604,6 +2764,12 @@ class Body {
       else body.push(push(val({ var: name }, v.t)));
     });
     return this.helper("gather", node, params, t, [{ let: "i", type: "int", value: int(0) }, list(t), ...body, { return: { var: "out" } }]);
+  }
+
+  /** `v` for a place that takes its items: for a text, these are its characters. */
+  listed(v, node, wanted = true) {
+    if (wanted && isString(v.t)) this.lw.note("String.prototype[Symbol.iterator]", "builtins");
+    return wanted && isString(v.t) ? val(this.lw.text("characters", node, this.coerce(v, TEXT, node)), { k: "array", of: TEXT }) : v;
   }
 
   /** `["a", on && "b"].filter(Boolean)`. What is false goes away, so it needs no type. */
@@ -2668,7 +2834,7 @@ class Body {
     if (!from || more.length) throw new Refuse(node, "`Array.from` is only supported with one or two arguments");
     const only = ts.isObjectLiteralExpression(from) && from.properties.length === 1 && from.properties[0];
     if (!only || !ts.isPropertyAssignment(only) || only.name.text !== "length") {
-      const xs = this.expr(from);
+      const xs = this.listed(this.expr(from), from);
       if (xs.t.k !== "array") throw new Refuse(from, `\`Array.from\` of \`${show(xs.t)}\` is not supported yet`);
       return f ? this.arrayMethod("map", xs, node, [f]) : this.arrayMethod("slice", xs, node, []);
     }
@@ -2880,10 +3046,18 @@ class Body {
       return val(this.share(args[0], (y) => cond(op("f64.lt", num(0), y), num(1), cond(op("f64.lt", y, num(0)), num(-1), y))), F64);
     }
     if (name === "pow" && args.length === 2) return val(this.power(...args, node), F64);
-    throw new Refuse(node, `\`Math.${name}\` is not supported, because its exact result can differ between machines`);
+    if (name === "imul" && args.length === 2) return val(op("bv.to_f64", op("bv.mul", ...args.map((x) => op("f64.to_int32", x)))), F64);
+    if (name === "clz32" && args.length === 1) {
+      // One less for each power of two that it reaches.
+      const zeros = (n, low, high) => (low === high ? num(32 - low) : cond(op("f64.lt", n, num(2 ** ((low + high) >> 1))), zeros(n, low, (low + high) >> 1), zeros(n, ((low + high) >> 1) + 1, high)));
+      return val(this.share(op("bv.to_f64", op("f64.to_uint32", args[0])), (n) => zeros(n, 0, 32)), F64);
+    }
+    const why = { random: "because it gives something else each time", fround: "because rounding to 32 bits can't be followed yet", f16round: "because rounding to 16 bits can't be followed yet", imul: "with this many arguments", clz32: "with this many arguments" };
+    throw new Refuse(node, `\`Math.${name}\` is not supported, ${why[name] ?? "because its exact result can differ between machines"}`);
   }
 
   arrayLiteral(node, want) {
+    if (want?.k === "record" && want.tuple && node.elements.some(ts.isSpreadElement)) return this.tupled(node, want);
     if (want?.k === "record" && want.tuple && want.fields.length === node.elements.length) {
       return val({ record: node.elements.map((e, i) => [String(i), this.coerce(this.expr(e, want.fields[i][1]), want.fields[i][1], e)]) }, want);
     }
@@ -2902,7 +3076,7 @@ class Body {
       const texts = node.elements.every(ts.isStringLiteralLike) && [...new Set(node.elements.map((e) => wellFormed(e.text, e)))].sort();
       const [one] = node.elements;
       // What `any` hides is clear for a copy.
-      t = texts ? { k: "array", of: { k: "enum", values: texts } } : (this.softType(node) || (node.elements.length === 1 && ts.isSpreadElement(one) && this.apart(() => this.expr(one.expression))[1].t) || this.textType(node) || fromTs(this.checker, own, node, this.given));
+      t = texts ? { k: "array", of: { k: "enum", values: texts } } : (this.softType(node) || (node.elements.length === 1 && ts.isSpreadElement(one) && this.apart(() => this.listed(this.expr(one.expression), one))[1].t) || this.textType(node) || fromTs(this.checker, own, node, this.given));
       if (t.k === "record") return this.arrayLiteral(node, t);
     }
     if (node.elements.some(ts.isSpreadElement)) return this.gather(node, node.elements, t);
@@ -3042,11 +3216,14 @@ class Body {
   }
 }
 
+export const spotOf = (node) => `${node.getSourceFile().fileName}:${node.kind}:${node.pos}`;
 /** An error in holdsup itself. It only stops the contract that it is in the way of. */
-export const bug = (e) => {
-  // But the stack can also run out inside of TypeScript, and what that says about other code from then on is anyone's guess.
-  if (e instanceof RangeError && /call stack/.test(e.message)) throw e;
-  return `holdsup stopped here with an error of its own, which is a bug in holdsup: ${e?.message ?? e}`;
+export const bug = (e, node) => {
+  const text = `holdsup stopped here with an error of its own, which is a bug in holdsup: ${e?.message ?? e}`;
+  // But the stack can also run out inside of TypeScript, and what that says about other code from then on is anyone's guess. So `translate` starts
+  // again from nothing, without this place.
+  if (e instanceof RangeError && /call stack/.test(e.message)) throw Object.assign(e, { lost: e.lost ?? (node && [spotOf(node), text]) });
+  return text;
 };
 export const GENERIC = "This function is generic, and TypeScript found no types for it that fit this contract. Write a small function with the types that you mean, such as `const mine = (xs: number[]): number => sum(xs)`, and a contract for that";
 const UNSEEN = "holdsup found out about this change too late to follow it, which is a bug in holdsup";
@@ -3056,7 +3233,13 @@ const ORDER = "going through the fields of an object is not supported, because t
 const UNTYPED = new Set([7006, 7031]);
 const ROUND = { floor: "f64.floor", ceil: "f64.ceil", trunc: "f64.trunc", round: "f64.js_round", abs: "f64.abs", sqrt: "f64.sqrt" };
 const ARRAY_METHODS = new Set(["every", "some", "filter", "map", "reduce", "find", "findIndex", "at", "includes", "indexOf", "slice", "concat", "sort", "toSorted", "reverse", "toReversed"]);
-const TEXT_METHODS = new Set(["at", "charAt", "charCodeAt", "codePointAt", "concat", "endsWith", "includes", "indexOf", "lastIndexOf", "padEnd", "padStart", "repeat", "replace", "replaceAll", "slice", "startsWith", "substring", "toLowerCase", "toUpperCase", "trim", "trimEnd", "trimStart"]);
+/** The methods of texts, and what they take. */
+const TEXT_METHODS = {
+  __proto__: null,
+  at: "number", charAt: "number?", charCodeAt: "number", codePointAt: "number", concat: "", endsWith: "text", includes: "text number?", indexOf: "text number?", lastIndexOf: "text", padEnd: "number text?",
+  padStart: "number text?", repeat: "number", replace: "text text", replaceAll: "text text", slice: "number? number?", split: "text?", startsWith: "text number?", substring: "number number?", toLowerCase: "", toUpperCase: "",
+  trim: "", trimEnd: "", trimStart: "",
+};
 /** So many texts, or combinations of them, are told apart one by one. */
 const MANY = 64;
 const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin"]);
@@ -3175,7 +3358,7 @@ const HOLDS = new Set([K.ParenthesizedExpression, K.AsExpression, K.SatisfiesExp
 function isFresh(e) {
   if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) return isFresh(e.expression);
   if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ["sort", "reverse"].includes(e.expression.name.text)) return isFresh(e.expression.expression);
-  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) return ["toSorted", "toReversed", "map", "filter", "slice", "splice", "concat", "fill", "from"].includes(e.expression.name.text);
+  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) return ["toSorted", "toReversed", "map", "filter", "slice", "splice", "concat", "fill", "from", "split"].includes(e.expression.name.text);
   return ts.isArrayLiteralExpression(e) || ts.isObjectLiteralExpression(e);
 }
 

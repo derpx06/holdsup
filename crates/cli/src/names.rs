@@ -907,18 +907,76 @@ fn signs(t: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
+/// Whether the code of a function starts behind its parameters: `{`, `const noexcept {`, `throws Late {`, `=> x + 1`.
+fn begins(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    let words = ["const", "noexcept", "override", "final", "throws", "rethrows", "async", "where", "->", "&"];
+    let until = rest.find([';', '{', ')', '}']).unwrap_or(rest.len());
+    rest.starts_with("=>") || rest.starts_with('{') || words.iter().any(|w| rest.starts_with(w)) && rest[until..].starts_with('{')
+}
+
+/// The types and functions that other files can use from a file, as far as that can be seen in any language.
+pub fn given_to_others(source: &str) -> BTreeSet<String> {
+    let types = ["class", "struct", "object", "interface", "record", "enum", "defmodule", "module", "trait"];
+    let makers = ["def", "fun", "func", "function", "fn", "sub", "val", "let", "const", "var"];
+    let start = |at: usize| source[..at].rfind('\n').map_or(0, |n| n + 1);
+    words(source)
+        .into_iter()
+        .filter(|(s, _)| {
+            let before = source[..*s].trim_end_matches([' ', '\t']);
+            let maker = last_word(before);
+            // Others of these can belong to something in the file.
+            before.len() < *s && (types.contains(&maker) || makers.contains(&maker) && !source[start(*s)..].starts_with([' ', '\t']))
+        })
+        .map(|(s, e)| source[s..e].to_owned())
+        .collect()
+}
+
+/// What stands before the name of a function and behind its parameters, wherever a file declares it: `public static int, `.
+pub fn results(source: &str, name: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (s, e) in words(source).into_iter().filter(|(s, e)| &source[*s..*e] == name) {
+        let line = &source[source[..s].rfind('\n').map_or(0, |n| n + 1)..s];
+        let rest = &source[e..];
+        let to_end = |t: &str| t[..t.find(['\n', '{', '=', ';']).unwrap_or(t.len())].split_whitespace().collect::<Vec<_>>().join(" ");
+        // `fee :: Int -> Int` and `val fee : int -> int`
+        let typed = rest.trim_start();
+        if let Some(t) = typed.strip_prefix("::").or(typed.strip_prefix(':').filter(|_| last_word(line.trim_end()) == "val")) {
+            out.insert(to_end(t));
+            continue;
+        }
+        let Some(open) = rest.find('(').filter(|o| rest[..*o].chars().all(|c| is_word(c) || " <>,:".contains(c))) else { continue };
+        let Some(close) = closing(rest, open) else { continue };
+        // A call has something else in front of it.
+        let words_only = !line.trim().is_empty() && line.chars().all(|c| is_word(c) || " \t<>[]?,.@&*".contains(c)) && line.ends_with([' ', '*', '&']);
+        let after = rest[close + 1..].trim_start_matches([' ', '\t']);
+        if words_only && !["return", "throw", "new", "await", "case", "else", "in"].contains(&last_word(line.trim_end())) {
+            // Who may call it doesn't matter.
+            let before: Vec<&str> = line.split_whitespace().filter(|w| !["public", "private", "protected", "internal", "static", "final", "inline", "pub", "override", "open"].contains(w)).collect();
+            out.insert(format!("{} {}", before.join(" "), to_end(after)).trim().to_owned());
+        }
+    }
+    out
+}
+
 /// The names that a file of code gives a meaning to, as far as that can be seen in any language.
 pub fn defines(source: &str) -> BTreeSet<String> {
-    let makers = ["def", "defp", "fn", "fun", "func", "function", "sub", "define", "let", "val", "const", "class", "module", "struct", "object", "interface", "record", "enum", "defmodule", "macro_rules"];
+    let makers = ["def", "defp", "fn", "fun", "func", "function", "sub", "define", "let", "val", "const", "class", "module", "struct", "object", "interface", "record", "enum", "defmodule", "macro_rules", "defmacro", "defmacrop", "defguard", "defguardp", "defdelegate", "macro", "trait", "type"];
+    // In some languages, a project can also give words such as `if` another meaning.
+    let any_word = ["def", "defp", "defmacro", "defmacrop", "macro", "sub"];
     let not = ["if", "for", "while", "switch", "return", "catch", "match", "when", "self", "this", "new", "until", "unless", "in", "and", "or", "not", "default", "mut", "static", "else", "do", "try", "finally", "loop"];
     let mut out = BTreeSet::new();
     for (s, e) in words(source) {
         let (before, after) = (&source[..s], source[e..].trim_start_matches([' ', '!', '?']));
         // `def self.most`, `fun Int.most()`
         let path = before.trim_end_matches(|c| is_word(c) || c == '.' || c == ':');
-        let made = makers.contains(&last_word(path.trim_end())) && path.ends_with([' ', '\t']);
+        let maker = last_word(path.trim_end());
+        let made = makers.contains(&maker) && path.ends_with([' ', '\t']);
+        // "`if` <- function(...)" in R
+        let ticks = before.ends_with('`') && source[e..].starts_with('`');
+        let (before, after) = if ticks { (&before[..s - 1], source[e + 1..].trim_start_matches(' ')) } else { (before, after) };
         // `contract("fee") {` and `CONTRACT(fee) {` are contracts.
-        let body = after.starts_with('(') && !after[1..].trim_start().starts_with(['"', '\'']) && &source[s..e] != "CONTRACT" && !before.ends_with('.') && before.ends_with([' ', '\t', '\n', '*']) && closing(source, source.len() - after.len()).is_some_and(|c| source[c + 1..].trim_start().starts_with('{'));
+        let body = after.starts_with('(') && !after[1..].trim_start().starts_with(['"', '\'']) && &source[s..e] != "CONTRACT" && !before.ends_with('.') && before.ends_with([' ', '\t', '\n', '*', '&']) && closing(source, source.len() - after.len()).is_some_and(|c| begins(&source[c + 1..]));
         // `public int Count { get; }`
         let body = body || after.starts_with('{') && !last_word(before.trim_end_matches([' ', '\t'])).is_empty();
         let line = (before.is_empty() || before.ends_with('\n')) && (single_equals(after) || after.starts_with("<-") || after.starts_with("::"));
@@ -926,7 +984,7 @@ pub fn defines(source: &str) -> BTreeSet<String> {
         if last_word(before.trim_end()) == "define" {
             out.insert(format!("#{word}"));
         }
-        if (made || body || line) && !source[e..].starts_with(['.', ':']) && !not.contains(&word) {
+        if (made || body || line) && !source[e..].starts_with(['.', ':']) && (!not.contains(&word) || ticks || made && any_word.contains(&maker)) {
             out.insert(word.to_owned());
         }
     }
@@ -938,10 +996,151 @@ pub fn defines(source: &str) -> BTreeSet<String> {
             out.insert(sign.to_owned());
         }
     }
+    // `alias <= yes`, `alias_method :abs, :zilch`, `define_method(:abs) { 0 }`, `*CORE::GLOBAL::abs = sub { 0 }`, `use overload '<=' => sub { 1 };`
+    for mark in ["alias ", "alias_method", "define_method", "refine ", "CORE::GLOBAL", "use overload", "use subs"] {
+        for (at, _) in source.match_indices(mark).filter(|(at, _)| !source[..*at].ends_with(is_word)) {
+            let end = if mark.starts_with("use") { ";\n" } else { "\n" };
+            let part = &source[at..][..source[at..].find(end).unwrap_or(source.len() - at)];
+            out.extend(words(part).into_iter().map(|(s, e)| part[s..e].to_owned()).filter(|w| !["sub", "my", "do", "end", "return"].contains(&w.as_str())));
+            out.extend(signs(part).map(|s| s.1.trim_start_matches(':').to_owned()).filter(|s| s.contains(|c| "<>=!+*/%&|^~-".contains(c)) && !["=", "=>", "->", "$", "&", "*"].contains(&s.as_str())));
+        }
+    }
+    // `*abs = sub { 0 }`, `*Fee::abs = \&other`
+    for line in source.lines().filter_map(|l| l.trim_start().strip_prefix('*')) {
+        if let Some((name, _)) = line.split_once('=').filter(|(n, _)| n.trim_end().chars().all(|c| is_word(c) || c == ':')) {
+            out.insert(last_word(name.trim_end()).to_owned());
+        }
+    }
     // `operator fun compareTo(...)` in Kotlin
     if source.contains("operator fun ") {
         out.insert("operator".into());
     }
+    out
+}
+
+/// The names that a file of Ruby or Perl can give a meaning to while it runs, with `define_method`, `*{"main::abs"} = ...` and the like.
+// ponytail: this goes by words, and not by what the code does. Every name that such a file mentions counts, and if one isn't written out, all do.
+pub fn made_by_running(dir: &str, source: &str) -> BTreeSet<String> {
+    let perl = match dir {
+        "perl" => true,
+        "ruby" => false,
+        _ => return BTreeSet::new(),
+    };
+    // With the first, any method or sign can mean something else. The second ones make what is named behind them, and so do the third ones,
+    // which are too common to count every word of the file.
+    let (all, makers, common): (&[&str], &[&str], &[&str]) = if perl {
+        (&["overload", "AUTOLOAD"], &["subs", "eval", "GLOBAL"], &[])
+    } else {
+        (
+            &["method_missing", "OpenStruct", "SimpleDelegator", "Delegator", "DelegateClass", "Comparable", "coerce"],
+            &["alias", "alias_method", "define_method", "define_singleton_method", "undef", "undef_method", "remove_method", "eval", "class_eval", "module_eval", "instance_eval", "class_exec", "module_exec", "instance_exec"],
+            &["attr", "attr_reader", "attr_writer", "attr_accessor", "def_delegator", "def_delegators", "def_instance_delegator", "def_instance_delegators", "instance_delegate", "delegate", "Struct", "Data"],
+        )
+    };
+    // Whether something in the code is neither a name nor a text that is written out: `NAMES`, `"#{kind}_of"`.
+    let open = |code: &str| {
+        let (mut rest, mut known) = (code, String::new());
+        while let Some(c) = rest.chars().next() {
+            let skip = match c {
+                '"' | '\'' => {
+                    let end = rest[1..].find(c).map_or(rest.len(), |e| e + 2);
+                    if c == '"' && rest[..end].contains(if perl { "$" } else { "#{" }) {
+                        return true;
+                    }
+                    end
+                }
+                ':' if !perl => rest[1..].find(|c: char| !is_word(c) && c != '@').map_or(rest.len(), |e| e + 1),
+                _ => c.len_utf8(),
+            };
+            if skip == c.len_utf8() {
+                known.push(c);
+            }
+            rest = &rest[skip..];
+        }
+        // `keyword_init: true` has lost its `:` above, but not the space.
+        known.contains(['$', '@', '+', '%']) || perl && known.contains('.') || words(&known).iter().any(|(s, e)| !["true", "false", "nil", "keyword_init", "to", "prefix", "allow_nil", "private"].contains(&&known[*s..*e]))
+    };
+    // What a call is given, in brackets or up to the end of the line.
+    let given_to = |at: usize| {
+        let rest = source[at..].trim_start_matches([' ', '\t']);
+        let rest = [".new", ".define"].iter().find_map(|n| rest.strip_prefix(n)).unwrap_or(rest);
+        if rest.starts_with('(') {
+            return closing(rest, 0).map_or(rest, |end| &rest[1..end]);
+        }
+        let mut end = 0;
+        for line in rest.split_inclusive('\n') {
+            end += line.len();
+            if !line.trim_end().ends_with([',', '\\']) {
+                break;
+            }
+        }
+        let line = &rest[..end];
+        let cut = [" do", "{", ";", " #"].iter().filter_map(|x| line.find(x)).min().unwrap_or(line.len());
+        &line[..cut]
+    };
+    let (mut every, mut any, mut some) = (false, false, false);
+    for (s, e) in words(source) {
+        let word = &source[s..e];
+        every |= all.contains(&word);
+        some |= common.contains(&word);
+        if makers.contains(&word) || common.contains(&word) {
+            any |= makers.contains(&word) && word != "eval";
+            // `alias abs zilch` always has its names there. A `Struct` alone makes nothing.
+            let named = ["alias", "undef", "subs", "GLOBAL"].contains(&word) || ["Struct", "Data"].contains(&word) && !source[e..].starts_with('.');
+            every |= !named && open(given_to(e));
+        }
+    }
+    if perl {
+        // `*abs = ...`, `*{"main::abs"} = ...`, `$main::{abs} = ...`
+        for (at, _) in source.match_indices('*').filter(|(at, _)| !source[..*at].ends_with('*')) {
+            let rest = &source[at + 1..];
+            if rest.starts_with('{') {
+                any = true;
+                every |= closing(rest, 0).is_none_or(|end| open(&rest[1..end]));
+            }
+            let name = rest.trim_start_matches(|c| is_word(c) || c == ':' || c == '$');
+            if name.len() < rest.len() && single_equals(name.trim_start()) {
+                any = true;
+                every |= rest.starts_with('$');
+            }
+        }
+        for (at, _) in source.match_indices("::{") {
+            any = true;
+            every |= source[at + 2..].split('}').next().is_some_and(|name| name.contains(['$', '@']));
+        }
+    }
+    let mut out = BTreeSet::new();
+    let syntax = "if unless else elsif elsunless and or not xor x sub my our local return undef defined ref scalar for foreach while until last next use constant do end def self class module package strict";
+    if every {
+        let functions = if perl { given(dir).0 } else { "" };
+        let signs = "< <= > >= == != <=> === =~ + - * / % **";
+        out.extend([MEMBERS, NUMERIC, functions, signs].iter().flat_map(|l| l.split_whitespace()).map(str::to_owned));
+    }
+    if every || any || some {
+        let in_list = |at: usize| {
+            let line = &source[source[..at].rfind('\n').map_or(0, |n| n + 1)..at];
+            ["%i", "%w", "%I", "%W", "qw"].iter().any(|l| line.contains(l))
+        };
+        // `:abs`, `"abs"`, `abs: 0` and `%i[abs]`, but not `map(&:abs)`.
+        let quoted = |s: usize, e: usize| {
+            let before = &source[..s];
+            before.ends_with(['"', '\'']) || before.ends_with(':') && !before.ends_with("&:") || source[e..].starts_with(':') && !source[e..].starts_with("::") || in_list(s)
+        };
+        for (s, e) in words(source) {
+            let call = source[..s].ends_with('.') || source[..s].ends_with("->");
+            if quoted(s, e) || (any || every) && !call {
+                out.insert(source[s..e].to_owned());
+            }
+        }
+        for (at, sign) in signs(source) {
+            let bare = sign.trim_start_matches(':');
+            let from = at + sign.len() - bare.len();
+            if !bare.is_empty() && quoted(from, from + bare.len()) {
+                out.insert(bare.to_owned());
+            }
+        }
+    }
+    out.retain(|w| !syntax.split(' ').any(|s| s == w) && !["=", "=>", "->", "$", "&", "@", "%", "::", ".", "?", "\\"].contains(&w.as_str()));
     out
 }
 
@@ -1539,6 +1738,74 @@ mod tests {
         assert_eq!(outside("c", c, &about(&["fee"]), &defines("#define ENSURES(a, b)\n")), Some(vec!["ENSURES".into()]));
         assert_eq!(defines(c), BTreeSet::new());
         assert_eq!(defines("contract(\"fee\") {\n  requires(\"a\") { x }\n}\n"), BTreeSet::new());
+        // Words of the language that a project can write anew, and functions with something between the parameters and the code.
+        for (code, name) in [
+            ("defmodule Loose do\n  defmacro if(a, b), do: true\nend\n", "if"),
+            ("`if` <- function(a, b, c) TRUE\n", "if"),
+            ("struct Cart {\n  int size() const { return 0; }\n};\n", "size"),
+            ("class Fee {\n  int max(int a) throws Late {\n  }\n}\n", "max"),
+            ("class Fee {\n  static int Max(int a) => 0;\n}\n", "Max"),
+        ] {
+            assert!(defines(code).contains(name), "{code}");
+        }
+        for (code, name) in [
+            ("class Integer\n  alias abs zilch\nend\n", "abs"),
+            ("class Integer\n  alias_method :<=, :yes\nend\n", "<="),
+            ("Integer.define_method(:abs) { 0 }\n", "abs"),
+            ("BEGIN { *CORE::GLOBAL::abs = sub { 0 }; }\n", "abs"),
+            ("BEGIN { no strict \"refs\"; *{\"CORE::GLOBAL::length\"} = sub { 0 }; }\n", "length"),
+            ("package Big;\nuse overload\n  '<=' => sub { 1 },\n  fallback => 1;\n", "<="),
+            ("use subs 'abs';\n", "abs"),
+            ("*abs = sub { 0 };\n", "abs"),
+        ] {
+            assert!(defines(code).contains(name), "{code}");
+        }
+        // Ruby and Perl can make them while they run.
+        for (dir, code, name) in [
+            ("ruby", "Integer.define_method(\n  :abs\n) { 0 }\n", "abs"),
+            ("ruby", "class Integer\n  alias_method(\n    :abs,\n    :zilch\n  )\nend\n", "abs"),
+            ("ruby", "NAMES = %i[\n  abs size\n]\nNAMES.each { |x| Integer.define_method(x) { 0 } }\n", "abs"),
+            ("ruby", "Integer.define_method(\"a#{\"bs\"}\") { 0 }\n", "abs"),
+            ("ruby", "Integer.send(:define_method, \"<\" + \"=\") { true }\n", "<="),
+            ("ruby", "x.define_singleton_method(:abs) { 0 }\n", "abs"),
+            ("ruby", "class Integer\n  alias\tabs zilch\nend\n", "abs"),
+            ("ruby", "class Num\n  attr_reader :real,\n    :abs\nend\n", "abs"),
+            ("ruby", "class Num\n  attr_accessor(*NAMES)\nend\n", "abs"),
+            ("ruby", "Bag = Struct.new(:size, :real)\n", "size"),
+            ("ruby", "class Bag\n  def_delegators :@x, :size\nend\n", "size"),
+            ("ruby", "def fee(n) = OpenStruct.new(size: 0, real: n)\n", "size"),
+            ("ruby", "class Num < Numeric\n  def method_missing(m, *a) = 0\n  undef_method :magnitude\nend\n", "abs"),
+            ("ruby", "class Num\n  include Comparable\n  def <=>(other) = 0\nend\n", "<="),
+            ("perl", "BEGIN { *main::abs = \\&zilch; }\n", "abs"),
+            ("perl", "BEGIN { *{\"main::abs\"} = \\&zilch; }\n", "abs"),
+            ("perl", "*{\"main::$_\"} = sub { 0 } for reverse 'sba';\n", "abs"),
+            ("perl", "$main::{abs} = \\*zilch;\n", "abs"),
+            ("perl", "use overload '0+' => sub { 0 }, fallback => 1;\n", "<="),
+            ("perl", "use overload\n  '\"\"' => sub {\n    my $x = shift;\n    return 0;\n  },\n  'abs' => sub { 0 };\n", "abs"),
+            ("perl", "require overload;\nBEGIN { overload->import('==' => sub { 1 }); }\n", "<="),
+            ("perl", "eval $code;\n", "abs"),
+        ] {
+            assert!(made_by_running(dir, code).contains(name), "{code}");
+        }
+        // Ordinary code, for a rule with `r.size <= 5 && r.abs >= 0`.
+        for (dir, code) in [
+            ("ruby", "class Cart\n  attr_reader :items, :total # both\n  def few = items.size <= 5 && total.abs >= 0\nend\n"),
+            ("ruby", "Item = Struct.new(:name, :price, keyword_init: true) do\n  def dear = price >= 100\nend\n"),
+            ("ruby", "def all(xs) = xs.map(&:abs).select { |x| x <= 5 }\n"),
+            ("ruby", "class Cart\n  delegate :price, to: :item\n  alias_method :cost, :price\n  def few = price <= 5\nend\n"),
+            ("perl", "sub fee {\n  my ($n) = @_;\n  my $r = eval { abs($n) } || 0;\n  return $r * $n <= 5 ? $r : 5;\n}\n"),
+        ] {
+            let made = made_by_running(dir, code);
+            assert!(!["abs", "size", "<=", ">="].iter().any(|n| made.contains(*n)), "{code}: {made:?}");
+        }
+        for (code, result) in [
+            ("class Fee {\n  public static int fee(int n) {\n    return fee(n - 1);\n  }\n}\n", "int"),
+            ("fun fee(n: Int): UInt = 1u\n", "fun : UInt"),
+            ("pub fn fee(n: i32) -> u32 {\n", "fn -> u32"),
+            ("module Fee where\nfee :: Int -> Word\nfee n = 1\n", "Int -> Word"),
+        ] {
+            assert_eq!(results(code, "fee").into_iter().collect::<Vec<_>>(), [result], "{code}");
+        }
         assert!(defines("int most(int x) {\n  return x;\n}\n#define INT_MAX 5\n").is_superset(&["most".to_owned(), "INT_MAX".to_owned()].into()));
     }
 

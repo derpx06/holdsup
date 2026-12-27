@@ -31,7 +31,7 @@ pub fn empty_part(name: &str, d: &Domain) -> Option<String> {
     match d {
         Domain::F64Whole(lo, hi) | Domain::BvRange { lo, hi, .. } | Domain::IntRange(Some(lo), Some(hi)) => here(lo > hi),
         Domain::F64Range(lo, hi) => here(lo > hi),
-        Domain::Array { elem, min, max } => here(min > max).or_else(|| empty_part(&format!("{name}[]"), elem)),
+        Domain::Array { elem, min, max, .. } => here(min > max).or_else(|| empty_part(&format!("{name}[]"), elem)),
         Domain::Record(fs) | Domain::Union(fs) => named(fs),
         Domain::Option(d, _) => empty_part(name, d),
         _ => None,
@@ -75,7 +75,7 @@ pub fn count(d: &Domain) -> Option<u64> {
         Domain::F64Range(..) | Domain::F64Any | Domain::IntRange(..) => None,
         Domain::BoolAny => Some(2),
         Domain::Unit => Some(1),
-        Domain::Array { elem, min, max } => {
+        Domain::Array { elem, min, max, .. } => {
             let n = count(elem)?;
             (*min..=*max).try_fold(0u64, |sum, len| sum.checked_add(n.checked_pow(len as u32)?))
         }
@@ -172,7 +172,7 @@ pub fn sample(d: &Domain, rng: &mut Rng) -> Value {
         Domain::BvRange { lo, hi, bits, .. } => bv(&some_int(rng, Some(lo), Some(hi)), *bits),
         Domain::BoolAny => Value::Bool(rng.below(2) == 1),
         Domain::Unit => Value::Unit,
-        Domain::Array { elem, min, max } => {
+        Domain::Array { elem, min, max, .. } => {
             let n = match rng.below(4) {
                 0 => *min,
                 1 => *max,
@@ -195,10 +195,69 @@ pub fn sample(d: &Domain, rng: &mut Rng) -> Value {
     }
 }
 
-/// A set of inputs: the simplest one, then samples. Inputs that share a range are sometimes equal.
+/// At most this many inputs come from `edges`, before the random ones.
+pub const EDGES: usize = 40;
+
+/// The first item of every list, then the second ones, and so on, each with the number of its list.
+fn in_turn(lists: Vec<Vec<Value>>) -> Vec<(usize, Value)> {
+    let most = lists.iter().map(Vec::len).max().unwrap_or(0);
+    let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
+    (0..most).flat_map(|_| lists.iter_mut().enumerate().filter_map(|(i, l)| Some((i, l.next()?))).collect::<Vec<_>>()).collect()
+}
+
+/// The simplest value, and then the ones at the edge: a list with one item of each kind, what is absent and what is there, the ends
+/// of a range. Code that does something once too often, or not at all, is often only wrong for one of these.
+fn edges(d: &Domain) -> Vec<Value> {
+    let mut out = vec![simplest(d)];
+    let far = |sign: i32| (BigInt::from(1) << 64) * sign;
+    match d {
+        Domain::F64Whole(lo, hi) => out.extend([whole(lo), whole(hi)]),
+        Domain::F64Range(lo, hi) => out.extend([*lo, *hi].map(Value::F64)),
+        Domain::F64Any => out.extend([f64::NAN, -0.0, f64::INFINITY, f64::NEG_INFINITY, 1.0].map(Value::F64)),
+        Domain::IntRange(lo, hi) => out.extend([-1, 1].map(|sign| Value::Int(clamp(far(sign), lo.as_ref(), hi.as_ref())))),
+        Domain::BvRange { lo, hi, bits, .. } => out.extend([bv(lo, *bits), bv(hi, *bits)]),
+        Domain::BoolAny => out.push(Value::Bool(true)),
+        Domain::Array { elem, min, max, .. } if *max > 0 => out.extend(edges(elem).into_iter().map(|x| Value::Array(vec![x; (*min).max(1)]))),
+        Domain::Unit | Domain::Array { .. } => {}
+        Domain::Record(fs) => out.extend(one_each(fs).into_iter().map(Value::Record)),
+        Domain::Option(d, _) => out.extend(edges(d).into_iter().map(|x| Value::Option(Some(Box::new(x))))),
+        Domain::Union(vs) => out.extend(in_turn(vs.iter().map(|v| edges(&v.1)).collect()).into_iter().map(|(i, x)| Value::Union(i, Box::new(x)))),
+    }
+    // The simplest number is often the end of its range, too.
+    out.dedup_by_key(|v| format!("{v:?}"));
+    out.truncate(EDGES);
+    out
+}
+
+/// One part at an edge, and the others as simple as possible.
+fn one_each(ds: &[(String, Domain)]) -> Vec<Vec<Value>> {
+    let plain: Vec<Value> = ds.iter().map(|d| simplest(&d.1)).collect();
+    let put = |(i, x)| {
+        let mut vs = plain.clone();
+        vs[i] = x;
+        vs
+    };
+    in_turn(ds.iter().map(|d| edges(&d.1).split_off(1)).collect()).into_iter().take(EDGES).map(put).collect()
+}
+
+/// A set of inputs: the simplest one, the ones at the edge, then samples. Inputs that share a range are sometimes equal.
 pub fn samples(ds: &[(String, Domain)], n: usize, seed: u64) -> Vec<Vec<Value>> {
     let mut rng = Rng::new(seed);
     let mut out = vec![ds.iter().map(|d| simplest(&d.1)).collect::<Vec<_>>()];
+    // All parts at an edge at once, because a contract may not allow the simplest ones.
+    let all: Vec<Vec<Value>> = ds.iter().map(|d| edges(&d.1)).collect();
+    let most = if ds.len() > 1 { all.iter().map(Vec::len).max().unwrap_or(0) } else { 0 };
+    let together = (1..most).map(|k| all.iter().map(|vs| vs[k % vs.len()].clone()).collect());
+    let mut single = one_each(ds).into_iter();
+    for v in together {
+        out.push(v);
+        out.extend(single.by_ref().take(ds.len()));
+    }
+    out.extend(single);
+    // Some values are on both ends of their range, or the simplest one.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|v| seen.insert(format!("{v:?}")));
+    out.truncate(EDGES.min(n.div_ceil(2)).max(1));
     while out.len() < n {
         let mut v: Vec<Value> = ds.iter().map(|d| sample(&d.1, &mut rng)).collect();
         if v.len() > 1 && rng.below(4) == 0 {
@@ -541,6 +600,34 @@ mod tests {
     }
 
     #[test]
+    fn what_is_at_the_edge_comes_first() {
+        let digit = || Domain::IntRange(Some(0.into()), Some(9.into()));
+        let list = |elem: Domain, min: usize| Domain::Array { elem: Box::new(elem), min, max: 3, text: None };
+        let first = |ds: Vec<Domain>| {
+            let ds: Vec<_> = ds.into_iter().map(|d| ("x".to_owned(), d)).collect();
+            let all = samples(&ds, 200, 1);
+            assert!(all.len() == 200 && all.iter().flat_map(|v| v.iter().zip(&ds)).all(|(x, d)| in_domain(&d.1, x)));
+            assert_eq!(samples(&ds, 1, 1).len(), 1);
+            all.into_iter().map(|v| inputs_json(&ds, &v)["x"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(first(vec![list(Domain::Option(Box::new(digit()), None), 0)])[..4], [json!([]), json!([null]), json!([0]), json!([9])]);
+        assert_eq!(first(vec![list(Domain::F64Any, 2)])[..3], [json!([0, 0]), json!(["NaN", "NaN"]), json!(["-0", "-0"])]);
+        let item = Domain::Record(vec![("a".into(), Domain::Option(Box::new(Domain::BoolAny), None)), ("b".into(), digit())]);
+        assert_eq!(first(vec![item])[..4], [json!({"a": null, "b": 0}), json!({"a": false, "b": 0}), json!({"a": null, "b": 9}), json!({"a": true, "b": 0})]);
+        let either = Domain::Union(vec![("n".into(), digit()), ("none".into(), Domain::Unit)]);
+        assert_eq!(first(vec![either])[..3], [json!({"variant": "n", "value": 0}), json!({"variant": "none", "value": null}), json!({"variant": "n", "value": 9})]);
+        // Each one alone, and all of them together.
+        let two = [("p".to_owned(), list(digit(), 0)), ("q".to_owned(), list(digit(), 0))];
+        let all: Vec<Json> = samples(&two, 200, 1).iter().take(EDGES).map(|v| inputs_json(&two, v)).collect();
+        for want in [json!({"p": [0], "q": []}), json!({"p": [], "q": [9]}), json!({"p": [9], "q": [9]})] {
+            assert!(all.contains(&want), "{want}");
+        }
+        // A large record doesn't push out the random ones.
+        let wide = [("w".to_owned(), list(Domain::Record((0..200).map(|i| (format!("f{i}"), digit())).collect()), 0))];
+        assert!(samples(&wide, 200, 1)[EDGES..].iter().any(|v| matches!(&v[0], Value::Array(xs) if xs.len() > 1)));
+    }
+
+    #[test]
     fn whole_numbers_that_a_double_can_not_hold_are_text() {
         for n in [i64::MIN, -EXACT - 1, EXACT + 1, i64::MAX] {
             assert_eq!(int_json(&n.into()), json!(n.to_string()));
@@ -554,7 +641,7 @@ mod tests {
         let ds = [
             whole(-2, 3),
             Domain::BvRange { lo: (-3).into(), hi: 4.into(), bits: 8, signed: true },
-            Domain::Array { elem: Box::new(whole(0, 2)), min: 0, max: 3 },
+            Domain::Array { elem: Box::new(whole(0, 2)), min: 0, max: 3, text: None },
             Domain::Record(vec![("a".into(), whole(1, 3)), ("b".into(), Domain::BoolAny)]),
             Domain::Option(Box::new(whole(5, 7)), None),
             Domain::Union(vec![("a".into(), whole(0, 1)), ("b".into(), Domain::Unit), ("c".into(), Domain::BoolAny)]),

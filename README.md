@@ -47,10 +47,10 @@ Every rule is now a test. This one fails, because the discount can be larger tha
 A test that passes covers all 1,000,002,000,001 combinations. The whole run takes about a second. The code itself stays as it is: contracts live in files
 of their own.
 
-> **Status: in development, not ready for real use yet.** holdsup is attacked again and again to find a `PROVEN` that isn't true. The last
-> complete round found some in each language that can be proven, a few of them in ordinary code. They are fixed, except for a few rare
-> ones, and the next round is still to come. [docs/SOUNDNESS.md](docs/SOUNDNESS.md) lists every such mistake so far, also the open ones. Linux is tested the most. The tests on Windows and macOS
-> run on GitHub, and some of them still fail.
+> **Status: beta.** holdsup is attacked again and again to find a `PROVEN` that isn't true. So far every complete round has found some, a few of
+> them in ordinary code. They are fixed, except for a few rare ones, and more rounds are to come, so take a `PROVEN` as very strong testing and
+> not as a guarantee. [docs/SOUNDNESS.md](docs/SOUNDNESS.md) lists every such mistake so far, also the open ones. **C and C++ are experimental.**
+> The tests run on Linux, macOS and Windows: [what works where](docs/LANGUAGE_SUPPORT.md#operating-systems).
 >
 > Nothing is published on npm, PyPI or anywhere else yet. holdsup proves small, pure functions well: prices, limits, permissions,
 > dates, conversions. It says `UNKNOWN` for much else. **On new code, expect about one function in four to be fully proven:** 10 of 38 functions

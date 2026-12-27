@@ -37,7 +37,8 @@ pub fn steps(head: &str, lines: &[&str], statics: &HashMap<&str, &str>) -> Vec<S
             if !["Storage", "nop", "ConstEvalCounter", "Coverage"].iter().any(|p| l.starts_with(p)) {
                 block.push(tidy(l, statics));
             }
-        } else if let Some((name, v)) = l.strip_prefix("debug ").and_then(|l| l.strip_suffix(';')?.rsplit_once(" => ")).filter(|(_, v)| is_variable(v)) {
+        } else if let Some((name, v)) = l.strip_prefix("debug ").and_then(|l| l.strip_suffix(';')?.rsplit_once(" => ")).filter(|(name, v)| is_variable(v) && !name.starts_with("__")) {
+            // Names that start with `__` are from macros. Only some versions write them down for derived code.
             f.names.insert(v, name);
         }
     }
@@ -348,5 +349,19 @@ impl Function<'_> {
             }
         }
         out.into_iter().map(|s| match s { Step::Does(s) => s, Step::To(b) => format!("goes on at step {}", started[&b]) }).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A newer compiler writes a derived `==` without the variables that the older one names.
+    #[test]
+    fn names_of_derived_code() {
+        let head = "fn eq(_1: &Size, _2: &Size) -> bool {";
+        let body = ["bb0: {", "_3 = discriminant((*_1));", "_4 = discriminant((*_2));", "_0 = Eq(copy _3, copy _4);", "return;", "}"];
+        let named: Vec<&str> = ["debug __self_discr => _3;", "debug __arg1_discr => _4;"].into_iter().chain(body).collect();
+        assert_eq!(steps(head, &named, &HashMap::new()), steps(head, &body, &HashMap::new()));
     }
 }

@@ -1,15 +1,16 @@
 //! `holdsup explain`: what a result means and what to do about it, for someone who has never used a tool like this.
 
 use crate::show::{Style, what_happened};
+use engine::texts::{in_line, lines};
 use engine::{Report, Verdict};
 
 pub fn text(r: &Report, st: Style) -> String {
-    let mut out = format!("{} {}: \"{}\"\n\n", st.verdict(r.verdict, r.verdict.name()), st.bold(&r.function), r.rule);
+    let mut out = format!("{} {}: \"{}\"\n\n", st.verdict(r.verdict, r.verdict.name()), st.bold(&in_line(&r.function)), in_line(&r.rule));
     let mut say = |s: &str| {
         out.push_str(s);
         out.push_str("\n\n");
     };
-    let reason = r.reason.as_deref().unwrap_or("");
+    let reason = lines(r.reason.as_deref().unwrap_or(""));
     match r.verdict {
         Verdict::Proven => {
             say("This rule holds for every input that the contract allows. holdsup did not just try examples: it looked at all of them at once, and also ran your real function to see that it behaves as expected.");
@@ -18,7 +19,7 @@ pub fn text(r: &Report, st: Style) -> String {
         Verdict::Broken => {
             say("There is an input that the contract allows and for which this rule is wrong. holdsup ran your real function with it, so this is not a guess.");
             if let Some(w) = what_happened(r) {
-                say(&format!("  {w}\n  expected: {}", r.expected));
+                say(&format!("  {}\n  expected: {}", lines(&w), lines(&r.expected)));
             }
             say("What to do: if the function should handle this input, fix the function. If nobody can ever pass this input, narrow `inputs` or add a `requires` rule, and make sure that callers really respect it. Don't loosen the rule only to get a pass.");
         }
@@ -48,8 +49,8 @@ pub fn text(r: &Report, st: Style) -> String {
         }
     }
     if !r.assumptions.is_empty() {
-        say(&format!("It takes for granted:\n  - {}", r.assumptions.join("\n  - ")));
+        say(&format!("It takes for granted:\n  - {}", r.assumptions.iter().map(|a| lines(a)).collect::<Vec<_>>().join("\n  - ")));
     }
-    out.push_str(&st.dim(&format!("{}:{}  {}\n", r.file, r.line, r.id)));
+    out.push_str(&st.dim(&format!("{}:{}  {}\n", in_line(&r.file), r.line, in_line(&r.id))));
     out
 }

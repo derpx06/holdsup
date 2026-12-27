@@ -973,12 +973,9 @@ func (b *body) over(s *ast.RangeStmt) []E {
 		xs := b.expr(s.X)
 		all, t = b.fresh("all"), xs.t
 		switch t.k {
-		case kSlice, kArray:
+		case kSlice, kArray, kText:
 		case kString:
 			b.wantTexts(s.X)
-		case kText:
-			// Go goes from one character to the next.
-			xs.e = b.ascii(s.X, xs.e)
 		default:
 			b.refuse(s.X, "looping over this type is not supported yet")
 		}
@@ -999,11 +996,18 @@ func (b *body) over(s *ast.RangeStmt) []E {
 		next = append(next, E{"set": k, "value": op("bv.add", variable(k), bv(1, tGoInt))})
 	}
 	item := value{e: E{"index": variable(i), "of": variable(all)}, t: t.of}
-	if t.k == kText {
-		item = asInt(item.e, tRune)
+	if t.k != kText {
+		start := give(value{e: variable(k), t: tGoInt}, item)
+		return append(out, E{"while": op("int.lt", variable(i), variable(n)), "body": append(start, b.loop(s.Body)...), "step": next})
 	}
-	start := give(value{e: variable(k), t: tGoInt}, item)
-	return append(out, E{"while": op("int.lt", variable(i), variable(n)), "body": append(start, b.loop(s.Body)...), "step": next})
+	// Go goes from one character to the next. Here each byte has a round, and does nothing if it belongs to the character before it.
+	rest := b.fresh("rest")
+	left := func(e E) E { return E{"set": rest, "value": e} }
+	item = asInt(b.text(s.X, "rune", "", variable(all), variable(i), variable(rest)), tRune)
+	start := append([]E{left(b.text(s.X, "width", "", variable(all), variable(i)))}, give(value{e: variable(k), t: tGoInt}, item)...)
+	body := []E{when(le(variable(rest), integer(0)), append(start, b.loop(s.Body)...)...)}
+	return append(out, E{"let": rest, "type": "int", "value": integer(0)},
+		E{"while": op("int.lt", variable(i), variable(n)), "body": body, "step": append(next, left(sub(variable(rest), integer(1))))})
 }
 
 func blankOrNil(e ast.Expr) bool { return e == nil || blank(e) }

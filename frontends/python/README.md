@@ -27,7 +27,7 @@ test_contracts = check_contracts("src")
 Only a proof passes. For unittest there is `holdsup.testing.ContractTests`. The command `holdsup check` shows the same without a test runner, and
 `holdsup strength` shows which mistakes your contracts would miss.
 
-- **Ranges:** `ints`, `floats`, `bools`, `one_of`, `lists`, `tuples`, `record`, `optional`.
+- **Ranges:** `ints`, `floats`, `bools`, `one_of`, `texts`, `lists`, `tuples`, `record`, `optional`.
 - **Rules** are lambdas that name what they use: `result` and any of the function's inputs.
 - **`requires`** says what callers promise, and **`may_raise`** for which inputs the function may raise an exception.
-- Code that holdsup can't read, such as building strings, is `UNKNOWN`. Move the logic that matters into a function of its own.
+- Code that holdsup can't read, such as regular expressions, is `UNKNOWN`. Move the logic that matters into a function of its own.

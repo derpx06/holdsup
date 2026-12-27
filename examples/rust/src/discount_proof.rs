@@ -29,7 +29,7 @@ contract!(contradiction = apply_discount, {
     ensures: |result| { "never negative": result >= 0 },
 });
 
-// PROVEN, for lists of up to 8 prices.
+// PROVEN, for lists of up to 8 prices. It takes Kani a while, on a slow computer longer than the minute that a contract gets by default.
 contract!(total, {
     inputs: { prices: vec(0..=1000, 0..=8) },
     call: total(&prices),
@@ -37,6 +37,7 @@ contract!(total, {
         "never negative": result >= 0,
         "nothing costs nothing": !prices.is_empty() || result == 0,
     },
+    timeout: 300,
 });
 
 // BOUNDED: it can take 1000 payments, but only 8 rounds of the loop are followed.

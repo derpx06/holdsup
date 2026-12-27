@@ -35,10 +35,13 @@ cp -r "$dir/project/good" "$dir/project/$split"
 expect "a folder that GHC would split is an error" fail "GHC can't look for modules in a folder with" PROOFS="$split"
 
 . "$here/../../kotlin/library/windows.sh"
-ask='System.Environment.getEnv "WINDOWS" >>= mapM_ (\line -> let (set, path) = break (== (toEnum 124)) line in windowsEngine set (drop 1 path) >>= putStrLn . ("engine: " ++) . either id id) . lines'
+# Without a backslash: Git's shell on Windows passes on two for one.
+bar='(/= toEnum 124)'
+ask="let { engine line = windowsEngine (takeWhile $bar line) (drop 1 (dropWhile $bar line)) >>= putStrLn . (\"engine: \" ++) . either id id } in System.Environment.getEnv \"WINDOWS\" >>= mapM_ engine . lines"
 (tests() { windows ghc -package process -package directory -i"$dir/source" "$dir/source/Holdsup/Testing.hs" -e "$ask"; }; expect "on Windows, only holdsup.exe would be started" pass "" PROOFS=good)
 expect "each rule is named" pass "good/ShopProof.hs#discounted/never-negative" PROOFS=good
-expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
+# Not empty: on Windows, Haskell doesn't tell such a variable from one that isn't there.
+expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=" "
 expect "what can't be decided fails" fail "UNKNOWN: " PROOFS=unknown
 expect "unless it is accepted" pass "2 examples, 0 failures" PROOFS=unknown ACCEPT=UNKNOWN
 expect "accepting UNKNOWN doesn't accept a broken rule" fail "BROKEN: " PROOFS=broken ACCEPT=UNKNOWN

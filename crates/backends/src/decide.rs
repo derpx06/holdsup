@@ -70,6 +70,8 @@ pub struct Job<'a> {
     pub exclude: &'static str,
 }
 
+pub const NOT_SEEN: &str = "running the real code did not show it";
+
 pub fn only_checked_outside() -> Refusal {
     Refusal { function: String::new(), file: String::new(), line: 0, reason: "checked by another program".into() }
 }
@@ -91,6 +93,7 @@ pub fn blank(c: &Contract) -> Vec<Report> {
             file: c.file.clone(),
             line: c.line,
             input: None,
+            readable: None,
             actual: None,
             failure: None,
             replayed: false,
@@ -289,7 +292,7 @@ impl Job<'_> {
                 say(r, Verdict::Unknown, &self.can_fail());
             } else if let Some(x) = unconfirmed[i] {
                 (r.file, r.line) = (x.file.clone(), x.line);
-                say(r, Verdict::Unknown, &format!("the prover reports a problem ({}), but running the real code did not show it", plain(&x.text)));
+                say(r, Verdict::Unknown, &format!("the prover reports a problem ({}), but {NOT_SEEN}", plain(&x.text)));
                 r.tool_bug = Some(json!({"contract": c.id, "property": x.text, "file": x.file, "line": x.line, "input": self.values(x).map(|v| inputs_json(&c.inputs, &v))}));
             } else if misread || doubtful {
                 say(r, Verdict::Unknown, "the prover and the real code disagree about this function, so the prover's answers about it can't be trusted");

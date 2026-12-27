@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"go/version"
 	"maps"
 	"slices"
 	"strconv"
@@ -133,10 +134,23 @@ func (b *body) staysFor(lit *ast.FuncLit, obj types.Object) {
 		s, assign := at.(*ast.AssignStmt)
 		r, loop := at.(*ast.RangeStmt)
 		if whole && at.Pos() <= obj.Pos() && obj.Pos() < at.End() && (assign && s.Tok == token.DEFINE || loop && r.Tok == token.DEFINE) {
+			if loop && b.oldLoops(at.Pos()) {
+				b.refuse(lit, "before Go 1.22, all rounds of a loop share one `%s`, and this function literal could be called in a later one. Write `%[1]s := %[1]s` in the loop before it, or raise the version in go.mod", obj.Name())
+			}
 			return
 		}
 		b.refuse(lit, "`%s` changes in this function, and this function literal could be called before or after that. Give it a copy that stays, in a variable of its own", obj.Name())
 	})
+}
+
+// oldLoops says whether the file with this place has the loops from before Go 1.22. A `//go:build go1.21` in it counts more than go.mod.
+func (b *body) oldLoops(at token.Pos) bool {
+	for f, v := range b.info.raw.FileVersions {
+		if f.FileStart <= at && at < f.FileEnd {
+			return version.Compare(v, "go1.22") < 0
+		}
+	}
+	return true
 }
 
 // named is a function that has a name, as a value.

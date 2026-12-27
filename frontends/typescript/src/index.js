@@ -8,6 +8,7 @@ export const number = (min, max) => domain("number", { min, max });
 export const bigint = (min, max) => domain("bigint", { min, max });
 export const boolean = () => domain("boolean");
 export const oneOf = (...values) => domain("oneOf", { values });
+export const texts = ({ min = 0, max, first, last }) => domain("texts", { min, max, first, last });
 export const array = (item, { min = 0, max }) => domain("array", { item, min, max });
 export const tuple = (...items) => domain("tuple", { items });
 export const object = (fields) => domain("object", { fields });

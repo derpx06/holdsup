@@ -38,37 +38,14 @@ export function numberOrText(x: number): string {
 export function otherLetters(x: number): string {
   return "straße".toUpperCase() + x;
 }
-export function otherSpaces(x: number): string {
-  return "\u180ea".trim() + x;
-}
-export function upperOfDigits(x: number): string {
-  return `${x}px`.toUpperCase();
-}
-export function order(x: number): boolean {
-  return `${x}` < "5";
-}
 export function compares(x: number): number {
   return `${x}`.localeCompare("5");
-}
-export function taken(x: number): number {
-  return `${x},1`.split(",").length;
-}
-export function backToNumber(x: number): number {
-  return Number(`${x}`) + parseInt(`${x}`);
 }
 export function halfOfOne(x: number): string {
   return `\ud83d${x}`;
 }
 export function halves(x: number): string {
   return "😀".slice(0, 1) + x;
-}
-export function letters(x: number): number {
-  let n = 0;
-  for (const c of `${x}`) n += c === "7" ? 1 : 0;
-  return n;
-}
-export function spreadLetters(x: number): number {
-  return [...`${x}`].length;
 }
 // Without a text that is there for sure, this can be NaN.
 export function bothMissing(x: number): string {

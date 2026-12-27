@@ -5,7 +5,7 @@ import { DONE, LATE, SAME, declare } from "./testing.cjs";
 
 // Vitest chooses the tests for `--watch`, `--changed` and `related` by the imports in the test file, before anything here runs. It can't
 // see which files the engine reads, so `vitest.config` has to say that a change in them concerns every test:
-//   forceRerunTriggers: [...configDefaults.forceRerunTriggers, `${import.meta.dirname}/src/**`]
+//   forceRerunTriggers: [...configDefaults.forceRerunTriggers, `${import.meta.dirname.replaceAll("\\", "/")}/src/**`]
 // `**/src/**` would miss projects inside a folder that starts with a dot. In watch mode, a new proof file is only noticed with the next change.
 // With `requireAssertions`, a test needs an `expect`.
 const test = (name, run) => declared(name, async () => (await run(), expect(true).toBe(true)));

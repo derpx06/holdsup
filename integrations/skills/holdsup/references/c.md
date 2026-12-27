@@ -1,6 +1,7 @@
 # C and C++
 
 Proven with CBMC. CBMC and clang have to be on `PATH`, clang also if the project uses gcc. The names of proof files end with `.proof.c` or `.proof.cpp`.
+On Debian and Ubuntu, C code also needs clang's runtime library, such as `libclang-rt-18-dev`. `holdsup doctor` says if it is missing.
 
 ```c
 // price.proof.c
@@ -29,6 +30,8 @@ CONTRACT(apply_discount) {
   `long double`, `100'000`, `p = (struct pair){p.b, p.a}` (use a variable first), and in C++ contracts `ok ? 0.5 : 0` (write `0.0`)
 - "never fails" also covers `order->items[3]` where `items` has 3 items, even if the struct goes on after them. In a contract itself, use such an index only
   with a number, or call a function
+- After `free(p)` or `q = realloc(p, n)`, don't compare `p` or test it for `NULL`: that is `UNKNOWN`. Set `p = NULL` or `p = q` first
+- If a macro has the name of the function under test, write `CALL(r, (fee)(n))` for the function
 - In C++, a name that is declared again further down, in a namespace closer to the code, is `UNKNOWN`. Move that one up, or write `::name`
 - In C++, `(ok ? a : f(x)) += 1` and `change(ok ? a : list[i])` are `UNKNOWN`. Use `if` to choose what to change
 - If an `#if` makes another program of the code with other options, name yours: `// holdsup: -std=gnu23`, `// holdsup: -U__AVX2__`

@@ -37,9 +37,16 @@ KINDS = {
  in range\(;;\blen\(range\(.*, .*, ;;\blen\(range\(;;math\.gcd\(.*, ;;math\.isqrt;;math\.prod;;, start=;;Tone\.HALF\.value;;Level\.NINE\.value;;Tone\.NAME;;STEPS\[;; in STEPS;;\btuple\(\[;;sum\(tuple\(;; if \(\w+ := .*\]
 \.startswith\(;;\.endswith\(;;\.lower\(;;\.upper\(;;\.strip\(;;^\w+ = \w+\.pop\(\);;^\w+ = \w+\.pop\(0\);;^\w+\.pop\(;;^\w+\.insert\(;;^\w+ = -?\w+\.pop\(.*\) [-+*/%]
 Rank\.NEXT\.value;;Count\.THREE\.value;;Word\.LONG\.value;;(max|min|sum|len)\(WHOLE\);;sorted\(WHOLE""",
+    "texts.py": r"""\[::-1\];;\[-?\d*:-?\d*\];;\[\w*:\w*:3\];;\.casefold\(;;\.swapcase\(;;\.capitalize\(;;\.title\(;;\.strip\(\);;\.strip\(";;\.rstrip\(;;\.replace\(;;\.removeprefix\(;;\.removesuffix\(;;\.zfill\(;;\.ljust\(;;\.rjust\(;;\.center\(.*, "
+\.join\(;;\.join\(reversed\(;;\.join\(sorted\(;;\bstr\(;;\brepr\(;;\bchr\(;;\bord\(;;\bhex\(;;\bbin\(;;\bformat\(.*, ';;f"\{.*:05d\};;f"\{.*:\*\^6\};;f"\{.*:,\};;f"\{.*:=\+6\};;!r:>4;;!s\};;\.format\(;;\.partition\(;;\.rpartition\(;;\.split\(\);;\.split\(";;\.split\(.*, 1\);;\.rsplit\(;;maxsplit=
+\.find\(;;\.rfind\(;;\.index\(.*, ;;\.count\(.*, ;;\bint\(;; in LETTERS;;SIZES\[;;SIZES\.get\(;;LETTERS\[;;WORDS\[;; < ;; <= ;; not in ;;\.startswith\(\(;;\.endswith\(.*, ;;\.isdigit\(;;\.isdecimal\(;;\.isalnum\(;;\.isspace\(;;\.isupper\(;;\.isascii\(;;\bmin\(;;\bmax\(;; \* 
+\\ud83d;;\\u00df;;\\U0001f600;;\\u0663;;\\u2003;;^for \w+ in .*\.split\(\):;;^for \w+ in reversed;;^for .* in enumerate;;^\w+, \*\w+ = ;;^\w+, \*\w+, \w+ = ;;^\w+ \+= ;;\bshorten\(;;\bfirst_of\(""",
     "names.py": r"""\bo\.Line\(;;\bo\.Line\(y=;;\.area;;\.add\(;;\bBox\(;;\.with_\(;;\.total\(;;\.big;;\bbase\(.*k=;;\bint2\(;;\bo\.abs\(;;\bscale\(;;\bfold\(;;\bshape\(;;\bearly\(;;GRID\[;;KINDS\[;;NEXT\.get;;\bin BY\b;;\(\((\[|Box).* if .* else .*\), .*\) in BY\b;;BY\.get\(\(\(.* if ;;FEES\[;;FEES\.get\(;; in SOME\b;;^\w+ = lambda;;^for \w+ in map\(\w+, ;;\bstepped\(;;\bscaled\(;;\(scaled\(.* \+ scaled\(
 ^case \w+ if ;;^case "a" \| "";;^(sum|max|min|len|abs|sorted|list|int|range|zip) = ;;lambda (sum|max|min|len|abs|sorted|list|int|range|zip)\b;; for .* for .* in ;;^def g\d\(;;^\w+\[0\], \w+\[-1\] = ;;\[\[
 ^\w+, \(\w+, \w+\) = ;;^\w+ \+= \w+$;;^if ;;^elif ;;^else:;;^for ;;^while ;;^break$;;^continue$;;^return ;;^match ;;^case None;;^def ;;^\w+\.append\(;;^\w+\[.*\] = ;;^\w+ \+= ;;\bmap\(lambda;;\bzip\(;;\benumerate\(;;\bnext\(\(;;\bdivmod\(;;\bany\(;;\bisinstance\(;;key=lambda;;, reverse=;;\._replace\(;;\.rows;;\.line;;\.size;; in \[;;\[::-1\];; \* \[;;operator\.xor|operator\.mul""",
+    "edges.py": r"""\bmax\(p\);;\bmin\(\(x, y\)\);;\bmax\(x, y\);;default=;;\bsorted\(\[x\]\);;\bsum\(;;\bmath\.prod\(;; in \{y\};; in ODD;;\.index\(x\);;\.count\(x\);; == ;; < ;; <= ;;\bany\(;;\ball\(;;\benumerate\(p, n\);;\bzip\(;;\[n:\];;\[x\] \* n;;s \* n;;\brange\(n\)
+\bround\(;;\bmath\.gcd\(;;\bint\(x\);;\bord\(x\);;\bbisect\.bisect\(;;\bitertools\.islice\(p, n\);;\bgroupby\(;;COSTS\[x\];;\.zfill\(n\);;\.ljust\(n;;\.center\(n;;\.split\(",", n\);;\.find\(x, 9\);;\.count\(x, 9\);;\.startswith\(x, 9\);;\.endswith\(\("a", x\), 9\)
+\.join\(p\);;f"\{x:>3\}";;^a, b = p$;;\.insert\(n, x\);;\.sort\(\)$;;^for v in p:$;;^x \+= y$""",
 }
 HOLDSUP = os.environ.get("HOLDSUP", str(HERE.parents[2] / "target/release/holdsup"))
 
@@ -48,10 +55,10 @@ def generate(seed, here, missing):
     """Writes the programs of a seed, and gives the kinds of code that are still missing."""
     for generator in KINDS:
         new = here / "new"
-        subprocess.run([sys.executable, str(HERE / generator), str(seed), "200", str(new)], check=True)
+        subprocess.run([sys.executable, str(HERE / generator), str(seed), "400" if generator == "edges.py" else "200", str(new)], check=True)
         files = {f.name: f.read_text() for f in new.iterdir()}
         for f, text in files.items():
-            # A file that Python can't read would count as 200 functions that are refused.
+            # A file that Python can't read would count as hundreds of functions that are refused.
             compile(text, str(here / f), "exec")
         # Only the functions themselves: what comes before them is always the same.
         made = "\n".join(text.partition("\ndef f0(")[2] for f, text in files.items() if not f.endswith("_proof.py"))

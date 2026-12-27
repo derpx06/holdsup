@@ -11,7 +11,7 @@ newer=$(find "$root/crates" "$root/frontends/python" \( -name '*.rs' -o -name '*
 [ $# -gt 0 ] || [ -z "$newer" ] || { echo "the package in dist/ is older than $newer. Run scripts/packages.sh again" >&2; exit 1; }
 unset HOLDSUP_BIN HOLDSUP_HOME HOLDSUP_LIBRARY HOLDSUP_Z3 HOLDSUP_PYTHON3 || true
 dir=$(mktemp -d "${TMPDIR:-/tmp}/holdsup py \$x.XXXXXX")
-trap 'rm -rf "$dir"' EXIT
+trap 'rm -rf "$dir" || true' EXIT
 # Python and uv end lines with \r\n on Windows, and the shell only takes off the \n. Some machines ask for colors even here.
 UV_CACHE_DIR=$(uv cache dir --color never | tr -d '\r'); export UV_CACHE_DIR  # before the next line moves it
 export XDG_CACHE_HOME="$dir/cache"
@@ -25,7 +25,7 @@ mkdir src
 PYTHONPATH=$dir/src; export PYTHONPATH
 
 # A package that only this environment has: the code must run in the Python that runs the tests.
-site=$("$python" -c 'import site; print(site.getsitepackages()[0])' | tr -d '\r')
+site=$("$python" -c 'import holdsup, pathlib; print(pathlib.Path(holdsup.__file__).parent.parent)' | tr -d '\r')
 echo 'LIMIT = 0' > "$site/onlyhere.py"
 
 # project BODY

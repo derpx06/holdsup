@@ -341,7 +341,20 @@ fn escaped(path: &str) -> String {
     percent(path).replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
 
+/// The system splits lists of paths there, and what stands between can't have it in its own name.
+const SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
+/// `who` gets such a list with the folder of this project's check in it.
+fn no_separator(who: &str, j: &Job) -> Result<(), String> {
+    let out = slashed(&j.out);
+    if !out.contains(SEPARATOR) {
+        return Ok(());
+    }
+    Err(format!("{who} can't run a program in a folder with `{SEPARATOR}` in its name, because it takes that for two folders: {out}"))
+}
+
 fn csharp(j: &Job) -> Result<(), String> {
+    no_separator(".NET", j)?;
     // The project's own build settings are not meant for this one.
     for f in ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"] {
         write(&j.out.join(f), "<Project />\n")?;
@@ -425,9 +438,8 @@ fn haskell(j: &Job) -> Result<(), String> {
         proofs.push(format!("({}, {module}.contracts)", quoted(f)));
     }
     // GHC would look in two folders.
-    let sep = if cfg!(windows) { ';' } else { ':' };
-    if let Some(p) = places.iter().find(|p| p.contains(sep)) {
-        return Err(format!("GHC can't look for modules in a folder with `{sep}` in its name: {p}"));
+    if let Some(p) = places.iter().find(|p| p.contains(SEPARATOR)) {
+        return Err(format!("GHC can't look for modules in a folder with `{SEPARATOR}` in its name: {p}"));
     }
     let main = j.out.join("Main.hs");
     write(&main, &format!("module Main where\nimport qualified Holdsup\n{imports}main :: IO ()\nmain = Holdsup.run [{}]\n", proofs.join(", ")))?;
@@ -468,6 +480,7 @@ fn joined(path: &[PathBuf]) -> Result<String, String> {
 /// All Kotlin code of the project is compiled together with the proof files that were asked for.
 // ponytail: no plugins for the compiler, such as the one for serialization, and no Java code.
 fn kotlin(j: &Job) -> Result<(), String> {
+    no_separator("Java", j)?;
     // What was just made comes first, so no jar file can take its place.
     write(&j.out.join("classpath"), &joined(&[vec![j.out.join("app.jar")], jars()].concat())?)?;
     let all = [j.sources(&["build", "test"], &[".kt"], &[".proof.kt"]), j.own(".kt")].concat();
@@ -477,6 +490,7 @@ fn kotlin(j: &Job) -> Result<(), String> {
 
 /// The same for Scala.
 fn scala(j: &Job) -> Result<(), String> {
+    no_separator("Java", j)?;
     // Scala's own library is next to the compiler.
     let compiler = sys::find("scalac").ok_or("`scalac` is not installed")?;
     let home = sys::real(&compiler).unwrap_or(compiler).ancestors().nth(2).map(Path::to_path_buf).unwrap_or_default();

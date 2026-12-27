@@ -40,7 +40,9 @@ local function run(paths, accept)
   local err = file:read("*a"):gsub("%s+$", "")
   file:close()
   os.remove(said)
-  if out == "" and (code == "127" or code == "126" or windows and (code == "9009" or code == "1")) then
+  -- Windows' shell has several codes for this, and one of them is also the engine's own for an error, which it names itself.
+  local none = windows and { ["1"] = true, ["3"] = not err:find("^holdsup: "), ["9009"] = true } or { ["126"] = true, ["127"] = true }
+  if out == "" and none[code] then
     error("holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.\n" .. err, 0)
   end
   local fine, report = pcall(json.read, out or "")

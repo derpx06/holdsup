@@ -57,36 +57,49 @@ type (
 )
 
 // Domain is a range of values for one input. The checker reads it from the source text, so it holds nothing here.
-type Domain struct{}
+type Domain interface{ domain() }
+
+type domain struct{}
+
+func (domain) domain() {}
 
 // Any is every value of the parameter's type. For float64 that includes NaN and both infinities.
-func Any() Domain { return Domain{} }
+func Any() Domain { return domain{} }
 
 // Int is every integer from min to max, both included. It fits every integer type that can hold them.
 func Int[T ~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](min, max T) Domain {
-	return Domain{}
+	return domain{}
 }
 
 // Uint is like Int, for bounds that don't fit an int.
-func Uint(min, max uint64) Domain { return Domain{} }
+func Uint(min, max uint64) Domain { return domain{} }
 
 // Float is every float64 from min to max, both included.
-func Float(min, max float64) Domain { return Domain{} }
+func Float(min, max float64) Domain { return domain{} }
 
 // Whole is every float64 from min to max that is a whole number, but never -0.
-func Whole(min, max int64) Domain { return Domain{} }
+func Whole(min, max int64) Domain { return domain{} }
 
 // OneOf is one of these exact strings.
-func OneOf[T ~string](values ...T) Domain { return Domain{} }
+func OneOf[T ~string](values ...T) Domain { return domain{} }
+
+// Texts is every string with a length from Min to Max. As in Go, that counts bytes: "é" has two of them. All bytes are allowed, also
+// broken characters such as "\xff". `Texts{Max: 20, First: ' ', Last: '~'}` only has the characters from the first to the last one.
+type Texts struct {
+	Max, Min    int
+	First, Last rune // ASCII. Without them, there is no limit.
+}
+
+func (Texts) domain() {}
 
 // Slice is every slice with a length from min to max. A proof says nothing about longer ones.
-func Slice(item Domain, min, max int) Domain { return Domain{} }
+func Slice(item Domain, min, max int) Domain { return domain{} }
 
 // Array is every array whose items are all in the same range.
-func Array(item Domain) Domain { return Domain{} }
+func Array(item Domain) Domain { return domain{} }
 
 // Struct has a range for every field.
-func Struct(fields Fields) Domain { return Domain{} }
+func Struct(fields Fields) Domain { return domain{} }
 
 type recorded struct {
 	fn   reflect.Value

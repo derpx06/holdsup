@@ -45,8 +45,8 @@ The runner builds the inputs. If it can't, the reply is an `error`, because that
 2. It calls the function.
 3. If the function returned, it replies `{"allowed": true, "returned": VALUE, "rules": {NAME: true or false}}` with every `ensures`
    rule. A rule that fails counts as false.
-   It may add `"unsure": [NAME, ...]` for rules that failed or gave something other than true or false. holdsup then doesn't
-   call them broken.
+   It may add `"unsure": [NAME, ...]` for rules that failed, gave something other than true or false, or count on the result
+   and an input being the same object, because they may only get copies. holdsup then doesn't call them broken.
    It may also add `"shown": VALUE`, the result as people should read it, for example `"42%"` where `returned` is a list of numbers. It is only used in messages.
 4. If the function failed (threw, panicked, raised), it replies `{"allowed": true, "threw": "TypeError: x is null", "may_fail": true or false}`.
    `may_fail` says whether the contract allows a failure for this input.

@@ -64,4 +64,8 @@ class StepsProof {
     try { r = Steps.saved(a, n); } catch (IllegalArgumentException e) { r = -1; }
     ensures("with the bonus", r == (bonus ? n + 1 : n) || r == -1 && n < 0);
   }
+  @Contract static void through_child(@Range(min = 0, max = 9) int n) {
+    int r = returned(Steps.through_child(n));
+    ensures("both are the same field", r == 2 * n + 6);
+  }
 }

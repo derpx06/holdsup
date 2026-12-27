@@ -551,7 +551,7 @@ pub fn in_domain(d: &Domain, v: &Value) -> bool {
             // A value of a wider type has bits here that would otherwise go unnoticed.
             mask(*b, *bits) == *b && *lo <= n && n <= *hi
         }
-        (Domain::Array { elem, min, max }, Value::Array(xs)) => {
+        (Domain::Array { elem, min, max, .. }, Value::Array(xs)) => {
             (*min..=*max).contains(&xs.len()) && xs.iter().all(|x| in_domain(elem, x))
         }
         (Domain::Record(ds), Value::Record(xs)) => ds.len() == xs.len() && ds.iter().zip(xs).all(|((_, d), x)| in_domain(d, x)),

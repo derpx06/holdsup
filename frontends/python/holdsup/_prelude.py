@@ -44,18 +44,19 @@ def isqrt(n):
 
 
 def smallest(xs):
+    # The first item is not compared with anything, so one that has no order is fine if it is alone.
     best = xs[0]
-    for x in xs:
-        if x < best:
-            best = x
+    for i in range(1, len(xs)):
+        if xs[i] < best:
+            best = xs[i]
     return best
 
 
 def largest(xs):
     best = xs[0]
-    for x in xs:
-        if x > best:
-            best = x
+    for i in range(1, len(xs)):
+        if xs[i] > best:
+            best = xs[i]
     return best
 
 

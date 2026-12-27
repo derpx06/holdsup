@@ -311,6 +311,10 @@ func (lw *lowerer) function(obj *types.Func, targs []types.Type, at ast.Node) *e
 	}
 	why := catch(d.fn, func() {
 		lw.emit(en, file, line, b.inside(sig, d.fn.Body))
+		// The values that it takes from the code are in there as they are now.
+		if uses, own := lw.borrowed(d.pkg, d.fn, false); len(uses) > 0 {
+			lw.functions[len(lw.functions)-1]["reads"] = own
+		}
 	})
 	en.wantsTexts = why.wantsTexts()
 	if inGo[obj.Pkg().Path()] {
@@ -480,14 +484,11 @@ func (b *body) constant(v constant.Value, t *T, at ast.Node) value {
 	case kString:
 		s := constant.StringVal(v)
 		if !utf8.ValidString(s) {
-			b.refuse(at, notText, s)
+			b.wantTexts(at) // The others are names, and JSON has no broken ones.
 		}
 		return value{e: b.str(s), t: t}
 	case kText:
 		s := constant.StringVal(v)
-		if !utf8.ValidString(s) {
-			b.refuse(at, notText, s)
-		}
 		if len(s) > textMost {
 			b.refuse(at, "a string of more than %d bytes can't be put together with others yet", textMost)
 		}
@@ -591,8 +592,8 @@ func (b *body) checkShared(e *ast.Ident) {
 			if name == "append" && p.Args[0] == n && b.takesOver(p) {
 				return
 			}
-		} else if b.isClone(p) {
-			return
+		} else if to, ok := under(b.info.TypeOf(p)).(*types.Basic); b.isClone(p) || ok && tv.IsType() && to.Info()&types.IsString != 0 {
+			return // `string(bs)` is a copy, too.
 		} else if !tv.IsType() && slices.Contains(p.Args, n) && !b.holdsOn(p) {
 			// A function never changes its parameters here, and the result can't hold on to them.
 			return

@@ -327,7 +327,7 @@ fn inputs_wanted(d: &Domain) -> Vec<String> {
         Domain::BoolAny => vec!["Boolean".into()],
         Domain::F64Any => vec!["Double".into()],
         Domain::F64Range(lo, hi) => vec!["Double".into(), shown(&Number::Float(*lo)), shown(&Number::Float(*hi))],
-        Domain::Array { elem, min, max } => [vec!["Int".to_owned(), whole(min), whole(max)], (0..*max).flat_map(|_| inputs_wanted(elem)).collect()].concat(),
+        Domain::Array { elem, min, max, .. } => [vec!["Int".to_owned(), whole(min), whole(max)], (0..*max).flat_map(|_| inputs_wanted(elem)).collect()].concat(),
         _ => vec!["something else".into()],
     }
 }

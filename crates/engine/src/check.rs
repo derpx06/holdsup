@@ -1,14 +1,15 @@
 //! From a contract to one verdict per rule.
 
-use crate::inputs::{count, empty_part, nth, from_json, inputs_json, near, samples, shrink, to_json};
+use crate::inputs::{EDGES, count, empty_part, nth, from_json, inputs_json, near, samples, shrink, to_json};
 use crate::report::{Report, Verdict, slug};
 use crate::runner::{Program, Real, RunError};
 use crate::sym::{Gap, Sym, V, concrete};
+use crate::texts;
 use serde_json::{Value as Json, json};
 use smt::solve::{Answer, Solver};
 use smt::{Model, T};
 use std::time::{Duration, Instant};
-use vir::{Contract, Domain, Module, Refusal, Type, literals};
+use vir::{Contract, Domain, Module, Refusal, Type, Units, literals};
 use vir_interp::{Outcome, Turn, Turns, Value, run_noting};
 
 pub struct Options {
@@ -162,6 +163,7 @@ fn blank(c: &Contract, rule: &str, expected: &str) -> Report {
         file: c.file.clone(),
         line: c.line,
         input: None,
+        readable: None,
         actual: None,
         failure: None,
         replayed: false,
@@ -315,8 +317,8 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
                 *slot = Some(v.clone());
             }
         }
-        if allowed && (compared < o.agreement || k >= o.samples || !turns.is_subset(&seen)) {
-            compared += 1;
+        if allowed && (k < EDGES || compared < o.agreement || k >= o.samples || !turns.is_subset(&seen)) {
+            compared += usize::from(k >= EDGES);
             seen.extend(turns);
             if let Err(d) = job.compare(runner, &v, &j) {
                 return disagree(reports, d);
@@ -388,6 +390,7 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
         }
     };
     let mut ways: Vec<(Turn, T)> = std::mem::take(&mut s.turns).into_iter().map(|(w, when)| (w, s.pool.or(&when))).collect();
+    let longest = std::mem::take(&mut s.longest);
     // The order of a hash map is different each time.
     ways.sort_by_key(|w| w.1);
     let pool = &s.pool;
@@ -452,6 +455,7 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
         b
     };
 
+    let longer = |or: &str| longest.iter().map(|(text, n)| format!("{or} {} that the code builds gets longer than {n}", if *text { "text" } else { "list" })).collect::<String>();
     let assumptions = assumptions(c);
     for (i, (r, answer)) in reports.iter_mut().zip(answers).enumerate() {
         r.assumptions = assumptions.clone();
@@ -472,10 +476,10 @@ fn decide(job: &Job, o: &Options, runner: &mut dyn Program, reports: &mut [Repor
                 } else if happens(q.covered[i]) == Some(false) {
                     // Then the rule holds for all inputs within the limit because there are none.
                     r.verdict = Verdict::Unknown;
-                    r.reason = Some(format!("nothing was checked: for every allowed input, a loop runs more than {} times, or a list or text that the function builds gets longer than holdsup can follow. `unroll` can raise the number of rounds", c.unroll));
+                    r.reason = Some(format!("nothing was checked: for every allowed input, a loop runs more than {} times{}. `unroll` can raise the number of rounds", c.unroll, longer(", or a")));
                 } else {
                     r.verdict = Verdict::Bounded;
-                    r.reason = Some(format!("holds as long as no loop runs more than {} times and no list or text that the function builds gets longer than holdsup can follow. Anything beyond that was not checked", c.unroll));
+                    r.reason = Some(format!("holds as long as no loop runs more than {} times{}. Anything beyond that was not checked", c.unroll, longer(" and no")));
                 }
             }
         }
@@ -564,7 +568,9 @@ fn broken(job: &Job, runner: &mut dyn Program, r: &mut Report, rule: usize, foun
     r.verdict = Verdict::Broken;
     r.reason = None;
     r.replayed = true;
-    r.input = Some(inputs_json(&job.c.inputs, &v));
+    let input = inputs_json(&job.c.inputs, &v);
+    r.readable = Some(texts::inputs(&job.c.inputs, &input));
+    r.input = Some(input);
     r.actual = real.shown.or(real.returned);
     if let Judged::Fails { file, line, msg, .. } = j {
         (r.file, r.line) = (file, line);
@@ -658,7 +664,7 @@ fn assumptions(c: &Contract) -> Vec<String> {
 /// One of several values as code would have it. Frontends call the number 5 `the number 5`, and a text that looks like such a name comes in quotes.
 pub fn shown(name: &str) -> String {
     let plain = ["the number ", "the boolean "].iter().find_map(|w| name.strip_prefix(w));
-    plain.or(name.starts_with('"').then_some(name)).map_or_else(|| format!("{name:?}"), str::to_owned)
+    plain.or(name.starts_with('"').then_some(name)).map_or_else(|| crate::texts::quoted(vir::Units::CodePoints, &name.chars().map(u32::from).collect::<Vec<_>>()).expect("every character has a number"), str::to_owned)
 }
 
 /// A range in plain words.
@@ -677,8 +683,25 @@ pub fn describe(d: &Domain) -> String {
         Domain::BvRange { lo, hi, .. } => format!("an integer from {lo} to {hi}"),
         Domain::BoolAny => "true or false".into(),
         Domain::Unit => "nothing".into(),
-        Domain::Array { elem, min, max } if min == max => format!("a list of {min} {}, each {}", if *min == 1 { "item" } else { "items" }, describe(elem)),
-        Domain::Array { elem, min, max } => format!("a list of {min} to {max} items, each {}", describe(elem)),
+        Domain::Array { elem, min, max, text: Some(units) } => {
+            // Up to the second number, a unit is a character of its own.
+            let (all, single, unit, any) = match units {
+                Units::CodePoints => (0x10_FFFF, 0x10_FFFF, "character", ", also halves of characters"),
+                Units::Utf16 => (0xFFFF, 0xD7FF, "UTF-16 unit", ", also halves of characters (one above U+FFFF counts as 2)"),
+                Units::Utf8 => (0xFF, 0x7F, "byte", ", also broken characters (one above U+007F counts as 2 to 4)"),
+            };
+            let up_to = |most: i32| matches!(&**elem, Domain::IntRange(_, Some(hi)) if *hi <= most.into());
+            let unit = if up_to(single) { "character" } else { unit };
+            let size = if min == max { format!("{min} {unit}{}", if *min == 1 { "" } else { "s" }) } else { format!("{min} to {max} {unit}s") };
+            match &**elem {
+                Domain::IntRange(Some(lo), Some(hi)) if *lo <= 0.into() && *hi >= all.into() => format!("a text of {size} of any kind{any}"),
+                Domain::IntRange(Some(lo), Some(hi)) if *units == Units::Utf8 && !up_to(single) => format!("a text of {size}, each from 0x{lo:02X} to 0x{hi:02X}{any}"),
+                Domain::IntRange(Some(lo), Some(hi)) => format!("a text of {size}, each from U+{lo:04X} to U+{hi:04X}{}", if up_to(single) { "" } else { any }),
+                other => format!("a text of {size}, each {}", describe(other)),
+            }
+        }
+        Domain::Array { elem, min, max, .. } if min == max => format!("a list of {min} {}, each {}", if *min == 1 { "item" } else { "items" }, describe(elem)),
+        Domain::Array { elem, min, max, .. } => format!("a list of {min} to {max} items, each {}", describe(elem)),
         Domain::Record(fs) if fs.iter().enumerate().all(|(i, f)| f.0 == i.to_string()) => format!("a tuple ({})", fs.iter().map(|f| describe(&f.1)).collect::<Vec<_>>().join(", ")),
         Domain::Record(fs) => format!("a record {{{}}}", fields(fs)),
         Domain::Option(d, word) => format!("{} or {}", word.unwrap_or("absent"), describe(d)),
@@ -855,6 +878,7 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
             }
             r.verdict = Verdict::Broken;
             r.replayed = true;
+            r.readable = Some(texts::inputs(&c.inputs, &input));
             r.input = Some(input);
             match real {
                 Ok(real) => (r.actual, r.failure) = (real.shown.or(real.returned), real.threw),
@@ -862,7 +886,7 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
             }
         } else if i > 0 && unsure.contains(&c.ensures[i - 1].name) {
             r.verdict = Verdict::Unknown;
-            r.reason = Some("for some inputs this rule gave neither true nor false".into());
+            r.reason = Some("for some inputs this rule gave neither true nor false, or it asks whether two values are one and the same object, which holdsup can't tell".into());
         } else if allowed == 0 {
             r.verdict = Verdict::Unknown;
             r.reason = Some(format!("none of the {tries} inputs tried was allowed by the contract"));

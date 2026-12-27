@@ -30,6 +30,11 @@ static int holdsup_called;
 
 /* In models.c, for calls that crates/backends puts into the code. */
 HOLDSUP_C void *holdsup_there(const void *p, HOLDSUP_SIZE size);
+HOLDSUP_C void *holdsup_alive(const void *p);
+HOLDSUP_C int holdsup_same(const void *p, const void *q);
+HOLDSUP_C void *holdsup_sized_malloc(HOLDSUP_SIZE n);
+HOLDSUP_C void *holdsup_sized_calloc(HOLDSUP_SIZE items, HOLDSUP_SIZE size);
+HOLDSUP_C void *holdsup_sized_realloc(void *p, HOLDSUP_SIZE n);
 HOLDSUP_C long holdsup_index(long i, HOLDSUP_SIZE items);
 HOLDSUP_C int holdsup_enum(long value, HOLDSUP_SIZE end);
 HOLDSUP_C double holdsup_double(double x);

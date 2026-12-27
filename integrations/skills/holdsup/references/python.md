@@ -4,7 +4,7 @@ The names of proof files end with `_proof.py`. Imports work as in the project's 
 
 ```python
 # price_proof.py
-from holdsup import contract, ints, floats, bools, one_of, lists, tuples, record, optional
+from holdsup import contract, ints, floats, bools, one_of, texts, lists, tuples, record, optional
 from price import apply_discount, total
 
 contract(
@@ -22,6 +22,11 @@ contract(total, inputs={"prices": lists(ints(0, 1000), max=8)}, ensures={"the su
 ```
 
 - `ints(min, max)`; without bounds: every integer; `ints(0, None)`: from 0 up. `floats(min, max)`; without bounds: also NaN and infinities
+- `texts(max=20)`: every text up to 20 characters, also with characters that nobody types. `texts(max=20, min=1, first=" ", last="~")`: only
+  the characters from the first to the last one, here printable ASCII. `last="\x7f"` is all of ASCII, and `last="\u017f"` has the Latin letters with accents too. Take what
+  callers can really send. `one_of("a", "b")` is for a few known texts
+- `record(Line, price=ints(0, 100), qty=ints(1, 9))`: a dataclass, named tuple or `TypedDict` with a range for each field, and `record(dict, ...)` a dict
+  with just these keys. `tuples(a, b)`: a tuple. `lists(item, max=8, min=1)`. `optional(item)`: the value or `None`
 - Rules are single expressions. `all(... for ...)`, `any`, `sum`, `len`, `min`, `max`, indexing and `if`/`else` work in them
 - `may_raise` allows any exception for those inputs
 - One function can have several contracts
@@ -57,6 +62,10 @@ Passing a module, a class or a list of the project to code that nobody can read,
 "comes from `import *`" or "need each other": it depends on what is loaded first which value a name has. Import the name itself, from the file that defines it.
 
 "every shop.Line is exactly that class": a proof about `record(Line, ...)` says nothing about a subclass. "the rules mean these classes: shop.Line": the lock has both, so another class with the same name is a changed contract. "rate has its default value": give it a range if callers pass it.
+
+"is only supported for ASCII": what `upper`, `lower`, `title`, `isdigit`, `isalnum`, `int` and their like do with other letters differs between Python versions, and `"ß".upper()`
+is longer than before. Say `last="\x7f"` in the range if that is true for the callers. If it isn't, leave it `UNKNOWN`: don't make the range smaller to get a proof.
+Regular expressions, `%`, `f"{x:.2f}"` of a float, `splitlines` and `encode` can't be read. Neither can texts that get longer than 128 characters be proven: they are `BOUNDED`.
 
 "can take the loop variable `x` for the other `x`": Python 3.12 and later have a bug there. Give the loop variable of the comprehension another name.
 

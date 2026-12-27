@@ -15,7 +15,7 @@ from typing import Any, Generic, TypeVar, overload
 
 from . import _types as ty
 
-__all__ = ["contract", "ints", "floats", "bools", "one_of", "lists", "tuples", "record", "optional", "Range"]
+__all__ = ["contract", "ints", "floats", "bools", "one_of", "texts", "lists", "tuples", "record", "optional", "Range"]
 
 T = TypeVar("T")
 S = TypeVar("S", bound=str)
@@ -65,6 +65,22 @@ def one_of(*values: S) -> Range[S]:
         raise ValueError("`one_of` takes one or more strings")
     names = tuple(sorted(set(values)))
     return Range({"union_of": [[n, {"unit_any": True}] for n in names]}, (("str", names),), lambda j: j)
+
+
+def texts(*, max: int, min: int = 0, first: str = "\0", last: str = "\U0010ffff") -> Range[str]:
+    """Texts of `min` to `max` characters, each from `first` to `last`. A proof says nothing about other ones.
+
+    Without `first` and `last`, every character is allowed, also halves of characters (lone surrogates). `upper`, `isalnum`, `int` and some
+    others can only be proven for ASCII, as in `texts(max=20, first=" ", last="~")`.
+    """
+    if not all(type(x) is int and 0 <= x <= ty.TEXT_SIZE for x in (min, max)):
+        raise ValueError(f"the sizes of a text must be whole numbers from 0 to {ty.TEXT_SIZE}")
+    if not all(type(c) is str and len(c) == 1 for c in (first, last)):
+        raise ValueError("`first` and `last` must be one character each")
+    if first > last:
+        raise ValueError("`first` comes after `last`, so no character would be allowed")
+    make = lambda j: "".join(map(chr, j))
+    return Range({"array_of": {"int_range": [str(ord(first)), str(ord(last))]}, "min": min, "max": max, "text": True}, (("str", None),), make, max)
 
 
 def lists(item: Range[T], *, max: int, min: int = 0) -> Range[list[T]]:
@@ -141,7 +157,7 @@ def contract(
     ensures    what the function promises, each under a name that explains it
     requires   what callers promise. Inputs that break one of these are not checked
     may_raise  the inputs for which the function may raise. Without it, any exception breaks the contract
-    unroll     how many times to follow each loop. The default is 16, or the longest list if that is more
+    unroll     how many times to follow each loop. The default is 16, or the longest list or text if that is more
     timeout    the time limit for each question to the solver, in seconds. The default is 10
     """
     file = sys._getframe(1).f_code.co_filename

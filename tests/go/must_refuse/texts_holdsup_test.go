@@ -99,51 +99,6 @@ var _ = holdsup.Contract(otherLetters, holdsup.Spec{
 	Ensures: holdsup.Rules{"true in Go": func(r string, x int) bool { return strings.HasPrefix(r, "É") }},
 })
 
-var _ = holdsup.Contract(paddedLetters, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r string, x int) bool { return len(r) == 7 }},
-})
-
-var _ = holdsup.Contract(eachLetter, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r, x int) bool { return r == 1+len(strconv.Itoa(x)) }},
-})
-
-var _ = holdsup.Contract(asRunes, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r, x int) bool { return r == 1+len(strconv.Itoa(x)) }},
-})
-
-var _ = holdsup.Contract(ofRune, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r string, x int) bool { return len(r) == 2 }},
-})
-
-var _ = holdsup.Contract(split, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r, x int) bool { return r == 2 }},
-})
-
-var _ = holdsup.Contract(fields, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r, x int) bool { return r == 2 }},
-})
-
-var _ = holdsup.Contract(parsed, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r, x int) bool { return r == x }},
-})
-
-var _ = holdsup.Contract(contained, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r bool, x int) bool { return r == (x < 10 || x == 12 || x == 23 || x == 34 || x == 45) }},
-})
-
-var _ = holdsup.Contract(countedRunes, holdsup.Spec{
-	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
-	Ensures: holdsup.Rules{"true in Go": func(r, x int) bool { return r == len(strconv.Itoa(x)) }},
-})
-
 var _ = holdsup.Contract(byFunction, holdsup.Spec{
 	Inputs:  holdsup.Inputs{"x": holdsup.Int(0, 50)},
 	Ensures: holdsup.Rules{"true in Go": func(r string, x int) bool { return r != "" }},

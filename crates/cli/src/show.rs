@@ -1,5 +1,6 @@
 //! Reports as text for people.
 
+use engine::texts::{in_line, lines};
 use engine::{Report, Verdict};
 use serde_json::Value as Json;
 use std::fmt::Write;
@@ -59,7 +60,7 @@ pub fn value(j: &Json) -> String {
 
 /// `f(price: 0, off: 1) returned -1`
 pub fn what_happened(r: &Report) -> Option<String> {
-    let input = r.input.as_ref()?.as_object()?;
+    let input = r.readable.as_ref().or(r.input.as_ref())?.as_object()?;
     let args = input.iter().map(|(k, v)| format!("{k}: {}", value(v))).collect::<Vec<_>>().join(", ");
     let end = match (&r.failure, &r.actual) {
         (Some(f), _) => format!("failed with {f}"),
@@ -71,11 +72,11 @@ pub fn what_happened(r: &Report) -> Option<String> {
 
 /// One result as plain text, for a test that fails or passes with it.
 pub fn message(r: &Report) -> String {
-    let at = format!("{}:{}", r.file, r.line);
+    let at = format!("{}:{}", in_line(&r.file), r.line);
     match (what_happened(r), r.verdict) {
-        (Some(w), _) => format!("BROKEN: {w}\n  expected {}\n  {at}, confirmed by running your code", r.expected),
-        (None, Verdict::Proven) => format!("PROVEN, assuming {}", r.assumptions.join("; ")),
-        (None, v) => format!("{}: {}\n  {at}", v.name(), r.reason.as_deref().unwrap_or("")),
+        (Some(w), _) => format!("BROKEN: {}\n  expected {}\n  {at}, confirmed by running your code", lines(&w), lines(&r.expected)),
+        (None, Verdict::Proven) => format!("PROVEN, assuming {}", lines(&r.assumptions.join("; "))),
+        (None, v) => format!("{}: {}\n  {at}", v.name(), lines(r.reason.as_deref().unwrap_or(""))),
     }
 }
 
@@ -92,25 +93,25 @@ pub fn reports(rs: &[Report], st: Style) -> String {
 
 fn contract(rs: &[Report], st: Style, out: &mut String) {
     let file = rs[0].contract.split('#').next().unwrap_or("");
-    let _ = writeln!(out, "{}  {}", st.bold(&rs[0].function), st.dim(file));
+    let _ = writeln!(out, "{}  {}", st.bold(&in_line(&rs[0].function)), st.dim(&in_line(file)));
     // One reason that stops the whole contract is said once.
     let same = rs.iter().all(|r| r.verdict == rs[0].verdict && r.reason == rs[0].reason && r.reason.is_some() && r.input.is_none());
     if same {
         let r = &rs[0];
-        let _ = writeln!(out, "  {} {}", st.verdict(r.verdict, &format!("{} {}", mark(r.verdict), r.verdict.name())), r.reason.as_deref().unwrap_or(""));
-        let _ = writeln!(out, "      {}\n", st.dim(&format!("{}:{}", r.file, r.line)));
+        let _ = writeln!(out, "  {} {}", st.verdict(r.verdict, &format!("{} {}", mark(r.verdict), r.verdict.name())), lines(r.reason.as_deref().unwrap_or("")));
+        let _ = writeln!(out, "      {}\n", st.dim(&format!("{}:{}", in_line(&r.file), r.line)));
         return;
     }
     for r in rs {
-        let _ = writeln!(out, "  {} {}", st.verdict(r.verdict, &format!("{} {:<7}", mark(r.verdict), r.verdict.name())), r.rule);
+        let _ = writeln!(out, "  {} {}", st.verdict(r.verdict, &format!("{} {:<7}", mark(r.verdict), r.verdict.name())), in_line(&r.rule));
         if let Some(w) = what_happened(r) {
-            let _ = writeln!(out, "      {w}");
-            let _ = writeln!(out, "      {} {}", st.dim("expected"), r.expected);
-            let _ = writeln!(out, "      {}", st.dim(&format!("{}:{}, confirmed by running your code", r.file, r.line)));
+            let _ = writeln!(out, "      {}", lines(&w));
+            let _ = writeln!(out, "      {} {}", st.dim("expected"), lines(&r.expected));
+            let _ = writeln!(out, "      {}", st.dim(&format!("{}:{}, confirmed by running your code", in_line(&r.file), r.line)));
         } else if r.verdict != Verdict::Proven {
-            let _ = writeln!(out, "      {}", r.reason.as_deref().unwrap_or(""));
+            let _ = writeln!(out, "      {}", lines(r.reason.as_deref().unwrap_or("")));
             if r.verdict == Verdict::Unknown {
-                let _ = writeln!(out, "      {}", st.dim(&format!("{}:{}", r.file, r.line)));
+                let _ = writeln!(out, "      {}", st.dim(&format!("{}:{}", in_line(&r.file), r.line)));
             }
         }
     }
@@ -119,7 +120,7 @@ fn contract(rs: &[Report], st: Style, out: &mut String) {
     given.sort();
     given.dedup();
     for (i, a) in given.iter().enumerate() {
-        let _ = writeln!(out, "  {}", st.dim(&format!("{} {a}", if i == 0 { "assuming" } else { "        " })));
+        let _ = writeln!(out, "  {}", st.dim(&format!("{} {}", if i == 0 { "assuming" } else { "        " }, lines(a))));
     }
     out.push('\n');
 }

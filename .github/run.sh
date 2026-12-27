@@ -10,8 +10,10 @@ log=$(mktemp)
 "$BASH" -eo pipefail "$1" 2>&1 | tee "$log"
 code=${PIPESTATUS[0]}
 note() {
-  local said=${1//'%'/%25}
-  echo "::error title=$2::${said//$'\n'/%0A}"
+  local said=${1:-It said nothing.} title=${2//,/%2C}
+  said=${said//'%'/%25}
+  # On a line of its own, or GitHub doesn't take it for a note. What ran may have stopped in the middle of one.
+  printf '\n%s\n' "::error title=${title//:/%3A}::${said//$'\n'/%0A}"
 }
 if [ "$code" != 0 ]; then
   export LC_ALL=C

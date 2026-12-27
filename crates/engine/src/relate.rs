@@ -175,7 +175,7 @@ fn anything(t: &Type, exact: &mut bool) -> Domain {
         Type::Option(t) => Domain::Option(Box::new(anything(t, exact)), None),
         Type::Array { elem, max } => {
             *exact = false;
-            Domain::Array { elem: Box::new(anything(elem, exact)), min: 0, max: (*max).min(4) }
+            Domain::Array { elem: Box::new(anything(elem, exact)), min: 0, max: (*max).min(4), text: None }
         }
     }
 }
@@ -209,7 +209,7 @@ fn member(s: &mut Sym, v: &V, d: &Domain) -> T {
             let (lo, hi) = (s.pool.bv(raw(lo), *bits, *signed), s.pool.bv(raw(hi), *bits, *signed));
             between(s, Op::BvLe, Some(lo), *x, Some(hi))
         }
-        (Domain::Array { elem, min, max }, V::Array { len, elems }) => {
+        (Domain::Array { elem, min, max, .. }, V::Array { len, elems }) => {
             let (lo, hi) = (s.pool.int(*min), s.pool.int(*max));
             let mut parts = vec![between(s, Op::IntLe, Some(lo), *len, Some(hi))];
             for (i, e) in elems.iter().enumerate() {

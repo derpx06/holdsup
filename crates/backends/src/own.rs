@@ -3,7 +3,7 @@
 //! So every file is preprocessed once more like its compiler would do it, and must give the same.
 
 use crate::look::Refused;
-use crate::text::{Visit, tokens, visits};
+use crate::text::{Files, Visit, marker, tokens, visits};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,18 @@ const OPTIONS: &[&str] = &[
     "__FP_FAST", "__GCC_IEC_559", "__STDC_IEC", "__FLT_EVAL_METHOD", "__CHAR_UNSIGNED", "__WCHAR_UNSIGNED", "__PIC", "__pic", "__PIE", "__pie", "__SANITIZE", "__SSP", "_OPENMP",
     "_OPENACC", "_REENTRANT", "_FORTIFY_SOURCE", "__EXCEPTIONS", "__cpp_exceptions", "__GXX_RTTI", "__cpp_rtti", "__cpp_sized", "__SHSTK", "__CET", "__INCLUDE_LEVEL",
 ];
+
+/// Words of C and C++ that a macro can give another meaning. `inline` and the like are in `PLACES`.
+const WORDS: &[&str] = &[
+    "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "goto", "return", "sizeof", "_Alignof", "alignof", "typeof", "__typeof__", "_Generic", "int", "long",
+    "short", "char", "float", "double", "unsigned", "signed", "void", "_Bool", "const", "volatile", "struct", "union", "enum", "typedef", "assert", "true", "false", "nullptr",
+];
+const WORDS_CPP: &[&str] = &[
+    "bool", "wchar_t", "char8_t", "char16_t", "char32_t", "class", "new", "delete", "this", "operator", "throw", "try", "catch", "using", "namespace", "template", "typename", "decltype", "auto", "constexpr",
+    "static_cast", "const_cast", "reinterpret_cast", "dynamic_cast", "noexcept", "explicit", "virtual", "public", "private", "protected", "friend", "mutable", "and", "or", "not", "xor", "bitand", "bitor",
+    "compl", "and_eq", "or_eq", "xor_eq", "not_eq",
+];
+const PLACES: &[&str] = &["static", "inline", "extern", "register", "__inline", "__inline__", "__extension__"];
 
 const TYPE_OF: &[&str] = &["sizeof", "typeof", "__typeof__", "__typeof", "typeof_unqual", "_Generic"];
 
@@ -113,6 +125,23 @@ fn directive(line: &str) -> Option<(&str, &str)> {
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
     tokens(text).into_iter().map(|t| t.1).filter(|t| t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+}
+
+struct Macro<'t> {
+    name: &'t str,
+    /// Whether it only means something before a `(`.
+    call: bool,
+    /// Whether it puts a `(` after something that it gets, as in `#define APPLY(f, x) f(x)`.
+    calls: bool,
+    body: Vec<(usize, &'t str)>,
+    /// Not from the system.
+    user: bool,
+    file: String,
+}
+
+/// The words of some code that a macro could stand for, and whether a `(` follows.
+fn uses<'t, 'x>(all: &'x [(usize, &'t str)]) -> impl Iterator<Item = (&'t str, bool)> + 'x {
+    all.iter().enumerate().map(|(i, t)| (t.1, all.get(i + 1).is_some_and(|n| n.1 == "(")))
 }
 
 /// All macros in some files, with the words in what they stand for.
@@ -281,8 +310,92 @@ impl Own<'_> {
         None
     }
 
+    /// A macro of the user that changes what a file of the system says, or one that stands for something else than what a contract names. `declared`
+    /// has the names in the program, and whether they are the user's.
+    fn hides(&self, sources: &[PathBuf], declared: &BTreeMap<&str, bool>) -> Result<Option<Refused>, String> {
+        for source in sources {
+            let Read::Text(text) = (self.read)(source, &["-dD".into()])? else { return Err("the compiler can't list the macros".into()) };
+            let mut all: Vec<Macro> = Vec::new();
+            let mut now: BTreeMap<&str, usize> = BTreeMap::new();
+            // Those that mean something somewhere in a file of the user.
+            let mut there: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+            let (mut files, mut file) = (Files::new(), String::new());
+            for l in text.lines() {
+                if let Some(m) = marker(l) {
+                    files.go(&m);
+                    file = m.file;
+                    let own = Path::new(&file).starts_with(self.headers);
+                    if m.enters && !files.user() && !own && !file.starts_with('<') && now.values().any(|i| all[*i].user) {
+                        let raw = self.raw(&file);
+                        let code: Vec<(usize, &str)> = raw.iter().filter(|l| directive(&l.1).is_none()).flat_map(|l| tokens(&l.1)).collect();
+                        let hit = uses(&code).find_map(|(w, call)| now.get(w).map(|i| &all[*i]).filter(|m| m.user && (call || !m.call)));
+                        if let Some(m) = hit {
+                            return Ok(Some(Refused { file: m.file.clone(), line: 1, reason: format!("the macro `{}` changes what `{file}` says, which is included after it. Include that first", m.name) }));
+                        }
+                    }
+                } else if let Some((what @ ("define" | "undef"), rest)) = directive(l) {
+                    let rest = rest.trim_start();
+                    let end = rest.find(|c: char| c.is_whitespace() || c == '(').unwrap_or(rest.len());
+                    let (name, rest) = rest.split_at(end);
+                    now.remove(name);
+                    let own = Path::new(&file).starts_with(self.headers);
+                    let user = !own && (files.user() && !file.starts_with('<') || file.starts_with("<command"));
+                    if what == "define" && (user || !own && declared.get(name) == Some(&true)) {
+                        let call = rest.starts_with('(');
+                        let (inputs, body) = if call { rest.split_once(')').unwrap_or((rest, "")) } else { ("", rest) };
+                        let body = tokens(body);
+                        let calls = body.windows(2).any(|t| t[1].1 == "(" && words(inputs).any(|w| w == t[0].1));
+                        now.insert(name, all.len());
+                        all.push(Macro { name, call, calls, body, user, file: file.clone() });
+                    }
+                } else {
+                    continue;
+                }
+                if files.user() && !file.starts_with('<') {
+                    there.entry(file.clone()).or_default().extend(now.values());
+                }
+            }
+            for (file, macros) in &there {
+                let raw = self.raw(file);
+                let code: Vec<(usize, u32, &str)> = raw.iter().filter(|l| directive(&l.1).is_none()).flat_map(|(n, l)| tokens(l).into_iter().map(|t| (t.0, *n, t.1))).collect();
+                if !(file.as_str() == sources[0].as_os_str() || code.iter().any(|t| t.2 == "CONTRACT")) {
+                    continue;
+                }
+                let words: Vec<(usize, &str)> = code.iter().map(|t| (t.0, t.2)).collect();
+                let mut todo: Vec<(&str, bool, u32)> = uses(&words).zip(&code).map(|((w, call), t)| (w, call, t.1)).collect();
+                let mut done = BTreeSet::new();
+                let calls = macros.iter().any(|i| all[*i].calls);
+                while let Some((w, call, line)) = todo.pop() {
+                    let call = call || calls;
+                    for i in macros.iter().filter(|i| all[**i].name == w && (call || !all[**i].call)) {
+                        let m = &all[*i];
+                        let body: Vec<&str> = m.body.iter().map(|t| t.1).collect();
+                        let value = body.concat().replace(['(', ')'], "");
+                        let same = body == [w] || !self.cpp && (w == "true" && ["1", "!0"].contains(&&*value) || w == "false" && ["0", "!1"].contains(&&*value));
+                        let word = WORDS.contains(&w) || self.cpp && WORDS_CPP.contains(&w) || PLACES.contains(&w) && !body.iter().all(|b| PLACES.contains(b));
+                        // A name that `##` puts together can be any of them.
+                        let glued = body.windows(2).any(|b| b == ["#", "#"]) && macros.iter().any(|i| declared.contains_key(all[*i].name));
+                        if !same && (word || declared.contains_key(w) || glued) {
+                            let what = if word { format!("`{w}` is a word of the language") } else if glued { format!("`{w}` puts names together with `##`") } else { format!("`{w}` is something else in the program, too") };
+                            let how = if m.call && !word { format!(" Write `({w})(...)` for the function.") } else { String::new() };
+                            return Ok(Some(Refused { file: file.clone(), line, reason: format!("{what}, and a macro in `{}` gives it another meaning in this file. Only the macro would be checked, and other files can get the other one.{how}", crate::relative(Path::new(&m.file), self.root)) }));
+                        }
+                        if done.insert(*i) {
+                            // What comes after the macro can be a `(`.
+                            todo.extend(uses(&m.body).enumerate().map(|(n, (w, call))| (w, call || n + 1 == m.body.len(), line)));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Compares all files with what their compiler makes of them. Returns what has to be assumed. `sources` starts with the proof file.
-    pub fn compare(&self, sources: &[PathBuf]) -> Result<Result<Vec<String>, Refused>, String> {
+    pub fn compare(&self, sources: &[PathBuf], declared: &BTreeMap<&str, bool>) -> Result<Result<Vec<String>, Refused>, String> {
+        if let Some(r) = self.hides(sources, declared)? {
+            return Ok(Err(r));
+        }
         let refused = |file: &str, line, reason: String| Ok(Err(Refused { file: file.to_owned(), line, reason }));
         let name = |file: &str| crate::relative(Path::new(file), self.root);
         let proof = match (self.read)(&sources[0], &[])? {

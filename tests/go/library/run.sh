@@ -6,7 +6,9 @@ root=$(cd "$(dirname "$0")/../../.." && { pwd -W 2>/dev/null || pwd; })  # the f
 HOLDSUP_BIN=${HOLDSUP_BIN:-$root/target/release/holdsup}; export HOLDSUP_BIN
 dir=$(mktemp -d "${TMPDIR:-/tmp}/holdsup go \$x.XXXXXX")
 dir=$(cd "$dir" && { pwd -W 2>/dev/null || pwd; })
-trap 'rm -rf "$dir"' EXIT
+# On Windows, a folder can't be removed that a program is in.
+trap 'cd / && rm -rf "$dir" || true' EXIT
+export MSYS=winsymlinks:nativestrict  # On Windows, `ln -s` copies without this.
 cd "$dir"
 export GOFLAGS=-mod=mod GOPROXY=off
 printf 'module example.com/shop\n\ngo 1.24\n\nrequire holdsup v0.0.0\n\nreplace holdsup => "%s/frontends/go"\n' "$root" > go.mod
@@ -113,7 +115,7 @@ fi
 rm ./sub/prod.go
 
 # Go doesn't look at files outside of the module.
-mkdir "$dir.out" && trap 'rm -rf "$dir" "$dir.out"' EXIT
+mkdir "$dir.out" && trap 'cd / && rm -rf "$dir" "$dir.out" || true' EXIT
 mv ./sub/dev.go "$dir.out/dev.go" && ln -s "$dir.out/dev.go" sub/dev.go
 again "a link to outside of the module" pass ""
 sed 's/return 1/return -1/' "$dir.out/dev.go" > t && mv ./t "$dir.out/dev.go"
@@ -193,7 +195,7 @@ case $(uname -s) in Linux | Darwin)
   again "-trimpath and -ldflags" pass "" -trimpath -ldflags=-w ;;
 esac
 (export GOFLAGS="$GOFLAGS -coverpkg=./..."; again "-coverpkg in GOFLAGS" pass "coverage:") || exit 1
-again "a profile" pass "" -cpuprofile "$dir.out/cpu" -o "$dir.out/built"
+again "a profile" pass "" -cpuprofile "$dir.out/cpu" -o "$dir.out/built$(go env GOEXE)"
 if out=$(go test ./gate/gate_test.go ./gate/one.go 2>&1); then echo "WRONG: a test of single files passed"; exit 1; fi
 case $out in *'was given the names of files'*) echo "ok: single files" ;; *) echo "WRONG: $out"; exit 1 ;; esac
 rm ./two.json ./gate/one.go
@@ -266,7 +268,8 @@ project 'max(0, price-cut)' ''
 if command -v git > /dev/null; then
   git init -q . && git add . && git -c user.name=a -c user.email=a@example.com commit -qm a
   noted "nothing has changed" "Not checked: 1 proof files" --changed
-  printf 'go 1.24\n\nuse "%s"\n' "$dir" > "$dir.out/alone.work"
+  # From there, because Go on Windows doesn't find a module by a whole path with `/`, not even for its own commands.
+  printf 'go 1.24\n\nuse "../%s"\n' "${dir##*/}" > "$dir.out/alone.work"
   (export GOFLAGS='' GOWORK="$dir.out/alone.work"; noted "a go.work that git doesn't know" "PROVEN  never negative" --changed) || exit 1
   rm -rf ./.git
 fi
@@ -275,7 +278,7 @@ sed 's/^import "holdsup"/import . "holdsup"/; s/holdsup\.//g' shop_holdsup_test.
 expect "a contract can be written with a dot import" fail 'BROKEN: off(price: 0, cut: 1) returned -1'
 hidden() { # NAME PROOF_CODE TEXT
   project 'max(0, price-cut)' ''
-  printf '\nfunc negative(x int) int { return -x }\n\nvar errBad = errors.New("bad")\n\nfunc fails(x int) error { return errBad }\n\ntype In struct{ v int }\n\nfunc (i In) get() int { return i.v }\n\ntype Out struct{ In }\n' >> shop.go
+  printf '\nfunc negative(x int) int { return -x }\n\nvar errBad = errors.New("bad")\n\nfunc fails(x int) error { return errBad }\n\ntype In struct{ v int }\n\nfunc (i In) get() int { return i.v }\n\ntype Out struct{ In }\n\nfunc same(s string) string { return s }\n' >> shop.go
   sed 's/^package shop/package shop\n\nimport "errors"/' shop.go > t && mv ./t shop.go
   printf '%s\n' "$2" >> shop_holdsup_test.go
   expect "$1" fail "$3"
@@ -294,6 +297,20 @@ hidden "rules that change" 'var rules = holdsup.Rules{"r": func(result, x int) b
 var _ = holdsup.Contract(negative, holdsup.Spec{Inputs: holdsup.Inputs{"x": holdsup.Int(0, 9)}, Ensures: rules})
 func init() { rules["s"] = func(result, x int) bool { return result == 1 } }' "$changed"
 hidden "a name of a rule that is not text" 'var _ = holdsup.Contract(negative, holdsup.Spec{Inputs: holdsup.Inputs{"x": holdsup.Int(0, 9)}, Ensures: holdsup.Rules{"\xff": func(result, x int) bool { return result <= 0 }, "\xfe": func(result, x int) bool { return result == 1 }}})' "is not valid UTF-8"
+text() { hidden "$1" "var _ = holdsup.Contract(same, holdsup.Spec{Inputs: holdsup.Inputs{\"s\": $2}, Ensures: holdsup.Rules{\"r\": func(result, s string) bool { return $3 }}})" "$4"; }
+text "a limit for texts above ASCII" "holdsup.Texts{Max: 5, Last: 'é'}" true 'can only be ASCII'
+text "a limit for texts below zero" "holdsup.Texts{Max: 5, First: -1}" true 'can only be ASCII'
+text "a last character of zero" "holdsup.Texts{Max: 5, Last: 0}" true 'is the same as no `Last` at all'
+text "texts without a length" "holdsup.Texts{First: ' '}" true 'a string needs a largest length in bytes'
+text "a first character after the last one" "holdsup.Texts{Max: 5, First: 'z', Last: 'a'}" true '`First` comes after `Last`'
+text "every string at all" "holdsup.Any()" true 'a string needs a largest length in bytes'
+text "limits for texts without names" "holdsup.Texts{5, 0, 0, 0}" true 'write the name of each limit'
+text "no text is long enough" "holdsup.Texts{Max: 2, Min: 3}" true 'no value'
+text "a broken character" "holdsup.Texts{Max: 1}" 's != "\xff"' 'BROKEN: same(s: "\xff") returned "\xff"'
+text "a letter that shows nothing" "holdsup.Texts{Max: 4}" 's != "\"\u200b"' 'BROKEN: same(s: "\"\u200b") returned "\"\u200b"'
+hidden "a range of texts that changes" 'var small = holdsup.Texts{Max: 1}
+var _ = holdsup.Contract(same, holdsup.Spec{Inputs: holdsup.Inputs{"s": small}, Ensures: holdsup.Rules{"r": func(result, s string) bool { return true }}})
+func init() { small.Max = 9 }' "$changed"
 meaning='changes what the code of the package means'
 hidden "a function in a proof file that replaces a builtin" "func max(a, b int) int { return 5 }" "\`max\` is declared in a proof file, where it $meaning"
 hidden "a method in a proof file for a type of the package" "func (o Out) get() int { return 5 }" "\`get\` is declared in a proof file, where it $meaning"
@@ -333,8 +350,16 @@ printf 'package shop\n\ntype tile [256][128]float64\n\nfunc off(price, cut int) 
 (
   ulimit -v 16000000 2> /dev/null || true # Go must not get what it asks for.
   noted "why a program died" "UNKNOWN "
-  case $out in *"goroutine "*) echo "WRONG: the verdict is hidden: $out"; exit 1 ;; *"out of memory"*) echo "ok: and nothing else" ;; *) echo "WRONG: $out"; exit 1 ;; esac
+  case $out in *"goroutine "*) echo "WRONG: the verdict is hidden: $out"; exit 1 ;; *"out of memory"*) echo "ok: and nothing else" ;;
+  # Macs and Windows have no such limit here. The program can then take longer than holdsup waits, or only say that the slice may not fit.
+  *"did not finish in time"* | *"may not fit in memory"*) case $(uname) in Darwin | MINGW* | MSYS*) echo "ok: and nothing else" ;; *) echo "WRONG: $out"; exit 1 ;; esac ;;
+  *) echo "WRONG: $out"; exit 1 ;; esac
 )
+
+# Nor is it a mistake of the function if it needs more than holdsup allows. This one only asks for the memory, and doesn't touch it.
+printf 'package shop\n\nimport "time"\n\nfunc off(price, cut int) int {\n\txs := make([]byte, 1<<30+price+1)\n\ttime.Sleep(200 * time.Millisecond)\n\treturn int(xs[0])\n}\n' > shop.go
+noted "too much memory with --try" "UNKNOWN never fails" --no-cache --inputs 3 --try
+case $out in *"out of memory"*) echo "ok: and why" ;; *) echo "WRONG: $out"; exit 1 ;; esac
 
 # Modules inside this one, which `go test ./...` leaves out.
 project 'max(0, price-cut)' ''
@@ -621,7 +646,8 @@ if ln -s "$(go env GOROOT)" "$dir.out/modules/go" 2>/dev/null && [ -L "$dir.out/
     mkdir zz_holdsup
     noted "a folder with the name that we need" "zz_holdsup has a name that holdsup needs for itself" --no-cache
   )
-  [ "$(ls "$dir.out/modules")" = "$(printf 'go\nholdsup')" ] || { echo "WRONG: something was written into the folder for modules"; exit 1; }
+  # Where this doesn't keep Go from writing, as on Windows, it has its own folder there.
+  [ "$(ls "$dir.out/modules" | grep -v '^cache$')" = "$(printf 'go\nholdsup')" ] || { echo "WRONG: something was written into the folder for modules"; exit 1; }
 else
   echo "SKIPPED: a Go in the folder for modules, because there are no links here"
 fi
@@ -685,3 +711,19 @@ for i in 1 2 3; do
   go test ./one ./two ./three ./four > out.txt 2>&1 || { cat out.txt; echo "WRONG: checks at the same time get into each other's way"; exit 1; }
 done
 echo "ok: four tests that check one folder at the same time"
+
+# A package behind a link that leads out of the module. Go builds it for the code that uses it, and `./...` leaves it out.
+rm -r ./one ./two ./three ./four
+project 'max(0, price-cut)' ''
+mkdir "$dir.out/rates"
+sed 's/^package shop/package rates/' shop_holdsup_test.go > "$dir.out/rates/shop_holdsup_test.go"
+printf 'package rates\n\nfunc off(price, cut int) int { return price - cut }\n' > "$dir.out/rates/shop.go"
+if ln -s "$dir.out/rates" rates 2>/dev/null && [ -L rates ]; then
+  expect "a package behind a link is not left out in silence" fail 'is not checked, because that is a link out of the project'
+  cp shop_test.go both.txt
+  sed 's/"\.\/\.\.\."/".\/rates\/..."/' shop_test.go > t && mv ./t shop_test.go
+  expect "and is checked by its name" fail 'BROKEN: off(price: 0, cut: 1) returned -1'
+  printf 'package rates\n\nfunc off(price, cut int) int { return max(0, price-cut) }\n' > "$dir.out/rates/shop.go"
+  sed 's/{ holdsuptest/{ holdsuptest.Check(t, ".\/rates\/..."); holdsuptest/' both.txt > shop_test.go
+  expect "both in one test" pass ''
+fi
