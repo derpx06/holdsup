@@ -517,6 +517,6 @@ What to know:
   there, and one rule in TypeScript and one in Python came out `UNKNOWN` instead of `PROVEN`.
   Kani has no version for musl.
 - **JBMC, for Java:** on macOS it comes from Homebrew (`brew install cbmc`), on Windows with CBMC's installer.
-- **Windows on ARM:** Z3 and cvc5 have builds for it and the release makes a package, but nobody has tried it, and GitHub's machines don't test it in `ci.yml`.
+- **Windows on ARM:** Z3 and cvc5 have builds for it and the release makes a package and checks the TypeScript example with it. Nothing else has been tried there, and `ci.yml` doesn't test it.
 - Contract ids and `holdsup.lock` are the same on every system. A lock from Linux passes the gate on Windows, also if Git changed the line ends.
 - The memory limit for the code under test works in another way on each system: [the protocol](../protocol/PROTOCOL.md) says how.
