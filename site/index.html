@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>holdsup: does your code hold up?</title>
+<meta name="description" content="Write down what a function promises. holdsup proves it for every input you allow, or shows the input that breaks it. Open source, beta.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;700&display=swap">
+<style>
+:root{--paper:#eef2f6;--sheet:#fff;--ink:#10233f;--soft:#4a5b76;--line:#c5d0de;--cobalt:#2446a8;--ok:#17633f;--bad:#b3261e;--maybe:#855400;
+  --code:#10233f;--code-ink:#e8eefb;--code-soft:#9fb0d0;--code-ok:#6fd6a3;--code-bad:#ff9d91}
+@media (prefers-color-scheme:dark){:root{--paper:#0c1626;--sheet:#132037;--ink:#e6ecf7;--soft:#a3b2cc;--line:#2b3c5c;--cobalt:#8fabff;--ok:#6fd6a3;--bad:#ff9d91;--maybe:#e6b566;--code:#081020}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 1.0625rem/1.6 "IBM Plex Sans",system-ui,sans-serif}
+a{color:var(--cobalt);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--cobalt);outline-offset:3px}
+.wrap{width:min(68rem,100% - 2.5rem);margin-inline:auto}
+header{display:flex;flex-wrap:wrap;gap:.5rem 2rem;align-items:baseline;justify-content:space-between;padding:1.25rem 0}
+header strong{font:600 1.25rem "IBM Plex Mono",ui-monospace,monospace}
+nav{display:flex;flex-wrap:wrap;gap:1.25rem}
+h1{font-size:clamp(2.4rem,7vw,4.75rem);line-height:1.02;letter-spacing:-.025em;margin:3rem 0 1.25rem;max-width:14ch}
+h2{font-size:clamp(1.5rem,3.5vw,2.1rem);line-height:1.2;letter-spacing:-.015em;margin:0 0 .75rem}
+h3{font-size:1.1rem;margin:1.75rem 0 .5rem}
+p,li{max-width:66ch}
+.lead{font-size:1.25rem;color:var(--soft);margin:0 0 2rem}
+section{padding:3.5rem 0;border-top:1px solid var(--line)}
+pre{margin:0;background:var(--code);color:var(--code-ink);font:400 .85rem/1.65 "IBM Plex Mono",ui-monospace,monospace;padding:1.25rem;overflow-x:auto;border-radius:4px}
+code{font:400 .92em "IBM Plex Mono",ui-monospace,monospace}
+.dim{color:var(--code-soft)}.ok{color:var(--code-ok);font-weight:600}.bad{color:var(--code-bad);font-weight:600}
+.switch{display:inline-flex;border:1px solid var(--ink);border-radius:6px;overflow:hidden;margin-bottom:.75rem}
+.switch button{font:500 1rem "IBM Plex Sans",system-ui,sans-serif;background:transparent;color:var(--ink);border:0;padding:.6rem 1.15rem;cursor:pointer}
+.switch button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+.switch button:focus-visible{outline-offset:-4px}
+.demo{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,28rem),1fr));gap:.75rem;margin-bottom:.75rem}
+.demo>*{min-width:0}
+[hidden]{display:none!important}
+.note{color:var(--soft);font-size:.95rem;margin-bottom:3rem}
+table{border-collapse:collapse;width:100%;background:var(--sheet)}
+th,td{text-align:left;vertical-align:top;padding:.7rem .9rem;border-bottom:1px solid var(--line)}
+td:first-child{white-space:nowrap}
+.scroll{overflow-x:auto}
+.v{font:600 .9rem "IBM Plex Mono",ui-monospace,monospace}
+.v.ok{color:var(--ok)}.v.bad{color:var(--bad)}.v.maybe{color:var(--maybe)}
+footer{border-top:1px solid var(--line);padding:2rem 0 3rem;color:var(--soft)}
+@media (max-width:40rem){pre{font-size:.74rem;padding:.9rem}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <strong>holdsup</strong>
+  <nav aria-label="Sections">
+    <a href="#install">Install</a><a href="#languages">Languages</a><a href="#limits">Limits</a><a href="https://github.com/derpx06/holdsup">GitHub</a>
+  </nav>
+</header>
+<main>
+<h1>Does your code hold up?</h1>
+<p class="lead">Write down what a function promises. holdsup proves that it keeps the promise for every input you allow, or shows you
+an input that breaks it. Open source, in beta.</p>
+
+<div class="switch" role="group" aria-label="Which version of the function to show">
+  <button type="button" aria-pressed="true" data-show="bug">With the bug</button>
+  <button type="button" aria-pressed="false" data-show="fix">Fixed</button>
+</div>
+<div class="demo">
+<pre data-case="bug"><span class="dim">// discount.ts</span>
+export function applyDiscount(price: number, off: number) {
+  return price - off;
+}</pre>
+<pre data-case="fix" hidden><span class="dim">// discount.ts</span>
+export function applyDiscountFixed(price: number, off: number) {
+  return Math.max(0, price - off);
+}</pre>
+<pre data-case="bug" aria-live="polite">applyDiscount  discount.proof.ts
+  <span class="ok">✓ PROVEN</span>  never fails
+  <span class="bad">✗ BROKEN</span>  never negative
+      applyDiscount(price: 0, off: 1) returned -1
+      expected result >= 0
+      discount.ts:1, confirmed by running your code
+  <span class="ok">✓ PROVEN</span>  never above the price</pre>
+<pre data-case="fix" aria-live="polite" hidden>applyDiscountFixed  discount.proof.ts
+  <span class="ok">✓ PROVEN</span>  never fails
+  <span class="ok">✓ PROVEN</span>  never negative
+  <span class="ok">✓ PROVEN</span>  never above the price
+  <span class="dim">assuming inputs are in the contract's ranges,
+  and nobody replaces the built-ins of
+  JavaScript: Math.max</span></pre>
+</div>
+<p class="note">Both rules are checked for all 1,000,002,000,001 pairs of price and discount, in about a second.
+The output is what <code>holdsup check</code> printed, shortened.</p>
+
+<section>
+<h2>The rule lives beside your code, not in it</h2>
+<p>A contract says which inputs are allowed and what has to be true of the result. Your functions stay as they are.</p>
+<pre><span class="dim">// discount.proof.ts</span>
+import { contract, int } from "holdsup";
+import { applyDiscount } from "./discount";
+
+contract(applyDiscount, {
+  inputs: { price: int(0, 1_000_000), off: int(0, 1_000_000) },
+  ensures: {
+    "never negative": (result) => result >= 0,
+    "never above the price": (result, { price }) => result &lt;= price,
+  },
+});</pre>
+<p>One line in your usual tests turns every rule into a test:</p>
+<pre>import { checkContracts } from "holdsup/vitest"; <span class="dim">// or /jest, or /node</span>
+checkContracts("src");</pre>
+</section>
+
+<section>
+<h2>It does not guess</h2>
+<p>If holdsup does not understand a line that matters, it says so. Only the first answer means proven.</p>
+<div class="scroll"><table>
+<thead><tr><th>Answer</th><th>What it means</th></tr></thead>
+<tbody>
+<tr><td><span class="v ok">PROVEN</span></td><td>True for every allowed input, with the assumptions it lists.</td></tr>
+<tr><td><span class="v bad">BROKEN</span></td><td>Here is an input that breaks it. holdsup ran your real function to be sure.</td></tr>
+<tr><td><span class="v bad">VACUOUS</span></td><td>The rule says nothing: no input is allowed, or the function never returns.</td></tr>
+<tr><td><span class="v maybe">BOUNDED</span></td><td>True as far as it looked. Longer loops or lists were not covered.</td></tr>
+<tr><td><span class="v maybe">TESTED</span></td><td>Many inputs tried, none failed. This is not a proof.</td></tr>
+<tr><td><span class="v maybe">UNKNOWN</span></td><td>It can't tell, and says why.</td></tr>
+<tr><td><span class="v bad">ERROR</span></td><td>The check itself did not work.</td></tr>
+</tbody></table></div>
+</section>
+
+<section>
+<h2>For code that an AI writes</h2>
+<p>An agent that is asked to make a check pass can also weaken the check. <code>holdsup gate</code> compares a change with the
+contracts that a person approved, and stops one that deletes a contract, narrows its inputs, loosens a rule or lowers a limit.</p>
+<pre>holdsup lock                <span class="dim"># record the contracts you have read</span>
+holdsup gate --base main    <span class="dim"># check a proposed change against them</span></pre>
+<p>It needs <a href="https://github.com/derpx06/holdsup/blob/main/docs/CI.md">a few repository settings</a>, or someone with push
+access can get around it.</p>
+</section>
+
+<section id="languages">
+<h2>Languages</h2>
+<div class="scroll"><table>
+<thead><tr><th>Best answer</th><th>Languages</th><th>How</th></tr></thead>
+<tbody>
+<tr><td><span class="v ok">PROVEN</span></td><td>TypeScript, JavaScript, Python, Go</td><td>holdsup reads the code itself.</td></tr>
+<tr><td><span class="v ok">PROVEN</span></td><td>Rust, Java, C and C++</td><td>Kani, JBMC and CBMC do the proof. C and C++ are experimental.</td></tr>
+<tr><td><span class="v maybe">TESTED</span></td><td>Ruby, PHP, C#, Kotlin, Swift, Scala, Dart, Elixir, Haskell, OCaml, Julia, R, Lua, Perl, Zig</td><td>holdsup runs the code on many inputs.</td></tr>
+</tbody></table></div>
+<p><a href="https://github.com/derpx06/holdsup/blob/main/docs/LANGUAGE_SUPPORT.md">What each language supports, on which system</a></p>
+</section>
+
+<section id="install">
+<h2>Install</h2>
+<p>Take the files for Linux, macOS or Windows from the
+<a href="https://github.com/derpx06/holdsup/releases">releases page</a>. holdsup is not on npm or PyPI yet.</p>
+<h3>TypeScript and JavaScript</h3>
+<pre>npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-linux-x64-0.1.0.tgz</pre>
+<h3>Python</h3>
+<pre>pip install ./holdsup-0.1.0-py3-none-manylinux_2_27_x86_64.whl</pre>
+<p><a href="https://github.com/derpx06/holdsup#get-started">File names for other systems, other languages, and building from source</a></p>
+</section>
+
+<section id="limits">
+<h2>What to know before you trust it</h2>
+<ul>
+<li>holdsup has said <code>PROVEN</code> about things that were not true. Each full round of attacks on it so far has found such mistakes.
+Treat a proof as very strong testing, not as a guarantee. <a href="https://github.com/derpx06/holdsup/blob/main/docs/SOUNDNESS.md">Every mistake so far, also the open ones</a></li>
+<li>It proves small, pure functions well: prices, limits, permissions, dates, conversions. For much else it says <code>UNKNOWN</code>.</li>
+<li>On new code from open-source projects, about one function in four was fully proven: 10 of 38 in the latest trial.</li>
+<li>C and C++ work on Linux only. Rust can't be proven on Windows itself; use WSL.</li>
+<li>holdsup runs the code it checks. Check code you don't trust in a container, without secrets.</li>
+</ul>
+</section>
+</main>
+<footer>holdsup is free software under Apache-2.0. <a href="https://github.com/derpx06/holdsup">Source and documentation</a></footer>
+</div>
+<script>
+for (const b of document.querySelectorAll("[data-show]")) b.addEventListener("click", () => {
+  for (const x of document.querySelectorAll("[data-show]")) x.setAttribute("aria-pressed", x === b);
+  for (const p of document.querySelectorAll("[data-case]")) p.hidden = p.dataset.case !== b.dataset.show;
+});
+</script>
+</body>
+</html>

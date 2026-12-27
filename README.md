@@ -59,11 +59,48 @@ of their own.
 
 ## Get started
 
-Until the packages are published, you build them. You need [Rust](https://rustup.rs) 1.89 or newer, Node.js 22.15 or newer, and
-[uv](https://docs.astral.sh/uv/) for the Python package.
+holdsup is not on npm or PyPI yet. Download it from the [releases page](https://github.com/derpx06/holdsup/releases), or
+[build it yourself](#build-it-yourself) if there is no release there. TypeScript and JavaScript need Node.js 22.15 or newer, Python needs 3.10 or newer.
+
+| System | `SYSTEM` in the archive's name | End of the Python package's name | npm engine package |
+|---|---|---|---|
+| Linux, x64 | `linux-x64` | `manylinux_2_27_x86_64.whl` | `holdsup-linux-x64` |
+| Linux, ARM (glibc 2.38 or newer) | `linux-arm64` | `manylinux_2_38_aarch64.whl` | `holdsup-linux-arm64` |
+| macOS, Apple silicon | `macos-arm64` | `macosx_13_0_arm64.whl` | `holdsup-darwin-arm64` |
+| macOS, Intel | `macos-x64` | `macosx_13_0_x86_64.whl` | `holdsup-darwin-x64` |
+| Windows, x64 | `windows-x64` | `win_amd64.whl` | `holdsup-win32-x64` |
+| Windows, ARM | `windows-arm64` | `win_arm64.whl` | `holdsup-win32-arm64` |
+
+**TypeScript and JavaScript.** Download the two files and install both together:
 
 ```sh
-git clone <this repository> holdsup && cd holdsup
+npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-linux-x64-0.1.0.tgz
+```
+
+**Python.**
+
+```sh
+pip install ./holdsup-0.1.0-py3-none-manylinux_2_27_x86_64.whl
+```
+
+**The `holdsup` command, and every other language.** Unpack the archive and put its folder on your `PATH`. The libraries for the
+other languages are in its `frontends` folder.
+
+```sh
+tar -xzf holdsup-0.1.0-linux-x64.tar.gz
+export PATH="$PWD/holdsup-0.1.0-linux-x64:$PATH"
+holdsup doctor                                          # says which tools are missing
+```
+
+On Windows, unpack with the same `tar` command and add the folder to `Path` in the system's settings. If macOS refuses to run a
+downloaded program, remove its quarantine mark: `xattr -dr com.apple.quarantine holdsup-0.1.0-macos-arm64`.
+
+### Build it yourself
+
+You need [Rust](https://rustup.rs) 1.89 or newer, Node.js 22.15 or newer, and [uv](https://docs.astral.sh/uv/).
+
+```sh
+git clone https://github.com/derpx06/holdsup && cd holdsup
 sh scripts/get-z3.sh                                    # the solver, about 40 MB, checked against a fixed checksum
 rustup target add x86_64-unknown-linux-musl
 sh scripts/packages.sh linux-x64 x86_64-unknown-linux-musl manylinux_2_27_x86_64
@@ -82,7 +119,7 @@ On other systems, the last two lines are:
 On Windows, run these scripts in the Git Bash that comes with [Git](https://git-scm.com). holdsup itself doesn't need it. Not every language can be checked on every
 system: [which ones, and how we know](docs/LANGUAGE_SUPPORT.md#operating-systems).
 
-Then, in your own project:
+### Then, in your own project
 
 | Language | Install | Test |
 |---|---|---|
@@ -161,8 +198,8 @@ The gate needs [a few repository settings](docs/CI.md). Without them, anyone who
 
 ## The command
 
-The packages for npm and Python bring the engine along. For the other languages, and for CI, build it with `cargo build --release` and put
-`target/release` on your `PATH`, or set `HOLDSUP_BIN` to the program.
+The packages for npm and Python bring the engine along. For the other languages, and for CI, take it from the archive or build it with
+`cargo build --release`. Put its folder on your `PATH`, or set `HOLDSUP_BIN` to the program.
 
 ```text
 holdsup check [PATH...]     check contracts. --changed for only what your edits affect
