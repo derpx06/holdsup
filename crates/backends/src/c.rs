@@ -624,11 +624,10 @@ impl Build<'_> {
                 }
             } else if let Some((n, t)) = t.strip_prefix("requires|").and_then(|t| t.split_once(" |=| ")) {
                 c.requires.push(rule(n, t));
-            } else if let Some(n) = t.strip_prefix("input|") {
-                if !c.inputs.iter().any(|(x, d)| x == n || matches!(d, vir::Domain::Array { .. })) {
+            } else if let Some(n) = t.strip_prefix("input|")
+                && !c.inputs.iter().any(|(x, d)| x == n || matches!(d, vir::Domain::Array { .. })) {
                     return Ok(all(c, Verdict::Error, &format!("this contract is written wrongly: the input `{n}` is only declared for some values of another one")));
                 }
-            }
         }
         let facts = match facts(&shown, &self.dir) {
             Ok(f) => f,
@@ -646,11 +645,10 @@ impl Build<'_> {
         let sets: Vec<String> = ids.filter(|l| l.starts_with(&format!("{entry}.")) || copies(l)).map(|l| format!("{l}:{}", longest.max(c.unroll) + 2)).collect();
         // CBMC counts how often a loop's condition is looked at, which is once more than its body runs.
         let program = if facts.unwritten.is_empty() { PLAIN } else { TRACKED };
-        if let (TRACKED, Some((name, file, line))) = (program, facts.unwritten.first()) {
-            if !Path::new(&self.program(TRACKED)).is_file() {
+        if let (TRACKED, Some((name, file, line))) = (program, facts.unwritten.first())
+            && !Path::new(&self.program(TRACKED)).is_file() {
                 return Ok(refuse(c, &refusal(&self.short(file), *line, format!("`{}` may be read here before it has a value, and the prover can't check that for this file", name.rsplit("::").next().unwrap_or(name)))));
             }
-        }
         let mut args = self.cbmc(c, program, &["--json-ui", "--trace", "--unwind", &(c.unroll + 1).to_string()]);
         if !sets.is_empty() {
             args.extend(["--unwindset".into(), sets.join(",")]);

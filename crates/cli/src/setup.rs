@@ -148,7 +148,7 @@ pub fn init(root: &Path, ci: bool, agents: bool) -> Result<String, String> {
     if !old.lines().any(|l| [".holdsup", ".holdsup/", "/.holdsup", "/.holdsup/"].contains(&l.trim())) {
         let gap = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&ignore).map_err(|e| format!("can't write .gitignore: {e}"))?;
-        write!(f, "{gap}.holdsup/\n").map_err(|e| format!("can't write .gitignore: {e}"))?;
+        writeln!(f, "{gap}.holdsup/").map_err(|e| format!("can't write .gitignore: {e}"))?;
         out += "Added .holdsup/ to .gitignore\n";
     }
     let mut files: Vec<(String, &str)> = Vec::new();

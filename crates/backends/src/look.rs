@@ -918,11 +918,10 @@ fn formed<'a>(e: &'a Json, last: bool, out: &mut Vec<Formed<'a>>) {
                 let fits = |n: u64| index.map(core).filter(|i| kind(i) == "IntegerLiteral").and_then(|i| i["value"].as_str()?.parse::<u64>().ok()).is_some_and(|i| i < n);
                 // Behind a part of something comes the next part, and CBMC wouldn't notice if that is used.
                 let last = last && kind(array) == "DeclRefExpr" && !ty(&array["referencedDecl"]).contains('&');
-                if let (Some(n), Some(of)) = (size.map(|n| n + u64::from(last)), index) {
-                    if !fits(n) {
+                if let (Some(n), Some(of)) = (size.map(|n| n + u64::from(last)), index)
+                    && !fits(n) {
                         out.push(Formed { of, items: Some(n) });
                     }
-                }
                 formed(array, false, out);
             } else if !last {
                 // CBMC only looks at the arithmetic, which may go just past the end.
@@ -992,7 +991,7 @@ fn addresses<'a>(n: &'a Json, around: Option<&Json>) -> Vec<Formed<'a>> {
     match (kind(n), e) {
         // `&*p` is only `p`.
         ("UnaryOperator", Some(e)) if n["opcode"] == "&" && !(kind(bare(e)) == "UnaryOperator" && bare(e)["opcode"] == "*") => formed(e, !used_at_once(around), &mut out),
-        ("ImplicitCastExpr", Some(e)) if n["castKind"] == "ArrayToPointerDecay" && !around.is_some_and(|p| kind(p) == "ArraySubscriptExpr") => formed(e, false, &mut out),
+        ("ImplicitCastExpr", Some(e)) if n["castKind"] == "ArrayToPointerDecay" && around.is_none_or(|p| kind(p) != "ArraySubscriptExpr") => formed(e, false, &mut out),
         ("CXXMemberCallExpr", Some(f)) => formed(f, false, &mut out),
         // CBMC doesn't check `(*(table + i))(x)` either.
         ("CallExpr", Some(f)) if callee(n).is_none() => {
@@ -1480,11 +1479,10 @@ impl<'a> Walk<'a, '_> {
                     }
                     self.notes.1 |= self.contract || !self.stack.iter().any(|p| p["kind"] == "CompoundStmt") || self.stack.iter().any(|p| constant_here(p, self.l.cpp));
                 }
-                if t == "void *" || t == "const void *" {
-                    if op == "+" || op == "-" || k == "CompoundAssignOperator" {
+                if (t == "void *" || t == "const void *")
+                    && (op == "+" || op == "-" || k == "CompoundAssignOperator") {
                         return no("arithmetic with a `void *`");
                     }
-                }
                 if k == "CompoundAssignOperator" && self.l.is_enum(kids(n).next().map_or("", ty)) {
                     return no(ENUM);
                 }
@@ -2030,11 +2028,10 @@ impl<'a> Walk<'a, '_> {
         let (at, stack, contract) = (self.at.clone(), std::mem::take(&mut self.stack), self.contract);
         self.contract = false;
         let mut whole = found.iter().filter(|d| !n.is_empty() && (["TypedefDecl", "TypeAliasDecl"].contains(&kind(d)) || kids(d).next().is_some()) && kind(d) != "CXXConstructorDecl");
-        if let Some(one) = whole.next() {
-            if whole.any(|d| kind(d) == kind(one) && ty(d) != ty(one) || kind(d).ends_with("RecordDecl") && kind(one).ends_with("RecordDecl") || kind(d) == "EnumDecl" && kind(one) == "EnumDecl") {
+        if let Some(one) = whole.next()
+            && whole.any(|d| kind(d) == kind(one) && ty(d) != ty(one) || kind(d).ends_with("RecordDecl") && kind(one).ends_with("RecordDecl") || kind(d) == "EnumDecl" && kind(one) == "EnumDecl") {
                 return no(format!("two types that are both called `{n}`"));
             }
-        }
         for d in found {
             // In C++, `eager` has looked at the classes.
             if !(l.cpp && kind(d) == "CXXRecordDecl") {

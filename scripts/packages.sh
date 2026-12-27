@@ -34,7 +34,7 @@ engine "$work/npm"
 version=$(node -p 'require("./frontends/typescript/package.json").version')
 cpu=${name##*-}
 case $name in macos-*) os=darwin ;; windows-*) os=win32 ;; *) os=${name%-*} ;; esac  # as Node names them
-printf '{"name": "@holdsup/%s", "version": "%s", "description": "The engine of holdsup for %s", "license": "Apache-2.0 AND MIT", "os": ["%s"], "cpu": ["%s"], "files": ["holdsup%s", "bin"]}\n' \
+printf '{"name": "@holdsup/%s", "version": "%s", "description": "The engine of holdsup for %s", "license": "Apache-2.0 AND MIT", "repository": {"type": "git", "url": "git+https://github.com/derpx06/holdsup.git"}, "os": ["%s"], "cpu": ["%s"], "files": ["holdsup%s", "bin"]}\n' \
   "$os-$cpu" "$version" "$os-$cpu" "$os" "$cpu" "$exe" > "$work/npm/package.json"
 cp LICENSE "$work/npm/"
 npm pack --silent --pack-destination dist "$work/npm"

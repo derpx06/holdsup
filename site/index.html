@@ -3,182 +3,439 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>holdsup: does your code hold up?</title>
-<meta name="description" content="Write down what a function promises. holdsup proves it for every input you allow, or shows the input that breaks it. Open source, beta.">
+<title>holdsup: prove your code for every input</title>
+<meta name="description" content="Write down what a function promises. holdsup proves it for every input you allow, or shows you the input that breaks it. Free and open source.">
+<meta property="og:title" content="holdsup: does your code hold up?">
+<meta property="og:description" content="Contracts in files of their own, checked for every input. Free and open source.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c1445'/%3E%3Cpath d='M7 25 25 7v18z' fill='%233fe0a0'/%3E%3Cpath d='M7 25V7h18z' fill='%23ff6d5a'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
-:root{--paper:#eef2f6;--sheet:#fff;--ink:#10233f;--soft:#4a5b76;--line:#c5d0de;--cobalt:#2446a8;--ok:#17633f;--bad:#b3261e;--maybe:#855400;
-  --code:#10233f;--code-ink:#e8eefb;--code-soft:#9fb0d0;--code-ok:#6fd6a3;--code-bad:#ff9d91}
-@media (prefers-color-scheme:dark){:root{--paper:#0c1626;--sheet:#132037;--ink:#e6ecf7;--soft:#a3b2cc;--line:#2b3c5c;--cobalt:#8fabff;--ok:#6fd6a3;--bad:#ff9d91;--maybe:#e6b566;--code:#081020}}
+:root{--night:#0c1445;--night2:#121c5c;--line-n:#2b3784;--on-n:#eef0ff;--soft-n:#adb6ea;--mint:#3fe0a0;--coral:#ff6d5a;--amber:#ffc857;
+  --paper:#f5f6fb;--sheet:#fff;--ink:#0c1445;--soft:#4b5480;--line:#d8dbec;--blue:#3548d8;
+  --display:"Bricolage Grotesque","IBM Plex Sans",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,monospace}
 *{box-sizing:border-box}
-html{scroll-behavior:smooth}
+html{scroll-behavior:smooth;scroll-padding-top:1rem}
 body{margin:0;background:var(--paper);color:var(--ink);font:400 1.0625rem/1.6 "IBM Plex Sans",system-ui,sans-serif}
-a{color:var(--cobalt);text-underline-offset:3px}
-:focus-visible{outline:3px solid var(--cobalt);outline-offset:3px}
-.wrap{width:min(68rem,100% - 2.5rem);margin-inline:auto}
-header{display:flex;flex-wrap:wrap;gap:.5rem 2rem;align-items:baseline;justify-content:space-between;padding:1.25rem 0}
-header strong{font:600 1.25rem "IBM Plex Mono",ui-monospace,monospace}
-nav{display:flex;flex-wrap:wrap;gap:1.25rem}
-h1{font-size:clamp(2.4rem,7vw,4.75rem);line-height:1.02;letter-spacing:-.025em;margin:3rem 0 1.25rem;max-width:14ch}
-h2{font-size:clamp(1.5rem,3.5vw,2.1rem);line-height:1.2;letter-spacing:-.015em;margin:0 0 .75rem}
-h3{font-size:1.1rem;margin:1.75rem 0 .5rem}
-p,li{max-width:66ch}
-.lead{font-size:1.25rem;color:var(--soft);margin:0 0 2rem}
-section{padding:3.5rem 0;border-top:1px solid var(--line)}
-pre{margin:0;background:var(--code);color:var(--code-ink);font:400 .85rem/1.65 "IBM Plex Mono",ui-monospace,monospace;padding:1.25rem;overflow-x:auto;border-radius:4px}
-code{font:400 .92em "IBM Plex Mono",ui-monospace,monospace}
-.dim{color:var(--code-soft)}.ok{color:var(--code-ok);font-weight:600}.bad{color:var(--code-bad);font-weight:600}
-.switch{display:inline-flex;border:1px solid var(--ink);border-radius:6px;overflow:hidden;margin-bottom:.75rem}
-.switch button{font:500 1rem "IBM Plex Sans",system-ui,sans-serif;background:transparent;color:var(--ink);border:0;padding:.6rem 1.15rem;cursor:pointer}
-.switch button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
-.switch button:focus-visible{outline-offset:-4px}
-.demo{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,28rem),1fr));gap:.75rem;margin-bottom:.75rem}
-.demo>*{min-width:0}
+a{color:var(--blue);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--amber);outline-offset:3px}
 [hidden]{display:none!important}
-.note{color:var(--soft);font-size:.95rem;margin-bottom:3rem}
-table{border-collapse:collapse;width:100%;background:var(--sheet)}
-th,td{text-align:left;vertical-align:top;padding:.7rem .9rem;border-bottom:1px solid var(--line)}
-td:first-child{white-space:nowrap}
-.scroll{overflow-x:auto}
-.v{font:600 .9rem "IBM Plex Mono",ui-monospace,monospace}
-.v.ok{color:var(--ok)}.v.bad{color:var(--bad)}.v.maybe{color:var(--maybe)}
-footer{border-top:1px solid var(--line);padding:2rem 0 3rem;color:var(--soft)}
-@media (max-width:40rem){pre{font-size:.74rem;padding:.9rem}}
+.wrap{width:min(74rem,100% - 2.5rem);margin-inline:auto}
+h1,h2,h3{font-family:var(--display);line-height:1.1;margin:0}
+h1{font-size:clamp(2.8rem,7vw,5.2rem);font-weight:800;letter-spacing:-.035em;line-height:.98}
+h2{font-size:clamp(1.9rem,4vw,3rem);font-weight:800;letter-spacing:-.025em;max-width:18ch}
+h3{font-size:1.2rem;font-weight:600}
+p{max-width:62ch;margin:.75rem 0 0}
+section{padding:5rem 0}
+.intro{color:var(--soft);font-size:1.15rem}
+pre{margin:0;background:var(--night);color:var(--on-n);font:400 .82rem/1.7 var(--mono);padding:1.1rem 1.25rem;overflow-x:auto;border-radius:10px}
+pre b,.ok{color:var(--mint)}pre b.no{color:var(--coral)}
+pre .dim{color:var(--soft-n)}
+figure{margin:0 0 1rem;min-width:0}
+figcaption{font:400 .85rem var(--mono);color:var(--soft);margin-bottom:.4rem}
+
+.dark{background:var(--night);color:var(--on-n)}
+.dark a{color:var(--on-n)}
+.dark .intro,.dark figcaption{color:var(--soft-n)}
+.dark pre{background:#070c30;border:1px solid var(--line-n)}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem 2rem;padding:1.25rem 0}
+.logo{display:flex;align-items:center;gap:.6rem;font:800 1.45rem var(--display);text-decoration:none}
+.logo svg{width:1.6rem;height:1.6rem;border-radius:5px}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:1.5rem;font-size:.98rem}
+nav a{text-decoration:none}nav a:hover{text-decoration:underline}
+.btn{display:inline-block;font-weight:600;text-decoration:none;border-radius:8px;padding:.75rem 1.35rem;border:1px solid var(--line-n)}
+.btn:hover{border-color:var(--on-n)}
+.dark a.btn.main{background:var(--mint);border-color:var(--mint);color:var(--night)}
+nav .btn{padding:.4rem .9rem}
+.hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,28rem),1fr));gap:3.5rem;align-items:center;padding:3rem 0 5rem}
+.hero>*{min-width:0}
+.hero .intro{font-size:1.25rem;margin:1.5rem 0 2rem;max-width:34ch}
+.actions{display:flex;flex-wrap:wrap;gap:.75rem}
+.status{font-size:.95rem;color:var(--soft-n);margin-top:1.5rem}
+
+.lab{background:var(--night2);border:1px solid var(--line-n);border-radius:16px;padding:1.25rem}
+.lab-top{display:flex;flex-wrap:wrap;gap:.75rem;justify-content:space-between;align-items:center;margin-bottom:1rem}
+.lab code{font:400 .88rem var(--mono)}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px;padding:4px;border:1px solid var(--line-n);border-radius:10px}
+.seg button{font:500 .92rem "IBM Plex Sans",system-ui,sans-serif;border:0;border-radius:7px;padding:.4rem .85rem;background:none;color:inherit;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--on-n);color:var(--night)}
+.plot{display:block;width:100%;aspect-ratio:16/11;touch-action:none;cursor:crosshair;border-radius:8px;overflow:hidden}
+.axis{display:flex;justify-content:space-between;font:400 .75rem var(--mono);color:var(--soft-n);margin-top:.35rem}
+.key{font-size:.85rem;color:var(--soft-n);margin:.4rem 0 0}
+.install h3{margin:1.5rem 0 .6rem}
+.probe{display:grid;grid-template-columns:auto 1fr auto;gap:.35rem .75rem;align-items:center;margin-top:.9rem;font:400 .85rem var(--mono)}
+.probe input{width:100%;accent-color:var(--mint)}
+.verdict{margin:.9rem 0 0;padding:.8rem 1rem;border-radius:8px;background:#070c30;font:400 .85rem/1.7 var(--mono);min-height:6.8em}
+.verdict strong.no{color:var(--coral)}.verdict strong.ok{color:var(--mint)}
+
+.tabs{display:flex;flex-wrap:wrap;gap:.25rem;margin:2rem 0 1.25rem;border-bottom:2px solid var(--line)}
+.tabs button{font:600 1rem "IBM Plex Sans",system-ui,sans-serif;background:none;border:0;border-bottom:3px solid transparent;margin-bottom:-2px;padding:.6rem 1rem;color:var(--soft);cursor:pointer}
+.tabs button[aria-selected=true]{color:var(--ink);border-color:var(--blue)}
+.panel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,30rem),1fr));gap:1.25rem;align-items:start}
+.panel>*{min-width:0}
+
+.steps{list-style:none;padding:0;margin:2.5rem 0 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:2rem;counter-reset:s}
+.steps li{counter-increment:s;border-top:3px solid var(--ink);padding-top:1rem}
+.steps li::before{content:counter(s);font:800 2.2rem var(--display);color:var(--blue);display:block;line-height:1;margin-bottom:.6rem}
+.steps p{font-size:.98rem;color:var(--soft)}
+
+.answers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:2.5rem}
+.answers div{background:var(--sheet);padding:1.25rem}
+.answers dt{font:600 1rem var(--mono)}
+.answers dd{margin:.4rem 0 0;color:var(--soft);font-size:.97rem}
+.answers .yes{background:#e3faef}.answers .yes dt{color:#0b6b45}
+.answers .bad dt{color:#b32d1d}.answers .mid dt{color:#8a5a00}
+.answers .wide{display:flex;align-items:center;color:var(--soft)}
+
+.split{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,28rem),1fr));gap:3rem;align-items:center}
+.split>*{min-width:0}
+
+.langs{list-style:none;padding:0;margin:2.5rem 0 0;display:grid;grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:.6rem}
+.langs li{background:var(--sheet);border:1px solid var(--line);border-radius:10px;padding:.8rem 1rem;font-weight:600}
+.langs li span{display:block;font:400 .75rem var(--mono);color:#8a5a00}
+.langs li.p{border-color:#8fdcbb}.langs li.p span{color:#0b6b45}
+
+.pick{display:grid;gap:.75rem;margin:2rem 0 1.5rem;justify-items:start}
+.install pre{position:relative;padding-right:5.5rem}
+.copy{position:absolute;top:.6rem;right:.6rem;font:500 .8rem "IBM Plex Sans",system-ui,sans-serif;background:var(--night2);color:var(--on-n);border:1px solid var(--line-n);border-radius:6px;padding:.3rem .7rem;cursor:pointer}
+.cmd{position:relative;margin-bottom:1rem}
+.light .seg{border-color:var(--line);background:var(--sheet)}
+.light .seg button[aria-pressed=true]{background:var(--ink);color:#fff}
+
+details{border-bottom:1px solid var(--line);padding:1rem 0;max-width:52rem}
+summary{font-weight:600;cursor:pointer}
+details p{color:var(--soft)}
+footer{padding:3.5rem 0}
+.cols{display:flex;flex-wrap:wrap;gap:2rem 4rem;justify-content:space-between}
+.cols ul{list-style:none;padding:0;margin:.5rem 0 0}
+.cols li{margin:.3rem 0}
+@media (max-width:40rem){section{padding:3.5rem 0}pre{font-size:.72rem}nav .hide{display:none}}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
 </head>
 <body>
+<div class="dark" id="top">
 <div class="wrap">
 <header>
-  <strong>holdsup</strong>
-  <nav aria-label="Sections">
-    <a href="#install">Install</a><a href="#languages">Languages</a><a href="#limits">Limits</a><a href="https://github.com/derpx06/holdsup">GitHub</a>
+  <a class="logo" href="#top"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M0 32 32 0v32z" fill="#3fe0a0"/><path d="M0 32V0h32z" fill="#ff6d5a"/></svg>holdsup</a>
+  <nav aria-label="Main">
+    <a class="hide" href="#languages-you-write">Examples</a><a class="hide" href="#how">How it works</a><a href="#languages">Languages</a><a href="#install">Install</a>
+    <a class="btn" href="https://github.com/derpx06/holdsup">GitHub</a>
   </nav>
 </header>
+<div class="hero">
+  <div>
+    <h1>Does your code hold up?</h1>
+    <p class="intro">Write down what a function promises. holdsup proves it for every input you allow, or shows you the input that breaks it.</p>
+    <div class="actions"><a class="btn main" href="#install">Get started</a><a class="btn" href="https://github.com/derpx06/holdsup">Read the source</a></div>
+    <p class="status">Free and open source (Apache-2.0). In beta.</p>
+  </div>
+  <div class="lab">
+    <div class="lab-top">
+      <code id="src">return price - off;</code>
+      <div class="seg" role="group" aria-label="Version of the function">
+        <button type="button" data-v="bug" aria-pressed="true">With the bug</button><button type="button" data-v="fix" aria-pressed="false">Fixed</button>
+      </div>
+    </div>
+    <svg class="plot" id="plot" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Every pair of price and discount. The rule 'never negative' breaks wherever the discount is larger than the price. Three example tests all lie where it holds.">
+      <rect width="100" height="100" fill="#3fe0a0"/>
+      <path id="red" d="M0 100V0H100z" fill="#ff6d5a"/>
+      <g stroke="#0c1445" stroke-width="7" stroke-linecap="round" fill="none" vector-effect="non-scaling-stroke">
+        <path d="M45 85h0M68 72h0M87 55h0" vector-effect="non-scaling-stroke" stroke-width="11"/>
+      </g>
+      <g stroke="#fff" stroke-width="1" vector-effect="non-scaling-stroke"><path id="vx" d="M20 0V100" vector-effect="non-scaling-stroke"/><path id="hy" d="M0 40H100" vector-effect="non-scaling-stroke"/></g>
+    </svg>
+    <div class="axis"><span>price 0</span><span>price 1,000,000</span></div>
+    <p class="key">Higher up means a larger discount. The three dots are ordinary tests, and all of them pass.</p>
+    <div class="probe">
+      <label for="price">price</label><input id="price" type="range" min="0" max="1000000" value="200000"><output id="pv"></output>
+      <label for="off">off</label><input id="off" type="range" min="0" max="1000000" value="600000"><output id="ov"></output>
+    </div>
+    <div class="verdict" aria-live="polite"><div id="one"></div><div id="all"></div></div>
+  </div>
+</div>
+</div>
+</div>
+
 <main>
-<h1>Does your code hold up?</h1>
-<p class="lead">Write down what a function promises. holdsup proves that it keeps the promise for every input you allow, or shows you
-an input that breaks it. Open source, in beta.</p>
-
-<div class="switch" role="group" aria-label="Which version of the function to show">
-  <button type="button" aria-pressed="true" data-show="bug">With the bug</button>
-  <button type="button" aria-pressed="false" data-show="fix">Fixed</button>
-</div>
-<div class="demo">
-<pre data-case="bug"><span class="dim">// discount.ts</span>
-export function applyDiscount(price: number, off: number) {
-  return price - off;
-}</pre>
-<pre data-case="fix" hidden><span class="dim">// discount.ts</span>
-export function applyDiscountFixed(price: number, off: number) {
-  return Math.max(0, price - off);
-}</pre>
-<pre data-case="bug" aria-live="polite">applyDiscount  discount.proof.ts
-  <span class="ok">✓ PROVEN</span>  never fails
-  <span class="bad">✗ BROKEN</span>  never negative
-      applyDiscount(price: 0, off: 1) returned -1
-      expected result >= 0
-      discount.ts:1, confirmed by running your code
-  <span class="ok">✓ PROVEN</span>  never above the price</pre>
-<pre data-case="fix" aria-live="polite" hidden>applyDiscountFixed  discount.proof.ts
-  <span class="ok">✓ PROVEN</span>  never fails
-  <span class="ok">✓ PROVEN</span>  never negative
-  <span class="ok">✓ PROVEN</span>  never above the price
-  <span class="dim">assuming inputs are in the contract's ranges,
-  and nobody replaces the built-ins of
-  JavaScript: Math.max</span></pre>
-</div>
-<p class="note">Both rules are checked for all 1,000,002,000,001 pairs of price and discount, in about a second.
-The output is what <code>holdsup check</code> printed, shortened.</p>
-
-<section>
-<h2>The rule lives beside your code, not in it</h2>
-<p>A contract says which inputs are allowed and what has to be true of the result. Your functions stay as they are.</p>
-<pre><span class="dim">// discount.proof.ts</span>
-import { contract, int } from "holdsup";
+<section id="languages-you-write">
+<div class="wrap">
+  <h2>You write the rule. Your code stays as it is.</h2>
+  <p class="intro">A contract lives in a file of its own. It says which inputs are allowed and what has to be true of the result.</p>
+  <div class="tabs" role="tablist" aria-label="Language"><button type="button" role="tab" id="tab-ts" aria-controls="p-ts" aria-selected="true">TypeScript</button><button type="button" role="tab" id="tab-py" aria-controls="p-py" aria-selected="false">Python</button><button type="button" role="tab" id="tab-go" aria-controls="p-go" aria-selected="false">Go</button><button type="button" role="tab" id="tab-java" aria-controls="p-java" aria-selected="false">Java</button><button type="button" role="tab" id="tab-rs" aria-controls="p-rs" aria-selected="false">Rust</button><button type="button" role="tab" id="tab-c" aria-controls="p-c" aria-selected="false">C</button></div>
+  <div class="panel" role="tabpanel" id="p-ts" aria-labelledby="tab-ts">
+<figure><figcaption>discount.proof.ts</figcaption><pre>import { contract, int } from "holdsup";
 import { applyDiscount } from "./discount";
 
 contract(applyDiscount, {
   inputs: { price: int(0, 1_000_000), off: int(0, 1_000_000) },
   ensures: {
-    "never negative": (result) => result >= 0,
-    "never above the price": (result, { price }) => result &lt;= price,
+    "never negative": (result) =&gt; result &gt;= 0,
+    "never above the price": (result, { price }) =&gt; result &lt;= price,
   },
-});</pre>
-<p>One line in your usual tests turns every rule into a test:</p>
-<pre>import { checkContracts } from "holdsup/vitest"; <span class="dim">// or /jest, or /node</span>
-checkContracts("src");</pre>
+});</pre></figure>
+<div><figure><figcaption>What holdsup prints</figcaption><pre>applyDiscount  discount.proof.ts
+  <b class="ok">✓ PROVEN</b>  never fails
+  <b class="no">✗ BROKEN</b>  never negative
+      applyDiscount(price: 0, off: 1) returned -1
+      expected result &gt;= 0
+      discount.ts:1, confirmed by running your code
+  <b class="ok">✓ PROVEN</b>  never above the price</pre></figure><figure><figcaption>The one line in your tests</figcaption><pre>checkContracts("src");</pre></figure></div></div><div class="panel" role="tabpanel" id="p-py" aria-labelledby="tab-py" hidden>
+<figure><figcaption>discount_proof.py</figcaption><pre>from holdsup import contract, ints
+from discount import apply_discount
+
+contract(
+    apply_discount,
+    inputs={"price": ints(0, 1_000_000), "off": ints(0, 1_000_000)},
+    ensures={
+        "never negative": lambda result: result &gt;= 0,
+        "never above the price": lambda result, price: result &lt;= price,
+    },
+)</pre></figure>
+<div><figure><figcaption>What holdsup prints</figcaption><pre>apply_discount  discount_proof.py
+  <b class="ok">✓ PROVEN</b>  never fails
+  <b class="no">✗ BROKEN</b>  never negative
+      apply_discount(price: 0, off: 1) returned -1
+      expected result &gt;= 0
+      discount.py:1, confirmed by running your code
+  <b class="ok">✓ PROVEN</b>  never above the price</pre></figure><figure><figcaption>The one line in your tests</figcaption><pre>test_contracts = check_contracts("src")</pre></figure></div></div><div class="panel" role="tabpanel" id="p-go" aria-labelledby="tab-go" hidden>
+<figure><figcaption>discount_holdsup_test.go</figcaption><pre>//go:build holdsup
+
+package discount
+
+import "holdsup"
+
+var _ = holdsup.Contract(applyDiscount, holdsup.Spec{
+	Inputs: holdsup.Inputs{"price": holdsup.Int(0, 1_000_000), "off": holdsup.Int(0, 1_000_000)},
+	Ensures: holdsup.Rules{
+		"never negative":        func(result, price, off int) bool { return result &gt;= 0 },
+		"never above the price": func(result, price, off int) bool { return result &lt;= price },
+	},
+})</pre></figure>
+<div><figure><figcaption>What holdsup prints</figcaption><pre>applyDiscount  discount_holdsup_test.go
+  <b class="ok">✓ PROVEN</b>  never fails
+  <b class="no">✗ BROKEN</b>  never negative
+      applyDiscount(price: 0, off: 1) returned -1
+      expected result &gt;= 0
+      discount.go:4, confirmed by running your code
+  <b class="ok">✓ PROVEN</b>  never above the price</pre></figure><figure><figcaption>The one line in your tests</figcaption><pre>holdsuptest.Check(t, "./...")</pre></figure></div></div><div class="panel" role="tabpanel" id="p-java" aria-labelledby="tab-java" hidden>
+<figure><figcaption>DiscountProof.java</figcaption><pre>package shop;
+
+import static holdsup.Holdsup.*;
+
+import holdsup.*;
+
+class DiscountProof {
+  /** BROKEN: a discount can be larger than the price. */
+  @Contract
+  static void apply(@Range(min = 0, max = 1_000_000) int price, @Range(min = 0, max = 1_000_000) int off) {
+    int result = returned(Discount.apply(price, off));
+    ensures("never negative", result &gt;= 0);
+    ensures("never above the price", result &lt;= price);
+  }
+}</pre></figure>
+<div><figure><figcaption>What holdsup prints</figcaption><pre>apply  src/test/java/shop/DiscountProof.java
+  <b class="ok">✓ PROVEN</b>  never fails
+  <b class="no">✗ BROKEN</b>  never negative
+      apply(price: 0, off: 1) returned -1
+      expected result &gt;= 0
+      src/test/java/shop/DiscountProof.java:10, confirmed by running your code
+  <b class="ok">✓ PROVEN</b>  never above the price</pre></figure><figure><figcaption>The one line in your tests</figcaption><pre>Contracts.check("src/test/java");</pre></figure></div></div><div class="panel" role="tabpanel" id="p-rs" aria-labelledby="tab-rs" hidden>
+<figure><figcaption>discount_proof.rs</figcaption><pre>use super::*;
+use holdsup::{contract, vec};
+
+// BROKEN: a discount can be larger than the price.
+contract!(apply_discount, {
+    inputs: { price: 0..=1_000_000, off: 0..=1_000_000 },
+    ensures: |result| {
+        "never negative": result &gt;= 0,
+        "never above the price": result &lt;= price,
+    },
+});</pre></figure>
+<div><figure><figcaption>What holdsup prints</figcaption><pre>apply_discount  src/discount_proof.rs
+  <b class="ok">✓ PROVEN</b>  never fails
+  <b class="no">✗ BROKEN</b>  never negative
+      apply_discount(price: 0, off: 1) returned -1
+      expected result &gt;= 0
+      src/discount_proof.rs:5, confirmed by running your code
+  <b class="ok">✓ PROVEN</b>  never above the price</pre></figure><figure><figcaption>The one line in your tests</figcaption><pre>holdsup::check("src", &amp;[]);</pre></figure></div></div><div class="panel" role="tabpanel" id="p-c" aria-labelledby="tab-c" hidden>
+<figure><figcaption>discount.proof.c</figcaption><pre>// holdsup: discount.c
+#include &lt;holdsup.h&gt;
+#include "discount.h"
+
+// BROKEN: a discount can be larger than the price.
+CONTRACT(apply_discount) {
+  INT(int, price, 0, 1000000);
+  INT(int, off, 0, 1000000);
+  CALL(result, apply_discount(price, off));
+  ENSURES("never negative", result &gt;= 0);
+  ENSURES("never above the price", result &lt;= price);
+}</pre></figure>
+<div><figure><figcaption>What holdsup prints</figcaption><pre>apply_discount  discount.proof.c
+  <b class="ok">✓ PROVEN</b>  never fails
+  <b class="no">✗ BROKEN</b>  never negative
+      apply_discount(price: 0, off: 1) returned -1
+      expected result &gt;= 0
+      discount.proof.c:6, confirmed by running your code
+  <b class="ok">✓ PROVEN</b>  never above the price</pre></figure><figure><figcaption>The one line in your tests</figcaption><pre>holdsup_check_contracts(paths, NULL);</pre></figure></div></div>
+  <p class="intro">Output is from <code>holdsup check</code> on the <a href="https://github.com/derpx06/holdsup/tree/main/examples">examples</a>, cut after the first contract. The other 15 languages have examples there too.</p>
+</div>
 </section>
 
-<section>
-<h2>It does not guess</h2>
-<p>If holdsup does not understand a line that matters, it says so. Only the first answer means proven.</p>
-<div class="scroll"><table>
-<thead><tr><th>Answer</th><th>What it means</th></tr></thead>
-<tbody>
-<tr><td><span class="v ok">PROVEN</span></td><td>True for every allowed input, with the assumptions it lists.</td></tr>
-<tr><td><span class="v bad">BROKEN</span></td><td>Here is an input that breaks it. holdsup ran your real function to be sure.</td></tr>
-<tr><td><span class="v bad">VACUOUS</span></td><td>The rule says nothing: no input is allowed, or the function never returns.</td></tr>
-<tr><td><span class="v maybe">BOUNDED</span></td><td>True as far as it looked. Longer loops or lists were not covered.</td></tr>
-<tr><td><span class="v maybe">TESTED</span></td><td>Many inputs tried, none failed. This is not a proof.</td></tr>
-<tr><td><span class="v maybe">UNKNOWN</span></td><td>It can't tell, and says why.</td></tr>
-<tr><td><span class="v bad">ERROR</span></td><td>The check itself did not work.</td></tr>
-</tbody></table></div>
+<section id="how" style="background:var(--sheet)">
+<div class="wrap">
+  <h2>How it gets to an answer</h2>
+  <p class="intro">This is the path for TypeScript, JavaScript, Python and Go. For Rust, Java, C and C++, holdsup hands the proof to Kani, JBMC or CBMC.</p>
+  <ol class="steps">
+    <li><h3>It reads your function</h3><p>The language's own compiler gives the types, and holdsup translates the code and the rules. A line it can't read and that matters means <code>UNKNOWN</code>.</p></li>
+    <li><h3>A solver hunts for a failure</h3><p>Z3 is asked: is there an allowed input for which a rule is false? It reasons about all of them at once, without trying them one by one.</p></li>
+    <li><h3>A failure is run for real</h3><p>If there is one, your own function is called with it. <code>BROKEN</code> is only said after it failed there.</p></li>
+    <li><h3>A proof is checked too</h3><p>If there is none, the translation is still compared with real runs of your function before the answer is <code>PROVEN</code>.</p></li>
+  </ol>
+</div>
 </section>
 
-<section>
-<h2>For code that an AI writes</h2>
-<p>An agent that is asked to make a check pass can also weaken the check. <code>holdsup gate</code> compares a change with the
-contracts that a person approved, and stops one that deletes a contract, narrows its inputs, loosens a rule or lowers a limit.</p>
-<pre>holdsup lock                <span class="dim"># record the contracts you have read</span>
-holdsup gate --base main    <span class="dim"># check a proposed change against them</span></pre>
-<p>It needs <a href="https://github.com/derpx06/holdsup/blob/main/docs/CI.md">a few repository settings</a>, or someone with push
-access can get around it.</p>
+<section id="answers">
+<div class="wrap">
+  <h2>It says what it knows, and no more</h2>
+  <dl class="answers">
+    <div class="yes"><dt>PROVEN</dt><dd>True for every allowed input, with the assumptions it lists.</dd></div>
+    <div class="bad"><dt>BROKEN</dt><dd>Here is an input that breaks it. Your real function was run with it.</dd></div>
+    <div class="bad"><dt>VACUOUS</dt><dd>The rule says nothing: no input is allowed, or the function never returns.</dd></div>
+    <div class="mid"><dt>BOUNDED</dt><dd>True as far as it looked. Longer loops or lists were not covered.</dd></div>
+    <div class="mid"><dt>TESTED</dt><dd>Many inputs tried and none failed. Not a proof.</dd></div>
+    <div class="mid"><dt>UNKNOWN</dt><dd>It can't tell, and says why.</dd></div>
+    <div class="bad"><dt>ERROR</dt><dd>The check itself did not work.</dd></div>
+    <div class="wide">Only PROVEN means proven.</div>
+  </dl>
+</div>
+</section>
+
+<section class="dark">
+<div class="wrap split">
+  <div>
+    <h2>Made for code that an AI writes</h2>
+    <p class="intro">An agent that is told to make a check pass can weaken the check instead. <code>holdsup gate</code> compares a change with the contracts a person approved, and blocks it.</p>
+    <p class="intro">It needs <a href="https://github.com/derpx06/holdsup/blob/main/docs/CI.md">a few repository settings</a>, or someone with push access can get around it. A skill and an MCP server let the agent check its own work, without being able to approve anything.</p>
+  </div>
+  <figure><figcaption>holdsup gate --base main, after a limit was raised</figcaption><pre><b class="no">✗ BLOCKED</b> fee.proof.ts#fee
+    this approved contract has changed, and is weaker.
+    Now accepted: for amount = 0, the result 501
+    promise "at most 5 euros"
+      approved result &lt;= 500
+      proposed result &lt;= 5000
+
+Blocked by 1 of these. A person has to approve a change
+of contracts, or the code has to be fixed.</pre></figure>
+</div>
 </section>
 
 <section id="languages">
-<h2>Languages</h2>
-<div class="scroll"><table>
-<thead><tr><th>Best answer</th><th>Languages</th><th>How</th></tr></thead>
-<tbody>
-<tr><td><span class="v ok">PROVEN</span></td><td>TypeScript, JavaScript, Python, Go</td><td>holdsup reads the code itself.</td></tr>
-<tr><td><span class="v ok">PROVEN</span></td><td>Rust, Java, C and C++</td><td>Kani, JBMC and CBMC do the proof. C and C++ are experimental.</td></tr>
-<tr><td><span class="v maybe">TESTED</span></td><td>Ruby, PHP, C#, Kotlin, Swift, Scala, Dart, Elixir, Haskell, OCaml, Julia, R, Lua, Perl, Zig</td><td>holdsup runs the code on many inputs.</td></tr>
-</tbody></table></div>
-<p><a href="https://github.com/derpx06/holdsup/blob/main/docs/LANGUAGE_SUPPORT.md">What each language supports, on which system</a></p>
+<div class="wrap">
+  <h2>23 languages</h2>
+  <p class="intro">Eight can be proven. In the other fifteen, holdsup runs your code on many inputs and says <code>TESTED</code>.
+  <a href="https://github.com/derpx06/holdsup/blob/main/docs/LANGUAGE_SUPPORT.md">What works in each, on which system</a></p>
+  <ul class="langs"><li class="p">TypeScript<span>proven</span></li><li class="p">JavaScript<span>proven</span></li><li class="p">Python<span>proven</span></li><li class="p">Go<span>proven</span></li><li class="p">Rust<span>proven</span></li><li class="p">Java<span>proven</span></li><li class="p">C<span>proven, experimental</span></li><li class="p">C++<span>proven, experimental</span></li><li>Ruby<span>tested</span></li><li>PHP<span>tested</span></li><li>C#<span>tested</span></li><li>Kotlin<span>tested</span></li><li>Swift<span>tested</span></li><li>Scala<span>tested</span></li><li>Dart<span>tested</span></li><li>Elixir<span>tested</span></li><li>Haskell<span>tested</span></li><li>OCaml<span>tested</span></li><li>Julia<span>tested</span></li><li>R<span>tested</span></li><li>Lua<span>tested</span></li><li>Perl<span>tested</span></li><li>Zig<span>tested</span></li></ul>
+</div>
 </section>
 
-<section id="install">
-<h2>Install</h2>
-<p>Take the files for Linux, macOS or Windows from the
-<a href="https://github.com/derpx06/holdsup/releases">releases page</a>. holdsup is not on npm or PyPI yet.</p>
-<h3>TypeScript and JavaScript</h3>
-<pre>npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-linux-x64-0.1.0.tgz</pre>
-<h3>Python</h3>
-<pre>pip install ./holdsup-0.1.0-py3-none-manylinux_2_27_x86_64.whl</pre>
-<p><a href="https://github.com/derpx06/holdsup#get-started">File names for other systems, other languages, and building from source</a></p>
+<section id="install" class="light install" style="background:var(--sheet)">
+<div class="wrap">
+  <h2>Install</h2>
+  <p class="intro">Download two files from the <a href="https://github.com/derpx06/holdsup/releases">releases page</a>, then run the command. holdsup is not on npm or PyPI yet.</p>
+  <div class="pick">
+    <div class="seg" role="group" aria-label="Your system">
+      <button type="button" data-os="linux-x64">Linux</button><button type="button" data-os="linux-arm64">Linux ARM</button><button type="button" data-os="macos-arm64">Mac, Apple silicon</button><button type="button" data-os="macos-x64">Mac, Intel</button><button type="button" data-os="windows-x64">Windows</button><button type="button" data-os="windows-arm64">Windows ARM</button>
+    </div>
+  </div>
+  <h3>TypeScript and JavaScript <small>(Node.js 22.15 or newer)</small></h3>
+  <div class="cmd"><pre id="c-npm"></pre><button type="button" class="copy" data-copy="c-npm">Copy</button></div>
+  <h3>Python <small>(3.10 or newer)</small></h3>
+  <div class="cmd"><pre id="c-pip"></pre><button type="button" class="copy" data-copy="c-pip">Copy</button></div>
+  <h3>The command, and every other language</h3>
+  <div class="cmd"><pre id="c-cli"></pre><button type="button" class="copy" data-copy="c-cli">Copy</button></div>
+  <p><a href="https://github.com/derpx06/holdsup#get-started">The other languages' steps, and building from source</a></p>
+</div>
 </section>
 
 <section id="limits">
-<h2>What to know before you trust it</h2>
-<ul>
-<li>holdsup has said <code>PROVEN</code> about things that were not true. Each full round of attacks on it so far has found such mistakes.
-Treat a proof as very strong testing, not as a guarantee. <a href="https://github.com/derpx06/holdsup/blob/main/docs/SOUNDNESS.md">Every mistake so far, also the open ones</a></li>
-<li>It proves small, pure functions well: prices, limits, permissions, dates, conversions. For much else it says <code>UNKNOWN</code>.</li>
-<li>On new code from open-source projects, about one function in four was fully proven: 10 of 38 in the latest trial.</li>
-<li>C and C++ work on Linux only. Rust can't be proven on Windows itself; use WSL.</li>
-<li>holdsup runs the code it checks. Check code you don't trust in a container, without secrets.</li>
-</ul>
-</section>
-</main>
-<footer>holdsup is free software under Apache-2.0. <a href="https://github.com/derpx06/holdsup">Source and documentation</a></footer>
+<div class="wrap">
+  <h2>Before you trust it</h2>
+  <details open><summary>Can a PROVEN be wrong?</summary><p>Yes, it has happened. Each full round of attacks so far found such mistakes, and they were fixed except for a few rare ones. Take a proof as very strong testing, not as a guarantee. <a href="https://github.com/derpx06/holdsup/blob/main/docs/SOUNDNESS.md">Every mistake found so far, also the open ones</a>.</p></details>
+  <details><summary>What does it prove well?</summary><p>Small, pure functions: prices, limits, permissions, dates, conversions. For much else it says UNKNOWN. In the latest trial on new open-source code, 10 of 38 functions were fully proven.</p></details>
+  <details><summary>What is experimental or missing?</summary><p>C and C++ are experimental and work on Linux only. Rust can't be proven on Windows itself; use WSL. Loop invariants and rules that always hold for a type are not there yet.</p></details>
+  <details><summary>Is it safe to run on any code?</summary><p>No. holdsup runs the code it checks. Check code you don't trust in a container, without secrets.</p></details>
 </div>
+</section>
+
+</main>
+<footer class="dark">
+<div class="wrap cols">
+  <div><a class="logo" href="#top">holdsup</a><p class="status">Free software under Apache-2.0.</p></div>
+  <div><h3>Project</h3><ul><li><a href="https://github.com/derpx06/holdsup">Source</a></li><li><a href="https://github.com/derpx06/holdsup/releases">Releases</a></li><li><a href="https://github.com/derpx06/holdsup/blob/main/CHANGELOG.md">Changes</a></li></ul></div>
+  <div><h3>Documentation</h3><ul><li><a href="https://github.com/derpx06/holdsup#get-started">Get started</a></li><li><a href="https://github.com/derpx06/holdsup/blob/main/docs/HOW_IT_WORKS.md">How it works</a></li><li><a href="https://github.com/derpx06/holdsup/blob/main/docs/THREAT_MODEL.md">What a proof rests on</a></li></ul></div>
+</div>
+</footer>
+
 <script>
-for (const b of document.querySelectorAll("[data-show]")) b.addEventListener("click", () => {
-  for (const x of document.querySelectorAll("[data-show]")) x.setAttribute("aria-pressed", x === b);
-  for (const p of document.querySelectorAll("[data-case]")) p.hidden = p.dataset.case !== b.dataset.show;
+const $ = id => document.getElementById(id), all = s => document.querySelectorAll(s);
+const fmt = n => n.toLocaleString("en-US");
+let version = "bug";
+function probe() {
+  const price = +$("price").value, off = +$("off").value;
+  const result = version === "bug" ? price - off : Math.max(0, price - off);
+  const name = version === "bug" ? "applyDiscount" : "applyDiscountFixed";
+  $("pv").textContent = fmt(price); $("ov").textContent = fmt(off);
+  $("vx").setAttribute("d", `M${price / 1e4} 0V100`); $("hy").setAttribute("d", `M0 ${100 - off / 1e4}H100`);
+  $("one").innerHTML = `This input: ${name}(${price}, ${off}) = ${result}<br>"never negative" <strong class="${result >= 0 ? "ok" : "no"}">${result >= 0 ? "holds" : "breaks"}</strong> here`;
+  $("all").innerHTML = version === "bug"
+    ? `Every input, says holdsup:<br><strong class="no">✗ BROKEN</strong> never negative<br>applyDiscount(price: 0, off: 1) returned -1`
+    : `Every input, says holdsup:<br><strong class="ok">✓ PROVEN</strong> never negative<br>all 1,000,002,000,001 pairs`;
+}
+for (const b of all("[data-v]")) b.onclick = () => {
+  version = b.dataset.v;
+  for (const x of all("[data-v]")) x.setAttribute("aria-pressed", x === b);
+  $("red").style.display = version === "bug" ? "" : "none";
+  $("src").textContent = version === "bug" ? "return price - off;" : "return Math.max(0, price - off);";
+  probe();
+};
+$("price").oninput = $("off").oninput = probe;
+const plot = $("plot");
+const at = ev => {
+  if (ev.type === "pointermove" && ev.pointerType !== "mouse" && !ev.buttons) return;
+  const r = plot.getBoundingClientRect(), clamp = v => Math.round(Math.min(1, Math.max(0, v)) * 1e6);
+  $("price").value = clamp((ev.clientX - r.left) / r.width); $("off").value = clamp((r.bottom - ev.clientY) / r.height); probe();
+};
+plot.onpointermove = plot.onpointerdown = at;
+probe();
+
+const tabs = [...all("[role=tab]")];
+const open = t => tabs.forEach(x => { x.setAttribute("aria-selected", x === t); x.tabIndex = x === t ? 0 : -1; $(x.getAttribute("aria-controls")).hidden = x !== t; });
+tabs.forEach((t, i) => {
+  t.onclick = () => open(t);
+  t.onkeydown = e => { const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0; if (d) { const n = tabs[(i + d + tabs.length) % tabs.length]; open(n); n.focus(); } };
 });
+open(tabs[0]);
+
+const systems = {
+  "linux-x64": ["manylinux_2_27_x86_64", "linux-x64"], "linux-arm64": ["manylinux_2_38_aarch64", "linux-arm64"],
+  "macos-arm64": ["macosx_13_0_arm64", "darwin-arm64"], "macos-x64": ["macosx_13_0_x86_64", "darwin-x64"],
+  "windows-x64": ["win_amd64", "win32-x64"], "windows-arm64": ["win_arm64", "win32-arm64"]
+};
+function system(os) {
+  const [wheel, npm] = systems[os], dir = `holdsup-0.1.0-${os}`, win = os.startsWith("windows");
+  for (const b of all("[data-os]")) b.setAttribute("aria-pressed", b.dataset.os === os);
+  $("c-npm").textContent = `npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-${npm}-0.1.0.tgz`;
+  $("c-pip").textContent = `pip install ./holdsup-0.1.0-py3-none-${wheel}.whl`;
+  $("c-cli").textContent = `tar -xzf ${dir}.tar.gz\n` + (win ? `$env:Path = "$PWD\\${dir};$env:Path"\n` : `export PATH="$PWD/${dir}:$PATH"\n`) +
+    (os.startsWith("macos") ? `xattr -dr com.apple.quarantine ${dir}   # only if macOS refuses to run it\n` : "") + "holdsup doctor";
+}
+for (const b of all("[data-os]")) b.onclick = () => system(b.dataset.os);
+system(/Win/.test(navigator.platform) ? "windows-x64" : /Mac/.test(navigator.platform) ? "macos-arm64" : /aarch64|arm/.test(navigator.platform) ? "linux-arm64" : "linux-x64");
+for (const b of all("[data-copy]")) b.onclick = async () => {
+  try { await navigator.clipboard.writeText($(b.dataset.copy).textContent); b.textContent = "Copied"; } catch { b.textContent = "Select it"; }
+  setTimeout(() => b.textContent = "Copy", 1500);
+};
 </script>
 </body>
 </html>

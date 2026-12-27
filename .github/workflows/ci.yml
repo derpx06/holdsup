@@ -48,7 +48,8 @@ jobs:
         working-directory: frontends/typescript
       - id: build
         run: cargo build --release --locked
-      - run: cargo clippy --release --locked --all-targets
+      # The five that are switched off are matters of taste in code that is risky to rewrite for looks.
+      - run: cargo clippy --release --locked --all-targets -- -A clippy::type_complexity -A clippy::nonminimal_bool -A clippy::wrong_self_convention -A clippy::large_enum_variant -A clippy::assertions_on_constants
       - run: cargo test --release --locked --no-fail-fast -- --nocapture --test-threads=2
       - run: node tests/typescript/projects.mjs
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

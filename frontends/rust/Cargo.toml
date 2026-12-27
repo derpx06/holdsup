@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
 license = "Apache-2.0"
+repository = "https://github.com/derpx06/holdsup"
 description = "State what a function must do, and let `holdsup check` prove it for every input or find one that breaks it."
 
 [lints.rust]

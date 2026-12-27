@@ -11,6 +11,10 @@ requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 classifiers = ["Typing :: Typed"]
 
+[project.urls]
+Source = "https://github.com/derpx06/holdsup"
+Changes = "https://github.com/derpx06/holdsup/blob/main/CHANGELOG.md"
+
 [project.scripts]
 holdsup = "holdsup.__main__:main"
 

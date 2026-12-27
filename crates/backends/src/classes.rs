@@ -568,7 +568,7 @@ impl Code {
         for c in &m.caught {
             facts.asks |= told_apart(c);
             if !allowed::exception(c) && (c.starts_with("java") || self.class(c).is_none()) {
-                return Err(Refusal { why: format!("{here} catches `{}`, which is not supported", dots(&c)), place: Some(place(0)) });
+                return Err(Refusal { why: format!("{here} catches `{}`, which is not supported", dots(c)), place: Some(place(0)) });
             }
         }
         // Calls that change nothing.
