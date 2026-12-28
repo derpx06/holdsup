@@ -60,12 +60,13 @@ of their own.
 ## Get started
 
 ```sh
-npm install --save-dev holdsup     # TypeScript and JavaScript, with Node.js 22.15 or newer
-pip install holdsup                # Python 3.10 or newer
-npm install -g holdsup             # the `holdsup` command, for every other language. `pip install holdsup` gets it too
+# TypeScript and JavaScript, with Node.js 22.15 or newer. Not on npm yet, so from the release (Linux x64; see below)
+npm install --save-dev https://github.com/derpx06/holdsup/releases/download/v0.1.0/holdsup-linux-x64-0.1.0.tgz https://github.com/derpx06/holdsup/releases/download/v0.1.0/holdsup-0.1.0.tgz
+pip install holdsup                # Python 3.10 or newer. It brings the `holdsup` command, for every other language too
 holdsup doctor                     # says which tools are missing
 ```
 
+On other systems, replace `linux-x64` with `linux-arm64`, `darwin-arm64`, `darwin-x64`, `win32-x64` or `win32-arm64`.
 The packages for npm and PyPI bring the engine along, for Linux, macOS and Windows, on x64 and ARM. On ARM Linux they need glibc 2.38 or newer.
 Without npm and Python, download the archive for your system from the [releases page](https://github.com/derpx06/holdsup/releases), unpack it
 and put its folder on your `PATH`. The libraries for the other languages are in its `frontends` folder. If macOS refuses to run a downloaded
@@ -99,10 +100,10 @@ system: [which ones, and how we know](docs/LANGUAGE_SUPPORT.md#operating-systems
 
 | Language | Install | Test |
 |---|---|---|
-| TypeScript, JavaScript | `npm install --save-dev holdsup` | `checkContracts("src")` from `holdsup/vitest`, `/jest` or `/node` |
+| TypeScript, JavaScript | [from the release](#get-started), until it is on npm | `checkContracts("src")` from `holdsup/vitest`, `/jest` or `/node` |
 | Python | `pip install holdsup` | `test_contracts = check_contracts("src")` from `holdsup.testing`, or its `ContractTests` for unittest |
 | Go | `go get github.com/derpx06/holdsup/frontends/go`, and [the command](#get-started) | `holdsuptest.Check(t, "./...")` |
-| Rust | `cargo add --optional holdsup && cargo add --dev holdsup`, and [Kani](https://model-checking.github.io/kani/install-guide.html) | `holdsup::check("src", &[])` in a `#[test]` |
+| Rust | `cargo add --optional holdsup --git https://github.com/derpx06/holdsup --tag v0.1.0`, the same with `--dev` in place of `--optional`, and [Kani](https://model-checking.github.io/kani/install-guide.html) | `holdsup::check("src", &[])` in a `#[test]` |
 | Java | the package from `frontends/java`, and JBMC | `Contracts.check("src/test/java")` in a `@Test` |
 | C, C++ | `holdsup.h` and `holdsup_test.h`, CBMC and clang | `holdsup_check_contracts(paths, NULL)` in a test program for CTest |
 | Ruby (tested, not proven) | the gem from `frontends/ruby` | `check_contracts "lib"` in Minitest or RSpec |

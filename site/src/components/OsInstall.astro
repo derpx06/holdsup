@@ -9,7 +9,7 @@ const systems = [["linux-x64", "Linux"], ["linux-arm64", "Linux ARM"], ["macos-a
       <button type="button" data-pick="pip" aria-pressed="false">Python</button>
       <button type="button" data-pick="cli" aria-pressed="false">Every other language</button>
     </div>
-    <div data-pane="npm"><pre id="c-npm">npm install --save-dev holdsup</pre><p>Needs Node.js 22.15 or newer.</p><button type="button" class="copy" data-copy="c-npm">Copy</button></div>
+    <div data-pane="npm"><pre id="c-npm">npm install --save-dev https://github.com/derpx06/holdsup/releases/download/v0.1.0/holdsup-linux-x64-0.1.0.tgz https://github.com/derpx06/holdsup/releases/download/v0.1.0/holdsup-0.1.0.tgz</pre><p>Needs Node.js 22.15 or newer. Not on npm yet, so this installs from the release.</p><button type="button" class="copy" data-copy="c-npm">Copy</button></div>
     <div data-pane="pip" hidden><pre id="c-pip">pip install holdsup</pre><p>Needs Python 3.10 or newer.</p><button type="button" class="copy" data-copy="c-pip">Copy</button></div>
     <div data-pane="cli" hidden><pre id="c-cli">tar -xzf holdsup-0.1.0-linux-x64.tar.gz
 export PATH="$PWD/holdsup-0.1.0-linux-x64:$PATH"
@@ -25,6 +25,8 @@ holdsup doctor</pre><p>Unpacks the <code>holdsup</code> command and puts it on y
     buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.os === os)));
     $("c-cli").textContent = `tar -xzf ${dir}.tar.gz\n` + (win ? `$env:Path = "$PWD\\${dir};$env:Path"\n` : `export PATH="$PWD/${dir}:$PATH"\n`) +
       (os.startsWith("macos") ? `xattr -dr com.apple.quarantine ${dir}   # only if macOS refuses to run it\n` : "") + "holdsup doctor";
+    const engine = os.replace("macos", "darwin").replace("windows", "win32"), base = "https://github.com/derpx06/holdsup/releases/download/v0.1.0";
+    $("c-npm").textContent = `npm install --save-dev ${base}/holdsup-${engine}-0.1.0.tgz ${base}/holdsup-0.1.0.tgz`;
   };
   buttons.forEach((b) => (b.onclick = () => choose(b.dataset.os!)));
   const picks = document.querySelectorAll<HTMLButtonElement>("[data-pick]");
