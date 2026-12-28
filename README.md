@@ -52,48 +52,24 @@ of their own.
 > not as a guarantee. [docs/SOUNDNESS.md](docs/SOUNDNESS.md) lists every such mistake so far, also the open ones. **C and C++ are experimental.**
 > The tests run on Linux, macOS and Windows: [what works where](docs/LANGUAGE_SUPPORT.md#operating-systems).
 >
-> Nothing is published on npm, PyPI or anywhere else yet. holdsup proves small, pure functions well: prices, limits, permissions,
+> holdsup is young: this is version 0.1. It proves small, pure functions well: prices, limits, permissions,
 > dates, conversions. It says `UNKNOWN` for much else. **On new code, expect about one function in four to be fully proven:** 10 of 38 functions
 > from real open-source projects that nobody had looked at before (third trial), after 8 of 33 in the second and 9 of 39 in the first. No trial found a false `PROVEN`, and
 > the second one found a real bug in a well-known date library.
 
 ## Get started
 
-holdsup is not on npm or PyPI yet. Download it from the [releases page](https://github.com/derpx06/holdsup/releases), or
-[build it yourself](#build-it-yourself) if there is no release there. TypeScript and JavaScript need Node.js 22.15 or newer, Python needs 3.10 or newer.
-
-| System | `SYSTEM` in the archive's name | End of the Python package's name | npm engine package |
-|---|---|---|---|
-| Linux, x64 | `linux-x64` | `manylinux_2_27_x86_64.whl` | `holdsup-linux-x64` |
-| Linux, ARM (glibc 2.38 or newer) | `linux-arm64` | `manylinux_2_38_aarch64.whl` | `holdsup-linux-arm64` |
-| macOS, Apple silicon | `macos-arm64` | `macosx_13_0_arm64.whl` | `holdsup-darwin-arm64` |
-| macOS, Intel | `macos-x64` | `macosx_13_0_x86_64.whl` | `holdsup-darwin-x64` |
-| Windows, x64 | `windows-x64` | `win_amd64.whl` | `holdsup-win32-x64` |
-| Windows, ARM | `windows-arm64` | `win_arm64.whl` | `holdsup-win32-arm64` |
-
-**TypeScript and JavaScript.** Download the two files and install both together:
-
 ```sh
-npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-linux-x64-0.1.0.tgz
+npm install --save-dev holdsup     # TypeScript and JavaScript, with Node.js 22.15 or newer
+pip install holdsup                # Python 3.10 or newer
+npm install -g holdsup             # the `holdsup` command, for every other language. `pip install holdsup` gets it too
+holdsup doctor                     # says which tools are missing
 ```
 
-**Python.**
-
-```sh
-pip install ./holdsup-0.1.0-py3-none-manylinux_2_27_x86_64.whl
-```
-
-**The `holdsup` command, and every other language.** Unpack the archive and put its folder on your `PATH`. The libraries for the
-other languages are in its `frontends` folder.
-
-```sh
-tar -xzf holdsup-0.1.0-linux-x64.tar.gz
-export PATH="$PWD/holdsup-0.1.0-linux-x64:$PATH"
-holdsup doctor                                          # says which tools are missing
-```
-
-On Windows, unpack with the same `tar` command and add the folder to `Path` in the system's settings. If macOS refuses to run a
-downloaded program, remove its quarantine mark: `xattr -dr com.apple.quarantine holdsup-0.1.0-macos-arm64`.
+The packages for npm and PyPI bring the engine along, for Linux, macOS and Windows, on x64 and ARM. On ARM Linux they need glibc 2.38 or newer.
+Without npm and Python, download the archive for your system from the [releases page](https://github.com/derpx06/holdsup/releases), unpack it
+and put its folder on your `PATH`. The libraries for the other languages are in its `frontends` folder. If macOS refuses to run a downloaded
+program, remove its quarantine mark: `xattr -dr com.apple.quarantine holdsup-0.1.0-macos-arm64`.
 
 ### Build it yourself
 
@@ -123,10 +99,10 @@ system: [which ones, and how we know](docs/LANGUAGE_SUPPORT.md#operating-systems
 
 | Language | Install | Test |
 |---|---|---|
-| TypeScript, JavaScript | `npm install --save-dev holdsup-0.1.0.tgz holdsup-linux-x64-0.1.0.tgz` | `checkContracts("src")` from `holdsup/vitest`, `/jest` or `/node` |
-| Python | `pip install holdsup-0.1.0-*.whl` | `test_contracts = check_contracts("src")` from `holdsup.testing`, or its `ContractTests` for unittest |
+| TypeScript, JavaScript | `npm install --save-dev holdsup` | `checkContracts("src")` from `holdsup/vitest`, `/jest` or `/node` |
+| Python | `pip install holdsup` | `test_contracts = check_contracts("src")` from `holdsup.testing`, or its `ContractTests` for unittest |
 | Go | `go get github.com/derpx06/holdsup/frontends/go`, and [the command](#get-started) | `holdsuptest.Check(t, "./...")` |
-| Rust | the crate from `frontends/rust`, and [Kani](https://model-checking.github.io/kani/install-guide.html) | `holdsup::check("src", &[])` in a `#[test]` |
+| Rust | `cargo add --optional holdsup && cargo add --dev holdsup`, and [Kani](https://model-checking.github.io/kani/install-guide.html) | `holdsup::check("src", &[])` in a `#[test]` |
 | Java | the package from `frontends/java`, and JBMC | `Contracts.check("src/test/java")` in a `@Test` |
 | C, C++ | `holdsup.h` and `holdsup_test.h`, CBMC and clang | `holdsup_check_contracts(paths, NULL)` in a test program for CTest |
 | Ruby (tested, not proven) | the gem from `frontends/ruby` | `check_contracts "lib"` in Minitest or RSpec |
@@ -181,7 +157,8 @@ An agent that is asked to make a check pass can also weaken the check. holdsup i
   narrows its inputs, loosens a rule, lowers a limit, points it at another function or edits its own lock. The solver decides whether a
   new rule is weaker, and shows a case that slips through.
 - **`holdsup review`** shows each rule and range next to what your code really returns, so that you can spot a rule that says the wrong thing. A rule that
-  only says `result <= price` is proven also for a discount that returns `-1000`.
+  only says `result <= price` is proven also for a discount that returns `-1000`. It shows a sample of results, so it can show nothing wrong where
+  `check` finds a failing input.
 - **`holdsup strength`** plants small bugs and shows the ones your contract would miss:
 
   ```text

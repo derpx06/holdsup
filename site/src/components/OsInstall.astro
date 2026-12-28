@@ -9,8 +9,8 @@ const systems = [["linux-x64", "Linux"], ["linux-arm64", "Linux ARM"], ["macos-a
       <button type="button" data-pick="pip" aria-pressed="false">Python</button>
       <button type="button" data-pick="cli" aria-pressed="false">Every other language</button>
     </div>
-    <div data-pane="npm"><pre id="c-npm">npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-linux-x64-0.1.0.tgz</pre><p>Needs Node.js 22.15 or newer.</p><button type="button" class="copy" data-copy="c-npm">Copy</button></div>
-    <div data-pane="pip" hidden><pre id="c-pip">pip install ./holdsup-0.1.0-py3-none-manylinux_2_27_x86_64.whl</pre><p>Needs Python 3.10 or newer.</p><button type="button" class="copy" data-copy="c-pip">Copy</button></div>
+    <div data-pane="npm"><pre id="c-npm">npm install --save-dev holdsup</pre><p>Needs Node.js 22.15 or newer.</p><button type="button" class="copy" data-copy="c-npm">Copy</button></div>
+    <div data-pane="pip" hidden><pre id="c-pip">pip install holdsup</pre><p>Needs Python 3.10 or newer.</p><button type="button" class="copy" data-copy="c-pip">Copy</button></div>
     <div data-pane="cli" hidden><pre id="c-cli">tar -xzf holdsup-0.1.0-linux-x64.tar.gz
 export PATH="$PWD/holdsup-0.1.0-linux-x64:$PATH"
 holdsup doctor</pre><p>Unpacks the <code>holdsup</code> command and puts it on your <code>PATH</code>.</p><button type="button" class="copy" data-copy="c-cli">Copy</button></div>
@@ -18,18 +18,11 @@ holdsup doctor</pre><p>Unpacks the <code>holdsup</code> command and puts it on y
 </div>
 
 <script>
-  const systems: Record<string, [string, string]> = {
-    "linux-x64": ["manylinux_2_27_x86_64", "linux-x64"], "linux-arm64": ["manylinux_2_38_aarch64", "linux-arm64"],
-    "macos-arm64": ["macosx_13_0_arm64", "darwin-arm64"], "macos-x64": ["macosx_13_0_x86_64", "darwin-x64"],
-    "windows-x64": ["win_amd64", "win32-x64"], "windows-arm64": ["win_arm64", "win32-arm64"],
-  };
   const $ = (id: string) => document.getElementById(id)!;
   const buttons = document.querySelectorAll<HTMLButtonElement>("[data-os]");
   const choose = (os: string) => {
-    const [wheel, npm] = systems[os], dir = `holdsup-0.1.0-${os}`, win = os.startsWith("windows");
+    const dir = `holdsup-0.1.0-${os}`, win = os.startsWith("windows");
     buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.os === os)));
-    $("c-npm").textContent = `npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-${npm}-0.1.0.tgz`;
-    $("c-pip").textContent = `pip install ./holdsup-0.1.0-py3-none-${wheel}.whl`;
     $("c-cli").textContent = `tar -xzf ${dir}.tar.gz\n` + (win ? `$env:Path = "$PWD\\${dir};$env:Path"\n` : `export PATH="$PWD/${dir}:$PATH"\n`) +
       (os.startsWith("macos") ? `xattr -dr com.apple.quarantine ${dir}   # only if macOS refuses to run it\n` : "") + "holdsup doctor";
   };
