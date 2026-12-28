@@ -1,0 +1,6 @@
+---
+import { iso, type Block } from "../lib/iso";
+const { blocks, class: name, fit = "xMidYMid meet" } = Astro.props as { blocks: Block[]; class?: string; fit?: string };
+const { viewBox, body } = iso(blocks);
+---
+<svg class={name} viewBox={viewBox} preserveAspectRatio={fit} aria-hidden="true" set:html={body} />

@@ -1,0 +1,49 @@
+apply_discount  src/discount_proof.rs
+  ✓ PROVEN  never fails
+  ✗ BROKEN  never negative
+      apply_discount(price: 0, off: 1) returned -1
+      expected result >= 0
+      src/discount_proof.rs:5, confirmed by running your code
+  ✓ PROVEN  never above the price
+  assuming Kani is correct, and the standard library and crates from elsewhere do the same in a release build, and in Rust 1.100.0-nightly, which Kani comes with, as in your Rust 1.93.1
+           `unsafe` code follows the rules that Kani doesn't check: aliasing, reading memory only after it was written, no impossible values such as a `bool` of 2, and what the documentation of each `unsafe` function asks for. For example, `from_raw_parts` needs a pointer that isn't null and a length that fits, `char::from_u32_unchecked` a real character, and `NonZero::new_unchecked` a number other than 0
+           every `static` and `thread_local!` still has its first value when the function is called, and no other thread changes it
+           inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           overflow checks are on, as in a debug build. No calculation overflows for these inputs, so a release build, which wraps around instead, gives the same results
+           the code runs on 64-bit x86_64 linux, built as `cargo build` builds it, with the crate's default features
+           there is enough memory and stack, and every request for memory succeeds, however large it is
+
+apply_discount_fixed  src/discount_proof.rs
+  ✓ PROVEN  never fails
+  ✓ PROVEN  never negative
+  ✓ PROVEN  never above the price
+  assuming Kani is correct, and the standard library and crates from elsewhere do the same in a release build, and in Rust 1.100.0-nightly, which Kani comes with, as in your Rust 1.93.1
+           `unsafe` code follows the rules that Kani doesn't check: aliasing, reading memory only after it was written, no impossible values such as a `bool` of 2, and what the documentation of each `unsafe` function asks for. For example, `from_raw_parts` needs a pointer that isn't null and a length that fits, `char::from_u32_unchecked` a real character, and `NonZero::new_unchecked` a number other than 0
+           every `static` and `thread_local!` still has its first value when the function is called, and no other thread changes it
+           inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           overflow checks are on, as in a debug build. No calculation overflows for these inputs, so a release build, which wraps around instead, gives the same results
+           the code runs on 64-bit x86_64 linux, built as `cargo build` builds it, with the crate's default features
+           there is enough memory and stack, and every request for memory succeeds, however large it is
+
+contradiction  src/discount_proof.rs
+  ✗ VACUOUS the input rules contradict each other, so no input is allowed and there is nothing to prove
+      src/discount_proof.rs:23
+
+payments  src/discount_proof.rs
+  ~ BOUNDED holds as long as no loop or recursion runs more than 8 times. Longer runs were not checked
+      src/discount_proof.rs:44
+
+total  src/discount_proof.rs
+  ✓ PROVEN  never fails
+  ✓ PROVEN  never negative
+  ✓ PROVEN  nothing costs nothing
+  assuming Kani is correct, and the standard library and crates from elsewhere do the same in a release build, and in Rust 1.100.0-nightly, which Kani comes with, as in your Rust 1.93.1
+           `unsafe` code follows the rules that Kani doesn't check: aliasing, reading memory only after it was written, no impossible values such as a `bool` of 2, and what the documentation of each `unsafe` function asks for. For example, `from_raw_parts` needs a pointer that isn't null and a length that fits, `char::from_u32_unchecked` a real character, and `NonZero::new_unchecked` a number other than 0
+           every `Vec` among the inputs has a capacity that is equal to its length
+           every `static` and `thread_local!` still has its first value when the function is called, and no other thread changes it
+           inputs are in the contract's ranges: prices is a list of 0 to 8 items, each an integer from 0 to 1000
+           overflow checks are on, as in a debug build. No calculation overflows for these inputs, so a release build, which wraps around instead, gives the same results
+           the code runs on 64-bit x86_64 linux, built as `cargo build` builds it, with the crate's default features
+           there is enough memory and stack, and every request for memory succeeds, however large it is
+
+1 broken, 2 vacuous, 2 bounded, 8 proven  in 101.5s

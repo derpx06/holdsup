@@ -1,0 +1,32 @@
+apply_discount  discount_proof.py
+  ✓ PROVEN  never fails
+  ✗ BROKEN  never negative
+      apply_discount(price: 0, off: 1) returned -1
+      expected result >= 0
+      discount.py:1, confirmed by running your code
+  ✓ PROVEN  never above the price
+  assuming holdsup looked for code that replaces something, but nowhere above, because no .git or pyproject.toml there says where the project starts
+           inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           nobody replaces or changes these while the program runs: apply_discount (discount.py)
+
+apply_discount_fixed  discount_proof.py
+  ✓ PROVEN  never fails
+  ✓ PROVEN  never negative
+  ✓ PROVEN  never above the price
+  assuming holdsup looked for code that replaces something, but nowhere above, because no .git or pyproject.toml there says where the project starts
+           inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           nobody replaces or changes these while the program runs: apply_discount_fixed, max (discount.py)
+
+fetch_discount  discount_proof.py
+  ? UNKNOWN async functions are not supported
+      discount.py:9
+
+apply_discount_fixed  discount_proof.py
+  ✗ VACUOUS the input rules contradict each other, so no input is allowed and there is nothing to prove
+      discount.py:5
+
+Tests that keep these inputs, to copy into your own:
+  .holdsup/repro/apply_discount_1_test.py
+
+For code that holdsup can't read, `--try` runs it on many inputs instead. Only use that if the code is safe to run.
+1 broken, 2 vacuous, 2 unknown, 5 proven  in 1.2s

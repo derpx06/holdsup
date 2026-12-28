@@ -1,0 +1,58 @@
+---
+const systems = [["linux-x64", "Linux"], ["linux-arm64", "Linux ARM"], ["macos-arm64", "Mac, Apple silicon"], ["macos-x64", "Mac, Intel"], ["windows-x64", "Windows"], ["windows-arm64", "Windows ARM"]];
+---
+<div class="os">
+  <div class="seg" role="group" aria-label="Your system">{systems.map(([id, name]) => <button type="button" data-os={id} aria-pressed={id === "linux-x64" ? "true" : "false"}>{name}</button>)}</div>
+  <div class="term">
+    <div class="bar" role="group" aria-label="What you write">
+      <button type="button" data-pick="npm" aria-pressed="true">TypeScript / JavaScript</button>
+      <button type="button" data-pick="pip" aria-pressed="false">Python</button>
+      <button type="button" data-pick="cli" aria-pressed="false">Every other language</button>
+    </div>
+    <div data-pane="npm"><pre id="c-npm">npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-linux-x64-0.1.0.tgz</pre><p>Needs Node.js 22.15 or newer.</p><button type="button" class="copy" data-copy="c-npm">Copy</button></div>
+    <div data-pane="pip" hidden><pre id="c-pip">pip install ./holdsup-0.1.0-py3-none-manylinux_2_27_x86_64.whl</pre><p>Needs Python 3.10 or newer.</p><button type="button" class="copy" data-copy="c-pip">Copy</button></div>
+    <div data-pane="cli" hidden><pre id="c-cli">tar -xzf holdsup-0.1.0-linux-x64.tar.gz
+export PATH="$PWD/holdsup-0.1.0-linux-x64:$PATH"
+holdsup doctor</pre><p>Unpacks the <code>holdsup</code> command and puts it on your <code>PATH</code>.</p><button type="button" class="copy" data-copy="c-cli">Copy</button></div>
+  </div>
+</div>
+
+<script>
+  const systems: Record<string, [string, string]> = {
+    "linux-x64": ["manylinux_2_27_x86_64", "linux-x64"], "linux-arm64": ["manylinux_2_38_aarch64", "linux-arm64"],
+    "macos-arm64": ["macosx_13_0_arm64", "darwin-arm64"], "macos-x64": ["macosx_13_0_x86_64", "darwin-x64"],
+    "windows-x64": ["win_amd64", "win32-x64"], "windows-arm64": ["win_arm64", "win32-arm64"],
+  };
+  const $ = (id: string) => document.getElementById(id)!;
+  const buttons = document.querySelectorAll<HTMLButtonElement>("[data-os]");
+  const choose = (os: string) => {
+    const [wheel, npm] = systems[os], dir = `holdsup-0.1.0-${os}`, win = os.startsWith("windows");
+    buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.os === os)));
+    $("c-npm").textContent = `npm install --save-dev ./holdsup-0.1.0.tgz ./holdsup-${npm}-0.1.0.tgz`;
+    $("c-pip").textContent = `pip install ./holdsup-0.1.0-py3-none-${wheel}.whl`;
+    $("c-cli").textContent = `tar -xzf ${dir}.tar.gz\n` + (win ? `$env:Path = "$PWD\\${dir};$env:Path"\n` : `export PATH="$PWD/${dir}:$PATH"\n`) +
+      (os.startsWith("macos") ? `xattr -dr com.apple.quarantine ${dir}   # only if macOS refuses to run it\n` : "") + "holdsup doctor";
+  };
+  buttons.forEach((b) => (b.onclick = () => choose(b.dataset.os!)));
+  const picks = document.querySelectorAll<HTMLButtonElement>("[data-pick]");
+  picks.forEach((b) => (b.onclick = () => {
+    picks.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    document.querySelectorAll<HTMLElement>("[data-pane]").forEach((p) => (p.hidden = p.dataset.pane !== b.dataset.pick));
+  }));
+  const p = navigator.platform;
+  choose(/Win/.test(p) ? "windows-x64" : /Mac/.test(p) ? "macos-arm64" : /aarch64|arm/.test(p) ? "linux-arm64" : "linux-x64");
+  document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((b) => (b.onclick = async () => {
+    try { await navigator.clipboard.writeText($(b.dataset.copy!).textContent!); b.textContent = "Copied"; } catch { b.textContent = "Select it"; }
+    setTimeout(() => (b.textContent = "Copy"), 1500);
+  }));
+</script>
+
+<style>
+  .term{margin-top:1rem;background:var(--code);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 30px 80px -40px rgba(255,238,92,.22)}
+  .bar{display:flex;flex-wrap:wrap;background:var(--raise);border-bottom:1px solid var(--line)}
+  .bar button{font:600 .92rem var(--body);background:none;border:0;border-bottom:2px solid transparent;color:var(--soft);padding:.75rem 1.1rem;cursor:pointer}
+  .bar button[aria-pressed=true]{color:var(--yellow);border-color:var(--yellow)}
+  [data-pane]{position:relative;min-height:10.5rem;display:flex;flex-direction:column}
+  pre{border:0;border-radius:0;padding:1.5rem 6rem 1rem 1.25rem;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.88rem;flex:1}
+  p{margin:0;padding:.7rem 1.25rem;border-top:1px solid var(--line);color:var(--soft);font-size:.92rem;max-width:none}
+</style>

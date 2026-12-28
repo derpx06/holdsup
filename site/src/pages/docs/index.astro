@@ -1,0 +1,30 @@
+---
+import Iso from "../../components/Iso.astro";
+import Base from "../../layouts/Base.astro";
+import { docs } from "../../lib/docs";
+import { url } from "../../lib/site";
+const what: Record<string, string> = {
+  "how-it-works": "What happens between your contract and the answer, on one example.",
+  "language-support": "What works in each language, on which system.",
+  "ci": "The check that stops a change from weakening your contracts.",
+  "threat-model": "What you have to trust when holdsup says PROVEN.",
+  "soundness": "Each false proof ever found, also the ones still open.",
+  "adding-a-language": "Join any language with one small program.",
+  "security": "How to report a problem.",
+  "contributing": "How to work on holdsup.",
+  "changelog": "What changed in each version.",
+};
+---
+<Base title="Documentation">
+  <div class="narrow page-head">
+    <div class="head"><h1>Documentation</h1><Iso blocks={[[0, 0, "white", 0.3], [0, 0, "yellow", 0.3, 0.55], [0, 0, "green", 0.3, 1.1], [0, 0, "blue", 0.3, 1.65], [0, 0, "violet", 0.3, 2.2]]} /></div>
+    <ul>{(await docs()).map((d) => <li><h2><a href={url(`/docs/${d.id}/`)}>{d.title}</a></h2><p>{what[d.id]}</p></li>)}</ul>
+  </div>
+  <section></section>
+</Base>
+
+<style>
+  ul{list-style:none;padding:0;margin:2rem 0 0}
+  li{padding:1.4rem 0;border-bottom:1px solid var(--line)}
+  h2{font-size:1.4rem}li p{margin-top:.3rem;color:var(--soft)}
+</style>

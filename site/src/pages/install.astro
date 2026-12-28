@@ -1,0 +1,55 @@
+---
+import Iso from "../components/Iso.astro";
+import { floor } from "../lib/iso";
+import Base from "../layouts/Base.astro";
+import OsInstall from "../components/OsInstall.astro";
+import { repoFile, escape, url, REPO } from "../lib/site";
+
+// The table of steps per language comes from the README, so the two can't disagree.
+const readme = repoFile("README.md");
+const part = readme.split("### Then, in your own project")[1]?.split("\n## ")[0] ?? "";
+const rows = part.split("\n").filter((l) => l.startsWith("|")).slice(2).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
+if (rows.length < 15) throw new Error("the README's table of languages was not found");
+const inline = (s: string) => escape(s)
+  .replace(/`([^`]+)`/g, "<code>$1</code>")
+  .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, to) => `<a href="${to.startsWith("http") ? to : to.startsWith("#") ? `${REPO}${to}` : `${REPO}/blob/main/${to}`}">${text}</a>`);
+---
+<Base title="Install" description="Install holdsup on Linux, macOS or Windows, and add one line to your tests.">
+  <div class="narrow page-head">
+    <div class="head"><h1>Install holdsup</h1><Iso blocks={floor(4, (x, y) => [x, y, x + y > 4 ? "dim" : "yellow", 0.4 + (6 - x - y) * 0.18])} /></div>
+    <p class="lead">holdsup is in beta and not on npm or PyPI yet. Download it from the <a href={`${REPO}/releases`}>releases page</a>, or build it yourself if there is no release there.</p>
+    <OsInstall />
+    <h2>Your first check</h2>
+    <p>A contract goes in a file beside your code. For TypeScript:</p>
+    <pre>{`// discount.proof.ts
+import { contract, int } from "holdsup";
+import { applyDiscount } from "./discount";
+
+contract(applyDiscount, {
+  inputs: { price: int(0, 1_000_000), off: int(0, 1_000_000) },
+  ensures: { "never negative": (result) => result >= 0 },
+});`}</pre>
+    <p>Then one line in your tests:</p>
+    <pre>{`// contracts.test.ts
+import { checkContracts } from "holdsup/vitest"; // or "holdsup/jest", or "holdsup/node"
+
+checkContracts("src");`}</pre>
+    <p><a href={url("/examples/")}>The same in every other language</a></p>
+  </div>
+  <section><div class="wrap">
+    <h2>In your own project</h2>
+    <div class="table"><table>
+      <thead><tr><th>Language</th><th>Install</th><th>Test</th></tr></thead>
+      <tbody>{rows.map(([a, b, c]) => <tr><th scope="row" set:html={inline(a)} /><td set:html={inline(b)} /><td set:html={inline(c)} /></tr>)}</tbody>
+    </table></div>
+  </div></section>
+  <section class="band"><div class="narrow">
+    <h2>Build it yourself</h2>
+    <p>You need <a href="https://rustup.rs">Rust</a> 1.89 or newer, Node.js 22.15 or newer, and <a href="https://docs.astral.sh/uv/">uv</a>. On Linux, x64:</p>
+    <pre>{`git clone ${REPO} && cd holdsup
+sh scripts/get-z3.sh      # the solver, about 40 MB, checked against a fixed checksum
+rustup target add x86_64-unknown-linux-musl
+sh scripts/packages.sh linux-x64 x86_64-unknown-linux-musl manylinux_2_27_x86_64`}</pre>
+    <p><a href={`${REPO}#build-it-yourself`}>The last two lines for the other systems</a></p>
+  </div></section>
+</Base>

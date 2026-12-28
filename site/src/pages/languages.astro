@@ -1,0 +1,34 @@
+---
+import Iso from "../components/Iso.astro";
+import { floor } from "../lib/iso";
+import Base from "../layouts/Base.astro";
+import { slug, url } from "../lib/site";
+
+const how: [string, string, string, string][] = [
+  ["TypeScript", "holdsup reads the code itself", "PROVEN", "typescript"],
+  ["JavaScript", "holdsup reads the code itself", "PROVEN", "typescript"],
+  ["Python", "holdsup reads the code itself", "PROVEN", "python"],
+  ["Go", "holdsup reads the code itself", "PROVEN", "go"],
+  ["Rust", "Kani does the proof", "PROVEN", "rust"],
+  ["Java", "JBMC does the proof", "PROVEN", "java"],
+  ["C", "CBMC does the proof. Experimental", "PROVEN", "c"],
+  ["C++", "CBMC does the proof. Experimental", "PROVEN", "c"],
+  ...["C#", "Kotlin", "Swift", "Ruby", "PHP", "Scala", "Dart", "Elixir", "Haskell", "OCaml", "Julia", "R", "Lua", "Perl", "Zig"]
+    .map((n): [string, string, string, string] => [n, "Your code is run on many inputs", "TESTED", slug(n)]),
+];
+---
+<Base title="Languages" description="holdsup proves code in 8 languages and tests it in 15 more.">
+  <div class="narrow page-head">
+    <div class="head"><h1>23 languages</h1><Iso blocks={floor(5, (x, y) => [x, y, x + 5 * y < 8 ? "green" : x + 5 * y < 23 ? "dim" : "yellow", x + 5 * y < 8 ? 1 : 0.4])} /></div>
+    <p class="lead">Eight can be proven. In the other fifteen, holdsup runs your code on many inputs and says <code>TESTED</code>, which is not a proof.</p>
+    <div class="table"><table>
+      <thead><tr><th>Language</th><th>How</th><th>Best answer</th><th>Example</th></tr></thead>
+      <tbody>{how.map(([name, way, best, example]) => (
+        <tr><th scope="row">{name}</th><td>{way}</td><td><span class={best === "PROVEN" ? "badge ok" : "badge"}>{best}</span></td><td><a href={url(`/examples/#${example}`)}>See it</a></td></tr>
+      ))}</tbody>
+    </table></div>
+    <p>Not every language can be checked on every system. <a href={url("/docs/language-support/")}>What each one supports, and how we know</a></p>
+    <p>Any other language can join <a href={url("/docs/adding-a-language/")}>with one small program</a>.</p>
+  </div>
+  <section></section>
+</Base>

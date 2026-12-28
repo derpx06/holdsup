@@ -1,0 +1,34 @@
+apply_discount  discount.proof.c
+  ✓ PROVEN  never fails
+  ✗ BROKEN  never negative
+      apply_discount(price: 0, off: 1) returned -1
+      expected result >= 0
+      discount.proof.c:6, confirmed by running your code
+  ✓ PROVEN  never above the price
+  assuming CBMC is correct
+           converting to a narrower integer type keeps the low bits, and there is enough stack
+           inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           the code is compiled with -std=gnu11, -std=gnu17 or -std=gnu23, which all make the same of it, and with no -D, -U or -I
+           the code respects what compilers may take for granted but CBMC doesn't check: no part of an array, a struct or allocated memory, and no variable whose address is used, is read before it was written
+           the code runs on x86_64 linux, compiled by a compiler like gcc without options that change arithmetic or types, such as -ffast-math or -funsigned-char
+
+apply_discount_fixed  discount.proof.c
+  ✓ PROVEN  never fails
+  ✓ PROVEN  never negative
+  ✓ PROVEN  never above the price
+  assuming CBMC is correct
+           converting to a narrower integer type keeps the low bits, and there is enough stack
+           inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           the code is compiled with -std=gnu11, -std=gnu17 or -std=gnu23, which all make the same of it, and with no -D, -U or -I
+           the code respects what compilers may take for granted but CBMC doesn't check: no part of an array, a struct or allocated memory, and no variable whose address is used, is read before it was written
+           the code runs on x86_64 linux, compiled by a compiler like gcc without options that change arithmetic or types, such as -ffast-math or -funsigned-char
+
+contradiction  discount.proof.c
+  ✗ VACUOUS the input rules contradict each other, so no input is allowed and there is nothing to prove
+      discount.proof.c:24
+
+total  discount.proof.c
+  ~ BOUNDED holds as long as no loop or recursion runs more than 8 times. Longer runs were not checked
+      discount.proof.c:34
+
+1 broken, 2 vacuous, 2 bounded, 5 proven  in 6.7s

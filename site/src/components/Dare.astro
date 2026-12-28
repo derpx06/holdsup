@@ -1,0 +1,90 @@
+---
+// A function with one bad input out of 1,000,001. The two outcomes are what holdsup prints for it.
+---
+<section class="dare">
+  <div class="narrow">
+    <h2>Can you find the input<em>that breaks this?</em></h2>
+    <p>One number out of a million does. Have a go, then let holdsup.</p>
+    <pre>export function shipping(total: number): number {'{'}
+  if (total &gt;= 5000) return 0;
+  return Math.min(499, 4999 - total);
+{'}'}</pre>
+    <p class="promise">The promise: an order under 5000 cents always pays shipping.</p>
+    <form class="try" id="form">
+      <label for="total">total =</label><input id="total" type="number" min="0" max="1000000" step="1" value="1200" required />
+      <button class="btn main">Try it</button><button type="button" class="btn" id="random">Try 100 random ones</button>
+    </form>
+    <p class="say" id="say" aria-live="polite">A total from 0 to 1,000,000.</p>
+    <div class="rail" id="rail" aria-hidden="true"></div>
+    <div class="ends"><span>0</span><span>1,000,000</span></div>
+    <div class="solve"><button type="button" class="btn main" id="solve">Let holdsup find it</button><button type="button" class="btn" id="fix" hidden>Fix it and check again</button></div>
+    <pre id="broken" hidden><b class="no">✗ BROKEN</b> small orders pay shipping
+    shipping(total: 4999) returned 0
+    expected total &gt;= 5000 || result &gt; 0
+    shipping.ts:1, confirmed by running your code</pre>
+    <pre id="proven" hidden>- return Math.min(499, 4999 - total);
++ return Math.min(499, 5000 - total);
+
+<b class="ok">✓ PROVEN</b>  never fails
+<b class="ok">✓ PROVEN</b>  small orders pay shipping</pre>
+  </div>
+</section>
+
+<script>
+  const $ = (id: string) => document.getElementById(id)!;
+  const input = $("total") as HTMLInputElement;
+  const ship = (t: number) => (t >= 5000 ? 0 : Math.min(499, 4999 - t));
+  const breaks = (t: number) => t < 5000 && !(ship(t) > 0);
+  let tries = 0;
+  const tick = (t: number, found = false) => {
+    const i = document.createElement("i");
+    i.style.left = `${t / 1e4}%`;
+    if (found) i.className = "found";
+    $("rail").append(i);
+  };
+  const reveal = () => {
+    if (!$("rail").querySelector(".found")) tick(4999, true);
+    $("broken").hidden = false; $("fix").hidden = false; $("solve").hidden = true;
+  };
+  const say = (html: string) => ($("say").innerHTML = html);
+  $("form").onsubmit = (e) => {
+    e.preventDefault();
+    const t = input.valueAsNumber;
+    if (!Number.isInteger(t) || t < 0 || t > 1e6) return;
+    tries++; tick(t, breaks(t));
+    if (breaks(t)) { say(`<b class="no">You found it.</b> shipping(${t}) returned ${ship(t)}, after ${tries} ${tries === 1 ? "try" : "tries"}.`); reveal(); }
+    else say(`shipping(${t.toLocaleString("en-US")}) returns ${ship(t)}. <b class="ok">The promise holds.</b><br>${tries} tried so far.`);
+  };
+  $("random").onclick = () => {
+    let hit = false;
+    for (let k = 0; k < 100; k++) {
+      const t = Math.floor(Math.random() * 1000001);
+      hit ||= breaks(t);
+      if (k % 5 === 0 || breaks(t)) tick(t, breaks(t));
+    }
+    tries += 100;
+    if (!hit) say(`100 random totals, <b class="ok">all passed</b>. The bug is still there.<br>${tries} tried so far.`);
+    else { say(`<b class="no">A random one hit it</b>, which is very unlikely.`); reveal(); }
+  };
+  $("solve").onclick = () => { say(tries ? `You tried ${tries}. holdsup needed no guessing.` : "holdsup doesn't guess. It solves for it."); reveal(); };
+  $("fix").onclick = () => { $("proven").hidden = false; $("fix").hidden = true; };
+</script>
+
+<style>
+  .dare{text-align:center}
+  .dare .narrow{background:var(--sheet);border:1px solid var(--line);border-top:4px solid var(--yellow);border-radius:10px;padding:clamp(1.5rem,4vw,3.5rem) clamp(1rem,4vw,3rem)}
+  .dare p{margin-inline:auto}
+  .dare pre{background:#000;text-align:left;margin-top:1.75rem}
+  .dare :global(.ok){color:var(--green)}.dare :global(b.no){color:var(--no)}
+  .promise{font:600 1.3rem var(--body);max-width:none;margin-top:1.75rem!important}
+  .try{display:flex;flex-wrap:wrap;gap:.6rem;justify-content:center;align-items:center;margin-top:1rem}
+  .try label{font-family:var(--mono);font-size:1rem}
+  input{font:600 1.35rem var(--mono);width:11rem;padding:.5rem .8rem;border:2px solid #3a3a42;border-radius:7px;background:#000;color:var(--yellow)}
+  .say{min-height:4.2rem;font:400 .98rem/1.8 var(--mono);margin-top:1.25rem!important;max-width:none}
+  .rail{position:relative;height:3.5rem;margin:.5rem .5rem .25rem;border-bottom:3px solid var(--ink)}
+  .rail :global(i){position:absolute;bottom:0;width:2px;height:1.4rem;background:var(--green);opacity:.65}
+  .rail :global(i.found){height:100%;width:4px;background:var(--no);opacity:1;box-shadow:0 0 18px var(--no)}
+  .rail :global(i.found)::after{content:"4999";position:absolute;top:0;left:.5rem;font:600 .85rem var(--mono);color:var(--no)}
+  .ends{display:flex;justify-content:space-between;font:400 .8rem var(--mono);color:var(--soft)}
+  .solve{display:flex;flex-wrap:wrap;gap:.75rem;justify-content:center;margin-top:1.5rem}
+</style>

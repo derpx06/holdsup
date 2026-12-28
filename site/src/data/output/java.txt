@@ -1,0 +1,32 @@
+apply  src/test/java/shop/DiscountProof.java
+  ✓ PROVEN  never fails
+  ✗ BROKEN  never negative
+      apply(price: 0, off: 1) returned -1
+      expected result >= 0
+      src/test/java/shop/DiscountProof.java:10, confirmed by running your code
+  ✓ PROVEN  never above the price
+  assuming JBMC is correct
+           inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           the program runs on Java 27, as it does here
+           there is enough memory and stack, `assert` is switched on, and no other thread changes the values
+           your build compiles the sources without changing the code, and has no other class with one of these names. `Contracts.check` looks at what the build made
+
+applyFixed  src/test/java/shop/DiscountProof.java
+  ✓ PROVEN  never fails
+  ✓ PROVEN  never negative
+  ✓ PROVEN  never above the price
+  assuming JBMC is correct
+           inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           the program runs on Java 27, as it does here
+           there is enough memory and stack, `assert` is switched on, and no other thread changes the values
+           your build compiles the sources without changing the code, and has no other class with one of these names. `Contracts.check` looks at what the build made
+
+contradiction  src/test/java/shop/DiscountProof.java
+  ✗ VACUOUS the input rules contradict each other, so no input is allowed and there is nothing to prove
+      src/test/java/shop/DiscountProof.java:26
+
+total  src/test/java/shop/DiscountProof.java
+  ~ BOUNDED holds as long as no loop or recursion runs more than 8 times. Longer runs were not checked
+      src/test/java/shop/DiscountProof.java:35
+
+1 broken, 2 vacuous, 2 bounded, 5 proven  in 13.6s

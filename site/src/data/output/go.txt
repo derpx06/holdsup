@@ -1,0 +1,29 @@
+applyDiscount  discount_holdsup_test.go
+  ✓ PROVEN  never fails
+  ✗ BROKEN  never negative
+      applyDiscount(price: 0, off: 1) returned -1
+      expected result >= 0
+      discount.go:4, confirmed by running your code
+  ✓ PROVEN  never above the price
+  assuming inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           int has 64 bits
+           the code is built for linux/amd64
+
+applyDiscountFixed  discount_holdsup_test.go
+  ✓ PROVEN  never fails
+  ✓ PROVEN  never negative
+  ✓ PROVEN  never above the price
+  assuming inputs are in the contract's ranges: price is an integer from 0 to 1000000, off is an integer from 0 to 1000000
+           int has 64 bits
+           the code is built for linux/amd64
+
+applyDiscountLater  discount_holdsup_test.go
+  ? UNKNOWN channels are not supported
+      discount.go:13
+
+applyDiscountFixed  discount_holdsup_test.go
+  ✗ VACUOUS the input rules contradict each other, so no input is allowed and there is nothing to prove
+      discount.go:8
+
+For code that holdsup can't read, `--try` runs it on many inputs instead. Only use that if the code is safe to run.
+1 broken, 2 vacuous, 2 unknown, 5 proven  in 1.2s

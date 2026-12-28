@@ -1,0 +1,58 @@
+---
+import Iso from "./Iso.astro";
+import Logo from "./Logo.astro";
+import type { Block } from "../lib/iso";
+import { url, REPO } from "../lib/site";
+
+// A row of blocks of many heights, like a skyline: the inputs, with the one that fails.
+const colors = ["green", "dim", "dim", "green", "dim", "dim", "dim", "blue", "dim", "dim", "green", "dim", "violet", "dim", "yellow", "dim"] as const;
+const skyline: Block[] = Array.from({ length: 66 }, (_, i) => {
+  const column = Math.floor(i / 2), row = i % 2;
+  const height = 0.5 + Math.abs(Math.sin(column * 1.7 + row * 2.3)) * 1.7;
+  return column === 19 && row === 1 ? [column + 1, -column, "red", 3.6] : [column + row, -column, colors[(column * 5 + row * 3) % colors.length], height];
+});
+const columns: [string, [string, string][]][] = [
+  ["Start", [["Install", url("/install/")], ["Examples", url("/examples/")], ["Languages", url("/languages/")], ["For AI agents", url("/agents/")]]],
+  ["Trust", [["How it works", url("/docs/how-it-works/")], ["What a proof rests on", url("/docs/threat-model/")], ["Every mistake found", url("/docs/soundness/")], ["Security", url("/docs/security/")]]],
+  ["Project", [["Source on GitHub", REPO], ["Releases", `${REPO}/releases`], ["Changes", url("/docs/changelog/")], ["Contributing", url("/docs/contributing/")]]],
+];
+---
+<footer>
+  <div class="closing wrap">
+    <p class="ask"><span>Does your code</span> hold up?</p>
+    <div>
+      <p>Write one rule for one function. You will know in seconds whether there is an input that breaks it.</p>
+      <div class="actions"><a class="btn main" href={url("/install/")}>Install holdsup</a><a class="btn" href={url("/docs/")}>Read the docs</a></div>
+    </div>
+  </div>
+  <Iso blocks={skyline} class="skyline" fit="xMidYMax slice" />
+  <div class="ground">
+    <div class="wrap links">
+      <div class="about"><Logo /><p>A proof checker for ordinary code. Free and open source.</p></div>
+      {columns.map(([title, list]) => <nav aria-label={title}><h2>{title}</h2><ul>{list.map(([name, to]) => <li><a href={to}>{name}</a></li>)}</ul></nav>)}
+    </div>
+    <p class="word" aria-hidden="true">holds<b>up</b></p>
+    <div class="wrap legal"><span>Apache-2.0</span><span>Version 0.1.0, in beta</span><a href="#content">Back to the top</a></div>
+  </div>
+</footer>
+
+<style>
+  footer{border-top:1px solid var(--line);overflow:hidden;position:relative}
+  .closing{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:3rem;align-items:end;padding:6rem 0 2rem}
+  .ask{font:400 clamp(3.4rem,8.4vw,7.6rem)/.98 var(--poster);text-transform:uppercase;margin:0;max-width:none}
+  .ask span{display:block;color:transparent;-webkit-text-stroke:1.5px var(--ink);font-size:.6em;line-height:1.15}
+  .closing p+.actions{margin-top:1.5rem}.closing div p:first-child{color:var(--soft);margin:0;font-size:1.15rem}
+  footer :global(.skyline){display:block;width:100%;height:clamp(7rem,16vw,13rem);margin-bottom:-2px}
+  .ground{background:linear-gradient(#0b0b0e,#000 70%);border-top:3px solid var(--yellow)}
+  .links{display:grid;grid-template-columns:2fr repeat(3,1fr);gap:2.5rem;padding:3.5rem 0 1rem}
+  .about p{color:var(--soft);font-size:1rem;max-width:26ch;margin-top:1rem}
+  h2{font:600 1rem var(--body);letter-spacing:0;color:var(--soft)}
+  ul{list-style:none;padding:0;margin:1rem 0 0}li{margin:.55rem 0}
+  li a{color:var(--ink);text-decoration:none;font-size:1rem}li a:hover{color:var(--yellow);text-decoration:underline}
+  .word{font:400 clamp(5rem,23.5vw,23rem)/.9 var(--poster);text-transform:uppercase;text-align:center;max-width:none;margin:2.5rem 0 0;white-space:nowrap;
+    background:linear-gradient(#f4f4f6 10%,#26262e 95%);-webkit-background-clip:text;background-clip:text;color:transparent;user-select:none}
+  .word b{font-weight:400;background:linear-gradient(#ffee5c 10%,#4a4416 95%);-webkit-background-clip:text;background-clip:text}
+  .legal{display:flex;flex-wrap:wrap;gap:.5rem 2rem;padding:1.5rem 0 2rem;border-top:1px solid var(--line);color:var(--soft);font-size:.92rem}
+  .legal a{margin-left:auto;color:var(--soft)}
+  @media (max-width:56rem){.closing{grid-template-columns:minmax(0,1fr);gap:1.5rem;padding-top:4rem}.links{grid-template-columns:1fr 1fr}.about{grid-column:1/-1}}
+</style>

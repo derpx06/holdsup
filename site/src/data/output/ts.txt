@@ -1,0 +1,29 @@
+applyDiscount  discount.proof.ts
+  ✓ PROVEN  never fails
+  ✗ BROKEN  never negative
+      applyDiscount(price: 0, off: 1) returned -1
+      expected result >= 0
+      discount.ts:1, confirmed by running your code
+  ✓ PROVEN  never above the price
+  assuming inputs are in the contract's ranges: price is a whole number from 0 to 1000000 (never -0), off is a whole number from 0 to 1000000 (never -0)
+
+applyDiscountFixed  discount.proof.ts
+  ✓ PROVEN  never fails
+  ✓ PROVEN  never negative
+  ✓ PROVEN  never above the price
+  assuming inputs are in the contract's ranges: price is a whole number from 0 to 1000000 (never -0), off is a whole number from 0 to 1000000 (never -0)
+           nobody replaces the built-ins of JavaScript: Math.max
+
+fetchDiscount  discount.proof.ts
+  ? UNKNOWN async functions are not supported
+      discount.ts:9
+
+applyDiscountFixed  discount.proof.ts
+  ✗ VACUOUS the input rules contradict each other, so no input is allowed and there is nothing to prove
+      discount.ts:5
+
+Tests that keep these inputs, to copy into your own:
+  .holdsup/repro/applyDiscount-1.repro.mjs
+
+For code that holdsup can't read, `--try` runs it on many inputs instead. Only use that if the code is safe to run.
+1 broken, 2 vacuous, 2 unknown, 5 proven  in 2.4s

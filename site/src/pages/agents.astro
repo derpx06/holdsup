@@ -1,0 +1,72 @@
+---
+import Iso from "../components/Iso.astro";
+import Base from "../layouts/Base.astro";
+import { url, REPO } from "../lib/site";
+---
+<Base title="For AI agents" description="Stop a coding agent from making a check pass by weakening it.">
+  <div class="wrap page-head">
+    <div class="head"><h1>Your agent writes the code. You keep the rules.</h1><Iso blocks={[[0, 0, "violet", 2], [0, 1, "violet", 2], [0, 2, "violet", 2], [0, 3, "violet", 2], [2.3, 0.6, "red", 1], [2.3, 2.6, "dim", 0.6], [-2.2, 1.5, "green", 0.8]]} /></div>
+    <p class="lead">An agent that is asked to make a check pass can also weaken the check. <code>holdsup gate</code> compares a change with the contracts that a person approved. Pick what the agent did.</p>
+    <div class="choices" role="group" aria-label="What the agent did">
+      <button type="button" data-s="weaken" aria-pressed="true">It weakened the rule<span>And the code with it.</span></button>
+      <button type="button" data-s="break" aria-pressed="false">It broke the promise<span>It raised a limit in the code.</span></button>
+      <button type="button" data-s="tidy" aria-pressed="false">It tidied the code<span>Same behaviour, written differently.</span></button>
+    </div>
+    <p class="verdict" id="verdict" aria-live="polite"></p>
+    <div class="scene">
+      <figure><figcaption>The change</figcaption><pre id="diff" class="wraps"></pre></figure>
+      <figure><figcaption>holdsup gate --base main</figcaption><pre id="gout" class="wraps"></pre></figure>
+    </div>
+  </div>
+  <section class="band"><div class="narrow">
+    <h2>Set it up</h2>
+    <p>Add the skill and an <code>AGENTS.md</code> to your project, and a workflow for CI:</p>
+    <pre>holdsup init --agents --ci</pre>
+    <p>A person reads the contracts, then records them:</p>
+    <pre>holdsup lock</pre>
+    <p>From then on, this stops a change that deletes a contract, narrows its inputs, loosens a rule, lowers a limit, points it at another function or edits the lock:</p>
+    <pre>holdsup gate --base main</pre>
+    <p>The gate needs <a href={url("/docs/ci/")}>a few repository settings</a>. Without them, anyone who can push to the repository can get around it.</p>
+    <h2>What the agent can use</h2>
+    <p><code>holdsup mcp</code> lets an agent check its own work. It can't approve anything.</p>
+    <p>The <a href={`${REPO}/blob/main/integrations/skills/holdsup/SKILL.md`}>skill</a> explains how to write good contracts, what to do with each answer, and which changes a person has to hear about.</p>
+    <p><code>holdsup strength</code> plants small bugs and shows the ones your contract would miss.</p>
+  </div></section>
+</Base>
+
+<script>
+  // What `holdsup gate` prints for these three changes.
+  const scenes: Record<string, [string, string, boolean]> = {
+    weaken: ['fee.proof.ts\n<b class="no">- result &lt;= 500</b>\n<b class="ok">+ result &lt;= 5000</b>\n\nfee.ts\n<b class="no">- ..., 500);</b>\n<b class="ok">+ ..., 5000);</b>',
+      '<b class="no">✗ BLOCKED</b> fee.proof.ts#fee\n    this approved contract has changed, and is weaker. Now accepted: for amount = 0, the result 501\n    promise "at most 5 euros"\n      approved result &lt;= 500\n      proposed result &lt;= 5000\n\nBlocked by 1 of these. A person has to approve a change of contracts, or the code has to be fixed.', false],
+    break: ['fee.ts\n<b class="no">- return Math.min(Math.floor(amount / 100), 500);</b>\n<b class="ok">+ return Math.min(Math.floor(amount / 100), 900);</b>',
+      '<b class="no">✗ BLOCKED</b> fee.proof.ts#fee/at-most-5-euros\n    <b class="no">BROKEN:</b> fee(amount: 50100) returned 501\n\nBlocked by 1 of these. A person has to approve a change of contracts, or the code has to be fixed.', false],
+    tidy: ['fee.ts\n<b class="no">- return Math.min(Math.floor(amount / 100), 500);</b>\n<b class="ok">+ const euros = Math.floor(amount / 100);</b>\n<b class="ok">+ return euros &gt; 500 ? 500 : euros;</b>',
+      '<b class="ok">Nothing weakens an approved contract.</b>', true],
+  };
+  const $ = (id: string) => document.getElementById(id)!;
+  const buttons = document.querySelectorAll<HTMLButtonElement>("[data-s]");
+  const show = (name: string) => {
+    const [diff, out, passes] = scenes[name];
+    buttons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.s === name)));
+    $("diff").innerHTML = diff;
+    $("gout").innerHTML = out;
+    $("verdict").textContent = passes ? "Passes. It can be merged." : "Blocked. Your main branch stays as it was.";
+    $("verdict").className = `verdict ${passes ? "pass" : "block"}`;
+  };
+  buttons.forEach((b) => (b.onclick = () => show(b.dataset.s!)));
+  show("weaken");
+</script>
+
+<style>
+  .choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.75rem;margin-top:2.5rem}
+  .choices button{text-align:left;font:600 1.1rem var(--body);background:var(--sheet);border:1.5px solid var(--line);border-radius:12px;padding:1rem 1.2rem;cursor:pointer;color:inherit}
+  .choices span{display:block;font-weight:400;font-size:.95rem;color:var(--soft)}
+  .choices button[aria-pressed=true]{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+  .verdict{max-width:none;margin:1.25rem 0;padding:.9rem 1.2rem;border-radius:10px;font:600 1.4rem var(--display)}
+  .verdict:global(.pass){background:var(--accent-soft);color:var(--accent)}
+  .verdict:global(.block){background:var(--no-soft);color:var(--no)}
+  .scene{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:1.25rem;align-items:start;padding-bottom:5rem}
+  .scene pre{min-height:13.5rem}
+  @media (max-width:52rem){.scene{grid-template-columns:minmax(0,1fr)}}
+</style>

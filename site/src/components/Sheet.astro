@@ -1,0 +1,58 @@
+---
+// The check, shown beside the code it is about. Both outcomes are what `holdsup check` prints for examples/typescript.
+// The lines are strings, because Astro squeezes repeated spaces in markup.
+import Line from "./Line.astro";
+---
+<div class="sheet">
+  <div class="bar"><span>holdsup check</span><div class="seg" role="group" aria-label="Version of the code"><button type="button" data-v="bug" aria-pressed="true">With the bug</button><button type="button" data-v="fix" aria-pressed="false">Fixed</button></div></div>
+  <div class="file">discount.ts</div>
+  <div class="lines">
+    <Line>{"export function applyDiscount(price: number, off: number) {"}</Line>
+    <Line mark="code" state="no"><span id="codetext">{"  return price - off;"}</span></Line>
+    <Line>{"}"}</Line>
+  </div>
+  <div class="file">discount.proof.ts</div>
+  <div class="lines">
+    {["contract(applyDiscount, {", "  inputs: {", "    price: int(0, 1_000_000),", "    off: int(0, 1_000_000),", "  },", "  ensures: {"].map((t) => <Line>{t}</Line>)}
+    <Line mark="negative" state="no">{'    "never negative": (result) => result >= 0,'}</Line>
+    <Line state="ok">{'    "never above the price":'}</Line>
+    <Line state="ok" bare>{"      (result, { price }) => result <= price,"}</Line>
+    {["  },", "});"].map((t) => <Line>{t}</Line>)}
+  </div>
+  <p class="margin" id="margin" aria-live="polite"><b class="no">✗ BROKEN</b> never negative<br />applyDiscount(price: 0, off: 1) returned -1<br />expected result &gt;= 0<br />confirmed by running your code</p>
+</div>
+
+<script>
+  const outcomes = {
+    bug: ["  return price - off;", '<b class="no">✗ BROKEN</b> never negative<br>applyDiscount(price: 0, off: 1) returned -1<br>expected result &gt;= 0<br>confirmed by running your code'],
+    fix: ["  return Math.max(0, price - off);", '<b class="ok">✓ PROVEN</b> never fails<br><b class="ok">✓ PROVEN</b> never negative<br><b class="ok">✓ PROVEN</b> never above the price<br>for all 1,000,002,000,001 pairs'],
+  };
+  const buttons = document.querySelectorAll<HTMLButtonElement>(".sheet [data-v]");
+  buttons.forEach((b) => (b.onclick = () => {
+    const v = b.dataset.v as keyof typeof outcomes;
+    buttons.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    [document.getElementById("codetext")!.textContent, document.getElementById("margin")!.innerHTML] = outcomes[v];
+    document.querySelectorAll<HTMLElement>(".sheet [data-mark]").forEach((line) => {
+      line.className = `ln ${v === "fix" ? "ok-l" : "no-l"}`;
+      line.firstElementChild!.textContent = v === "fix" ? "✓" : "✗";
+    });
+  }));
+</script>
+
+<style>
+  .sheet{background:var(--sheet);border:1px solid var(--line);border-radius:14px;box-shadow:0 0 0 1px #000,0 40px 90px -30px rgba(255,238,92,.16);overflow:hidden;min-width:0}
+  .bar{display:flex;flex-wrap:wrap;gap:.75rem;justify-content:space-between;align-items:center;padding:.75rem 1rem;border-bottom:1px solid var(--line);font:400 .82rem var(--mono)}
+  .file{font:400 .76rem var(--mono);color:var(--soft);padding:.85rem 1.25rem .3rem 3.4rem}
+  .lines{font:400 .8rem/1.9 var(--mono);overflow-x:auto;padding-bottom:.5rem}
+  .lines :global(.ln){display:grid;grid-template-columns:3.4rem 1fr;white-space:pre;min-width:max-content;padding-right:1rem}
+  .lines :global(.ln i){font-style:normal;font-weight:600;text-align:center}
+  .lines :global(.ok-l){background:var(--accent-soft)}.lines :global(.no-l){background:var(--no-soft)}
+  .lines :global(.ok-l i){color:var(--accent)}.lines :global(.no-l i){color:var(--no)}
+  .margin{margin:0;max-width:none;padding:1rem 1.25rem 1.1rem 3.4rem;border-top:1px solid var(--line);font:400 .82rem/1.8 var(--mono);min-height:8.4rem}
+  /* The check arrives: first the code, then what holdsup says about it. */
+  @keyframes arrive{from{background:transparent}}
+  @keyframes appear{from{opacity:0}}
+  .lines :global(.no-l),.lines :global(.ok-l){animation:arrive .5s ease-out .5s backwards}
+  .lines :global(.ln i){animation:appear .3s ease-out .7s backwards}
+  .margin{animation:appear .5s ease-out 1.1s backwards}
+</style>

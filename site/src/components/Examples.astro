@@ -1,0 +1,55 @@
+---
+import { Code } from "astro:components";
+import { repoFile, verdicts, url, REPO } from "../lib/site";
+
+const between = (text: string, start: string, end: string) => {
+  const i = text.indexOf(start), j = text.indexOf(end, i);
+  if (i < 0 || j < 0) throw new Error(`an example changed: ${start}`);
+  return text.slice(i, j + end.length).trimEnd();
+};
+const ex = (file: string) => repoFile(`examples/${file}`);
+// What `holdsup check` printed for these examples, cut after the first contract.
+const output = (name: string) => verdicts(repoFile(`site/src/data/output/${name}.txt`).split("\n  assuming")[0].trimEnd());
+
+const go = ex("go/discount_holdsup_test.go"), java = ex("java/src/test/java/shop/DiscountProof.java");
+const tabs = [
+  { id: "ts", name: "TypeScript", lang: "ts", file: "discount.proof.ts", test: 'checkContracts("src");',
+    code: 'import { contract, int } from "holdsup";\nimport { applyDiscount } from "./discount";\n\n' + between(ex("typescript/discount.proof.ts"), "contract(applyDiscount,", "\n});") },
+  { id: "py", name: "Python", lang: "python", file: "discount_proof.py", test: 'test_contracts = check_contracts("src")',
+    code: "from holdsup import contract, ints\nfrom discount import apply_discount\n\n" + between(ex("python/discount_proof.py"), "contract(\n    apply_discount,", "\n)") },
+  { id: "go", name: "Go", lang: "go", file: "discount_holdsup_test.go", test: 'holdsuptest.Check(t, "./...")', code: go.slice(0, go.indexOf("\n})") + 3).trimEnd() },
+  { id: "java", name: "Java", lang: "java", file: "DiscountProof.java", test: 'Contracts.check("src/test/java");', code: java.slice(0, java.indexOf("\n  }\n") + 4).trimEnd() + "\n}" },
+  { id: "rs", name: "Rust", lang: "rust", file: "discount_proof.rs", test: 'holdsup::check("src", &[]);', code: between(ex("rust/src/discount_proof.rs"), "use super", "\n});") },
+  { id: "c", name: "C", lang: "c", file: "discount.proof.c", test: "holdsup_check_contracts(paths, NULL);", code: between(ex("c/discount.proof.c"), "// holdsup:", "\n}") },
+] as const;
+---
+<div class="tabs" role="tablist" aria-label="Language">
+  {tabs.map((t, i) => <button type="button" role="tab" id={`tab-${t.id}`} aria-controls={`p-${t.id}`} aria-selected={i === 0 ? "true" : "false"}>{t.name}</button>)}
+</div>
+{tabs.map((t, i) => (
+  <div class="panel" role="tabpanel" id={`p-${t.id}`} aria-labelledby={`tab-${t.id}`} hidden={i > 0}>
+    <figure><figcaption>{t.file}</figcaption><Code code={t.code} lang={t.lang} theme="github-dark" /></figure>
+    <div>
+      <figure><figcaption>What holdsup prints</figcaption><pre set:html={output(t.id)} /></figure>
+      <figure><figcaption>The one line in your tests</figcaption><Code code={t.test} lang={t.lang} theme="github-dark" /></figure>
+    </div>
+  </div>
+))}
+<p class="note">Output is from <code>holdsup check</code> on the <a href={`${REPO}/tree/main/examples`}>examples</a>. <a href={url("/examples/")}>See all the languages</a></p>
+
+<script>
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+  const open = (t: HTMLButtonElement) => tabs.forEach((x) => {
+    x.setAttribute("aria-selected", String(x === t));
+    x.tabIndex = x === t ? 0 : -1;
+    document.getElementById(x.getAttribute("aria-controls")!)!.hidden = x !== t;
+  });
+  tabs.forEach((t, i) => {
+    t.onclick = () => open(t);
+    t.onkeydown = (e) => {
+      const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      if (d) { const n = tabs[(i + d + tabs.length) % tabs.length]; open(n); n.focus(); }
+    };
+  });
+  open(tabs[0]);
+</script>

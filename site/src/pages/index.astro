@@ -1,0 +1,146 @@
+---
+import Base from "../layouts/Base.astro";
+import Field from "../components/Field.astro";
+import Sheet from "../components/Sheet.astro";
+import Examples from "../components/Examples.astro";
+import Dare from "../components/Dare.astro";
+import Answers from "../components/Answers.astro";
+import OsInstall from "../components/OsInstall.astro";
+import Iso from "../components/Iso.astro";
+import { floor, type Block } from "../lib/iso";
+import { url, REPO, LANGUAGES, slug } from "../lib/site";
+
+const proven = ["TypeScript", "JavaScript", "Python", "Go", "Rust", "Java", "C", "C++"];
+const tested = LANGUAGES.filter(([, , , , p]) => !p).map(([name]) => name);
+const example = (name: string) => url(`/examples/#${name === "JavaScript" ? "typescript" : name === "C++" ? "c" : slug(name)}`);
+
+const cards: [string, string, string, string, Block[]][] = [
+  ["#catch", "yellow", "Every allowed input", "Not a sample", floor(4, (x, y) => [x, y, "yellow", 0.35 + ((x + y) % 3) * 0.12])],
+  ["#examples", "green", "Your code stays", "Rules in their own files", [[0, 0, "white", 1.4], [2.6, 0, "green", 1.4], [0, 2.6, "dim", 0.4], [2.6, 2.6, "dim", 0.4]]],
+  ["#how", "blue", "A bug is shown", "Only after it really failed", floor(3, (x, y) => (x === 1 && y === 1 ? [x, y, "red", 2.2] : [x, y, "blue", 0.4]))],
+  ["#agents", "violet", "AI agents", "Can't quietly weaken a rule", [[0, 0, "violet", 1.8], [0, 1, "violet", 1.8], [0, 2, "violet", 1.8], [0, 3, "violet", 1.8], [2.4, 1.5, "white", 0.8]]],
+];
+const steps: Block[][] = [
+  floor(3, (x, y) => [x, y, x === 0 ? "yellow" : "dim", x === 0 ? 0.7 : 0.35]),
+  floor(3, (x, y) => [x, y, x + y < 3 ? "green" : "dim", x + y === 2 ? 0.9 : 0.35]),
+  floor(3, (x, y) => (x === 2 && y === 0 ? [x, y, "red", 2.1] : [x, y, "green", 0.35])),
+  floor(3, (x, y) => [x, y, "green", 0.5 + (x + y) * 0.22]),
+];
+---
+<Base>
+  <div class="hero">
+    <Field />
+    <div class="wrap">
+      <h1><span class="hollow">Check</span> Every<br />input <small>Not just<br />a few</small></h1>
+      <p class="lead">holdsup proves your code keeps its promise, or shows you the input that breaks it.</p>
+      <div class="actions"><a class="btn main" href={url("/install/")}>Install holdsup</a><a class="btn" href={REPO}>GitHub</a></div>
+      <p class="note">Free and open source (Apache-2.0). In beta.</p>
+    </div>
+  </div>
+
+  <div class="strip">
+    <p>Proves <span>{proven.map((n) => <a class="b" href={example(n)}>{n}</a>)}</span></p>
+    <p>Tests <span>{tested.map((n) => <a class="i" href={example(n)}>{n}</a>)}</span></p>
+  </div>
+
+  <ul class="wrap cards">
+    {cards.map(([to, color, title, sub, art]) => <li><a href={to} style={`--c:var(--${color})`}><Iso blocks={art} />{title}<em>{sub}</em></a></li>)}
+  </ul>
+
+  <section id="catch"><div class="wrap split">
+    <div>
+      <h2>Your tests pass.<em>The bug is still there.</em></h2>
+      <p class="lead">This discount can go below zero. A few example inputs rarely notice. holdsup reasons about all 1,000,002,000,001 pairs at once and hands you one that fails.</p>
+      <p class="note">Press "Fixed" to see the answer change.</p>
+    </div>
+    <Sheet />
+  </div></section>
+
+  <section id="install" class="band"><div class="wrap two">
+    <div>
+      <h2>Installation</h2>
+      <p class="lead">Download the files for your system from the <a href={`${REPO}/releases`}>releases page</a>, then run the command. holdsup is not on npm or PyPI yet.</p>
+      <div class="actions"><a class="btn main" href={url("/install/")}>All the steps</a></div>
+    </div>
+    <div class="install"><OsInstall /></div>
+  </div></section>
+
+  <section id="examples"><div class="wrap">
+    <h2>You write the rule.<em>Your code stays as it is.</em></h2>
+    <p class="lead">A contract says which inputs are allowed and what has to be true of the result.</p>
+    <Examples />
+  </div></section>
+
+  <Dare />
+
+  <section id="how"><div class="wrap">
+    <h2>How it gets<em>to an answer</em></h2>
+    <ol class="steps">
+      <li><Iso blocks={steps[0]} /><h3>It reads your function</h3><p>The language's own compiler gives the types, and holdsup translates the code and the rules. A line it can't read and that matters means <code>UNKNOWN</code>.</p></li>
+      <li><Iso blocks={steps[1]} /><h3>A solver hunts for a failure</h3><p>Z3 is asked: is there an allowed input for which a rule is false? It reasons about all of them at once.</p></li>
+      <li><Iso blocks={steps[2]} /><h3>A failure is run for real</h3><p>If there is one, your own function is called with it. <code>BROKEN</code> is only said after it failed there.</p></li>
+      <li><Iso blocks={steps[3]} /><h3>A proof is checked too</h3><p>If there is none, the translation is still compared with real runs before the answer is <code>PROVEN</code>.</p></li>
+    </ol>
+    <p class="note">This is the path for TypeScript, JavaScript, Python and Go. For Rust, Java, C and C++, holdsup hands the proof to Kani, JBMC or CBMC. <a href={url("/docs/how-it-works/")}>The whole story, on one example</a></p>
+  </div></section>
+
+  <section class="band"><div class="wrap">
+    <h2>Seven answers.<em>Only one means proven.</em></h2>
+    <Answers />
+  </div></section>
+
+  <section id="agents"><div class="wrap split">
+    <div>
+      <h2>Made for code<em>that an AI writes</em></h2>
+      <p class="lead">An agent that is told to make a check pass can weaken the check instead. holdsup compares a change with the contracts a person approved, and blocks it.</p>
+      <ol class="flow" aria-label="The agent's change is stopped by holdsup before it reaches main">
+        <li>Agent's change</li><li class="stop">holdsup gate ✗</li><li class="safe">main stays safe</li>
+      </ol>
+      <div class="actions"><a class="btn main" href={url("/agents/")}>See what gets blocked</a></div>
+    </div>
+    <figure><figcaption>holdsup gate --base main, after a limit was raised</figcaption><pre class="wraps"><b class="no">✗ BLOCKED</b> fee.proof.ts#fee
+    this approved contract has changed, and is weaker. Now accepted: for amount = 0, the result 501
+    promise "at most 5 euros"
+      approved result &lt;= 500
+      proposed result &lt;= 5000</pre></figure>
+  </div></section>
+
+  <section class="band"><div class="wrap two">
+    <h2>Before you<em>trust it</em></h2>
+    <div>
+      <details open><summary>Can a PROVEN be wrong?</summary><p>Yes, it has happened. Each full round of attacks so far found such mistakes, and they were fixed except for a few rare ones. Take a proof as very strong testing, not as a guarantee. <a href={url("/docs/soundness/")}>Every mistake found so far, also the open ones</a>.</p></details>
+      <details><summary>What if the AI writes a wrong rule?</summary><p>Then PROVEN can mean very little: a rule that only repeats the code passes even when the code is wrong. <code>holdsup strength</code> names many rules that are too loose, but not that one. Someone who knows what the code should do still has to look at each new rule.</p></details>
+      <details><summary>What does it prove well?</summary><p>Small, pure functions: prices, limits, permissions, dates, conversions. For much else it says UNKNOWN. In the latest trial on new open-source code, 10 of 38 functions were fully proven.</p></details>
+      <details><summary>What is experimental or missing?</summary><p>C and C++ are experimental. Rust can't be proven on Windows itself; use WSL. Loop invariants and rules that always hold for a type are not there yet. <a href={url("/docs/language-support/")}>What works where</a></p></details>
+      <details><summary>Is it safe to run on any code?</summary><p>No. holdsup runs the code it checks. Check code you don't trust in a container, without secrets.</p></details>
+    </div>
+  </div></section>
+</Base>
+
+<style>
+  .hero{position:relative;isolation:isolate;display:flex;align-items:center;min-height:clamp(38rem,calc(100vh - 8rem),52rem);overflow:hidden}
+  h1{font-size:clamp(4.6rem,11.5vw,10.5rem);line-height:.92}
+  .hollow{display:block;color:transparent;-webkit-text-stroke:2px var(--ink);font-size:.62em;line-height:1.05}
+  h1 small{display:inline-block;color:var(--yellow);font-size:.3em;line-height:1.02;vertical-align:.12em;margin-left:.05em}
+  .hero .lead{color:var(--ink);max-width:27ch;margin-top:1.5rem}
+  .hero .note{margin-top:1.25rem;font-size:.9rem}
+  .hero .actions{margin-top:1.6rem}
+  @media (max-width:56rem){.hero{display:block;min-height:0;padding:2.5rem 0 22rem}}
+
+  .strip{border-block:1px solid var(--line);padding:1.1rem 1.25rem;text-align:center;color:var(--soft)}
+  .strip p{max-width:none;margin:.3rem 0;font:600 .9rem var(--body)}
+  .strip span{display:inline-flex;flex-wrap:wrap;justify-content:center;gap:.2rem 1.4rem;margin-left:1.2rem;vertical-align:middle}
+  .strip a{color:var(--soft);text-decoration:none;transition:color .15s}
+  .strip a:hover{color:var(--yellow)}
+  .strip .b{font:400 1.35rem var(--poster);color:var(--ink);letter-spacing:.04em;text-transform:uppercase}
+  .strip .i{font:400 1rem var(--poster);letter-spacing:.05em;text-transform:uppercase}
+  .cards{margin-top:3.5rem}
+  .flow{list-style:none;padding:0;margin:2rem 0 0;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 0;font:600 .86rem var(--mono)}
+  .flow li{display:flex;align-items:center;border:1px solid var(--line);background:var(--sheet);border-radius:7px;padding:.55rem .8rem}
+  .flow li+li{margin-left:2.4rem;position:relative}
+  .flow li+li::before{content:"";position:absolute;right:100%;width:2.4rem;top:50%;border-top:2px dashed #4a4a55}
+  .flow .stop{border-color:var(--no);color:var(--no);box-shadow:0 0 30px -10px var(--no)}
+  .flow .safe{color:var(--green)}
+  @media (max-width:40rem){.flow li+li{margin-left:1.2rem}.flow li+li::before{width:1.2rem}}
+  .install :global(.seg){margin-top:0}
+</style>

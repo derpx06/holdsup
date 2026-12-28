@@ -1,0 +1,22 @@
+---
+import { Code } from "astro:components";
+import Base from "../layouts/Base.astro";
+import { LANGUAGES, slug, repoFile, REPO } from "../lib/site";
+---
+<Base title="Examples" description="A contract and the code it checks, in 21 languages.">
+  <div class="docs">
+    <nav class="side" aria-label="Languages">{LANGUAGES.map(([name]) => <a href={`#${slug(name)}`}>{name}</a>)}</nav>
+    <div class="prose">
+      <h1>The same promise, in every language</h1>
+      <p class="lead">Each example checks a small discount function. JavaScript works like TypeScript, and C++ like C. These are the files from the <a href={`${REPO}/tree/main/examples`}>repository</a>.</p>
+      {LANGUAGES.map(([name, lang, source, proof, proven]) => (
+        <article id={slug(name)}>
+          <h2>{name}</h2>
+          <p class="note">{proven ? "Can be proven." : "Tested on many inputs, not proven."}</p>
+          <figure><figcaption>{proof.split("/").pop()}</figcaption><Code code={repoFile(`examples/${proof}`).trimEnd()} lang={lang as any} theme="github-dark" /></figure>
+          <details><summary>The code it checks, {source.split("/").pop()}</summary><Code code={repoFile(`examples/${source}`).trimEnd()} lang={lang as any} theme="github-dark" /></details>
+        </article>
+      ))}
+    </div>
+  </div>
+</Base>

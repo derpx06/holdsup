@@ -1,0 +1,5 @@
+---
+// One line of code with its margin mark. `bare` leaves the mark out, for the second line of a rule.
+const { state, mark, bare = false } = Astro.props;
+---
+<div class:list={["ln", state && `${state}-l`]} data-mark={mark}><i>{!bare && (state === "ok" ? "✓" : state === "no" ? "✗" : "")}</i><span><slot /></span></div>

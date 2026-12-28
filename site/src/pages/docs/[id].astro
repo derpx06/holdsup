@@ -1,0 +1,29 @@
+---
+import { render } from "astro:content";
+import Base from "../../layouts/Base.astro";
+import { docs, html } from "../../lib/docs";
+import { url, REPO } from "../../lib/site";
+
+export async function getStaticPaths() {
+  return (await docs()).map((d) => ({ params: { id: d.id }, props: d }));
+}
+const { id, title, entry } = Astro.props;
+const { headings } = await render(entry);
+const list = await docs();
+---
+<Base title={title}>
+  <div class="docs">
+    <nav class="side" aria-label="Documents">
+      {list.map((d) => (
+        <>
+          <a href={url(`/docs/${d.id}/`)} aria-current={d.id === id ? "page" : undefined}>{d.title}</a>
+          {d.id === id && headings.filter((h) => h.depth === 2).map((h) => <a class="sub" href={`#${h.slug}`}>{h.text}</a>)}
+        </>
+      ))}
+    </nav>
+    <article class="prose">
+      <Fragment set:html={await html(entry)} />
+      <p class="note"><a href={`${REPO}/blob/main/${entry.filePath!.replace(/^\.\.\//, "")}`}>This page on GitHub</a></p>
+    </article>
+  </div>
+</Base>
