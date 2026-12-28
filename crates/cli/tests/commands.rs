@@ -268,7 +268,7 @@ fn a_solver_is_only_needed_for_proofs() {
 }
 
 #[test]
-fn the_mcp_server_offers_three_tools_and_no_approval() {
+fn the_mcp_server_offers_four_tools_and_no_approval() {
     let d = project("mcp");
     let mut p = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let call = |id: u32, name: &str, args: Json| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}}).to_string();
@@ -293,7 +293,7 @@ fn the_mcp_server_offers_three_tools_and_no_approval() {
     assert_eq!(all.len(), 11);
     assert_eq!(get(1)["result"]["protocolVersion"], "2025-03-26");
     let names: Vec<&str> = get(2)["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["check", "explain", "strength"]);
+    assert_eq!(names, ["check", "explain", "review", "strength"]);
     let check: Json = serde_json::from_str(get(3)["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(get(3)["result"]["isError"] == false && check["exit"] == 1, "{check}");
     for id in 4..=8 {

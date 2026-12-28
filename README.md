@@ -180,6 +180,8 @@ An agent that is asked to make a check pass can also weaken the check. holdsup i
 - **`holdsup gate --base main`** compares a change with the contracts approved in `main`. It stops a change that deletes a contract,
   narrows its inputs, loosens a rule, lowers a limit, points it at another function or edits its own lock. The solver decides whether a
   new rule is weaker, and shows a case that slips through.
+- **`holdsup review`** shows each rule and range next to what your code really returns, so that you can spot a rule that says the wrong thing. A rule that
+  only says `result <= price` is proven also for a discount that returns `-1000`.
 - **`holdsup strength`** plants small bugs and shows the ones your contract would miss:
 
   ```text
@@ -204,6 +206,7 @@ The packages for npm and Python bring the engine along. For the other languages,
 ```text
 holdsup check [PATH...]     check contracts. --changed for only what your edits affect
 holdsup explain ID          what a result means, and what to do about it
+holdsup review [PATH...]    show what each contract allows and what the code then does
 holdsup strength [PATH...]  find contracts that are too weak
 holdsup lock                record approved contracts
 holdsup gate --base REF     check a proposed change

@@ -9,6 +9,11 @@ A new version can turn a `PROVEN` into an `UNKNOWN`, when holdsup turns out to h
 The first version: contracts in files of their own, for 23 languages. Eight of them can be proven. `check`, `explain`, `strength`, `lock`, `gate`, `replay`, `init`,
 `doctor` and `mcp`, a library for the usual test tools of each language, and a skill for AI agents.
 
+### Added
+
+- `holdsup review`, also as a tool over MCP: what each contract allows and what the code then returns, so that a person can see a rule that says the
+  wrong thing. Python, TypeScript, JavaScript and Go.
+
 ### Changed since the code was first published
 
 - Go programs import `github.com/derpx06/holdsup/frontends/go`, so that `go get` works. In proof files, replace `import "holdsup"`.
