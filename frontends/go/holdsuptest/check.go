@@ -28,8 +28,8 @@ import (
 	"sync"
 	"testing"
 
-	"holdsup/holdsuptest/internal/start"
-	"holdsup/internal/script"
+	"github.com/derpx06/holdsup/frontends/go/holdsuptest/internal/start"
+	"github.com/derpx06/holdsup/frontends/go/internal/script"
 )
 
 // Accept lets rules pass that are not proven: BOUNDED, TESTED or UNKNOWN. A broken rule never passes.
@@ -276,7 +276,10 @@ func hasContract(file string) bool {
 		return false
 	}
 	f, _ := parser.ParseFile(token.NewFileSet(), file, src, parser.ImportsOnly)
-	return f != nil && slices.ContainsFunc(f.Imports, func(i *ast.ImportSpec) bool { return i.Path.Value == `"holdsup"` || i.Path.Value == "`holdsup`" })
+	return f != nil && slices.ContainsFunc(f.Imports, func(i *ast.ImportSpec) bool {
+		path, _ := strconv.Unquote(i.Path.Value)
+		return path == "github.com/derpx06/holdsup/frontends/go" || path == "holdsup"
+	})
 }
 
 // sameBuild gives the environment in which the engine sees the code that this test was built from. The engine builds the test again, to make sure.

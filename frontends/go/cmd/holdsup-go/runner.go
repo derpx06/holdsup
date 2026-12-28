@@ -11,7 +11,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"holdsup"
+	"github.com/derpx06/holdsup/frontends/go"
 )
 
 // program is what `load` tells about one package: the program built for it, and the contracts it can run.

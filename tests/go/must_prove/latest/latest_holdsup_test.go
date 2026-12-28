@@ -2,7 +2,7 @@
 
 package latest
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var c = holdsup.Inputs{"c": holdsup.Int(0, 1_000_000)}
 

@@ -2,7 +2,7 @@
 
 package discount
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(applyDiscount, holdsup.Spec{
 	Inputs: holdsup.Inputs{"price": holdsup.Int(0, 1_000_000), "off": holdsup.Int(0, 1_000_000)},

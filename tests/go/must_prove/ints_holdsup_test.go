@@ -5,7 +5,7 @@ package must
 import (
 	"math"
 
-	"holdsup"
+	"github.com/derpx06/holdsup/frontends/go"
 )
 
 var small = holdsup.Int(-1000, 1000)

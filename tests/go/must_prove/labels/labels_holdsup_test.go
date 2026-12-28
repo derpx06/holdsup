@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"holdsup"
+	"github.com/derpx06/holdsup/frontends/go"
 )
 
 var part = holdsup.Array(holdsup.Int(0, 99))

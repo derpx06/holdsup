@@ -45,14 +45,68 @@ fn a_failing_input_becomes_a_test_that_passes_once_the_code_is_fixed() {
     let d = project("tests");
     let (code, text, _) = holdsup(&d, &["check"]);
     assert_eq!(code, 1);
-    assert!(text.contains(".holdsup/repro/off-1.test.mjs") && text.contains(".holdsup/repro/off_2_test.py"), "{text}");
-    let js = ["--test", ".holdsup/repro/off-1.test.mjs"];
+    assert!(text.contains(".holdsup/repro/off-1.repro.mjs") && text.contains(".holdsup/repro/off_2_test.py"), "{text}");
+    let js = ["--test", ".holdsup/repro/off-1.repro.mjs"];
     let py = "import runpy\nfor k, f in runpy.run_path('.holdsup/repro/off_2_test.py').items():\n    if k.startswith('test_'): f()";
     let python = if cfg!(windows) { "python" } else { "python3" };
     assert!(!passes(&d, "node", &js) && !passes(&d, python, &["-c", py]));
     std::fs::write(d.join("price.ts"), "export function off(price: number, cut: number): number {\n  return Math.max(0, price - cut);\n}\n").unwrap();
     std::fs::write(d.join("price.py"), "def off(price: int, cut: int) -> int:\n    return max(0, price - cut)\n").unwrap();
     assert!(passes(&d, "node", &js) && passes(&d, python, &["-c", py]));
+}
+
+#[test]
+fn a_saved_input_is_not_picked_up_by_a_test_runner_on_its_own() {
+    let d = project("unpicked");
+    holdsup(&d, &["check"]);
+    for f in std::fs::read_dir(d.join(".holdsup/repro")).unwrap() {
+        let name = f.unwrap().file_name().into_string().unwrap();
+        // What Vitest, Jest and `node --test` take for a test by its name. pytest leaves hidden folders alone.
+        let js = [".test.", ".spec.", "-test.", "_test."].iter().any(|m| name.contains(m));
+        assert!(name.ends_with(".py") || !js, "{name}");
+    }
+}
+
+#[test]
+fn doctor_lists_the_tools_even_if_a_proof_file_is_misnamed() {
+    let d = project("doctor-misnamed");
+    std::fs::write(d.join("strength.rs"), "use holdsup::contract;\ncontract!(f, { inputs: {}, ensures: |r| {} });\n").unwrap();
+    let (code, out, err) = holdsup(&d, &["doctor", "--all"]);
+    assert!(code == 3 && out.contains("solver") && out.contains("strength.rs"), "{code} {out} {err}");
+}
+
+#[test]
+fn init_writes_the_test_file_only_once_the_library_is_there() {
+    let d = std::env::temp_dir().join(format!("holdsup-init-hook-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    // Without the library, a test file would break the project's tests.
+    std::fs::write(d.join("package.json"), r#"{"type": "module", "devDependencies": {"vitest": "5"}}"#).unwrap();
+    let (code, out, _) = holdsup(&d, &["init"]);
+    assert!(code == 0 && out.contains("npm install --save-dev holdsup") && !d.join("contracts.test.ts").exists(), "{out}");
+    std::fs::write(d.join("package.json"), r#"{"type": "module", "devDependencies": {"vitest": "5", "holdsup": "0.1.0"}}"#).unwrap();
+    let (code, out, _) = holdsup(&d, &["init"]);
+    assert!(code == 0 && out.contains("Wrote contracts.test.ts") && out.contains("price.proof.ts"), "{out}");
+    let hook = std::fs::read_to_string(d.join("contracts.test.ts")).unwrap();
+    assert_eq!(hook, "import { checkContracts } from \"holdsup/vitest\";\n\ncheckContracts(\"src\");\n");
+    std::fs::write(d.join("contracts.test.ts"), "mine").unwrap();
+    holdsup(&d, &["init"]);
+    assert_eq!(std::fs::read_to_string(d.join("contracts.test.ts")).unwrap(), "mine");
+
+    std::fs::remove_file(d.join("package.json")).unwrap();
+    std::fs::write(d.join("go.mod"), "module example.com/shop\n\ngo 1.24\n").unwrap();
+    std::fs::write(d.join("shop.go"), "// Package shop sells.\npackage shop\n").unwrap();
+    let (_, out, _) = holdsup(&d, &["init"]);
+    assert!(out.contains("go get github.com/derpx06/holdsup/frontends/go") && !d.join("contracts_test.go").exists(), "{out}");
+    // The npm command says that it came from the npm package. That doesn't make a Go project a TypeScript one.
+    let npm = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&d).env("HOLDSUP_LIBRARY", format!("typescript={}", d.display())).arg("init").output().unwrap();
+    let npm = String::from_utf8_lossy(&npm.stdout);
+    assert!(npm.contains("go get ") && !npm.contains("TypeScript"), "{npm}");
+    std::fs::write(d.join("go.mod"), "module example.com/shop\n\ngo 1.24\n\nrequire github.com/derpx06/holdsup/frontends/go v0.1.0\n").unwrap();
+    holdsup(&d, &["init"]);
+    let hook = std::fs::read_to_string(d.join("contracts_test.go")).unwrap();
+    assert!(hook.contains("package shop_test\n") && hook.contains("\"github.com/derpx06/holdsup/frontends/go/holdsuptest\""), "{hook}");
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
@@ -469,7 +523,7 @@ fn a_proof_file_with_a_wrong_name_is_an_error() {
         ("law.R", "law::contract(1)\n# holdsup::contract(fee)\n"),
         ("law2.py", "import law as holdsup_law\nprove = law.contract\nprove(1)\n"),
         ("ranges.zig", "const h = @import(\"holdsup\");\npub const money = h.int(i32, 0, 9);\n"),
-        ("contracts_test.go", "package shop\nimport \"holdsup/holdsuptest\"\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t) }\n"),
+        ("contracts_test.go", "package shop\nimport \"github.com/derpx06/holdsup/frontends/go/holdsuptest\"\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t) }\n"),
     ] {
         std::fs::write(d.join(name), text).unwrap();
         let (code, out, err) = holdsup(&d, &["check"]);
@@ -733,14 +787,54 @@ fn a_lock_does_not_depend_on_helpers() {
     }
 }
 
+const GO_LIBRARY: &str = "github.com/derpx06/holdsup/frontends/go";
+
+#[test]
+fn go_programs_import_the_library_by_its_public_name() {
+    let d = project("go-public");
+    for f in ["price.ts", "price.proof.ts", "price.py", "price_proof.py"] {
+        std::fs::remove_file(d.join(f)).unwrap();
+    }
+    let library = sys::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/go")).unwrap();
+    let write = |f: &str, text: &str| {
+        std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+        std::fs::write(d.join(f), text).unwrap()
+    };
+    write("go.mod", "module example.com/shop\n\ngo 1.24\n");
+    write("shop.go", "package shop\n\nfunc Less(n int) int { return n - 1 }\n");
+    write("less_holdsup_test.go", &format!("//go:build holdsup\n\npackage shop\n\nimport \"{GO_LIBRARY}\"\n\nvar _ = holdsup.Contract(Less, holdsup.Spec{{Inputs: holdsup.Inputs{{\"n\": holdsup.Int(0, 9)}}, Ensures: holdsup.Rules{{\"not negative\": func(result, n int) bool {{ return result >= 0 }}}}}})\n"));
+    let found = || {
+        let (code, out, err) = holdsup(&d, &["check"]);
+        assert!(code == 1 && out.contains("Less(n: 0) returned -1"), "{code} {out} {err}");
+    };
+    // With nothing about holdsup in go.mod.
+    found();
+    // A project's own copy of the library is never what contracts are read with: this one has nothing in it.
+    write("fake/go.mod", &format!("module {GO_LIBRARY}\n\ngo 1.24\n"));
+    write("fake/holdsup.go", "package holdsup\n");
+    write("go.mod", &format!("module example.com/shop\n\ngo 1.24\n\nrequire {GO_LIBRARY} v0.1.0\n\nreplace {GO_LIBRARY} => ./fake\n"));
+    found();
+    // With the library that the program has, `go test` runs the contracts, and `go mod tidy` accepts the proof file.
+    std::fs::remove_dir_all(d.join("fake")).unwrap();
+    write("go.mod", &format!("module example.com/shop\n\ngo 1.24\n\nrequire {GO_LIBRARY} v0.1.0\n\nreplace {GO_LIBRARY} => {library:?}\n"));
+    write("contracts_test.go", &format!("package shop_test\n\nimport (\n\t\"testing\"\n\n\t\"{GO_LIBRARY}/holdsuptest\"\n)\n\nfunc TestContracts(t *testing.T) {{ holdsuptest.Check(t, \"./...\") }}\n"));
+    let go = |args: &[&str]| Command::new("go").current_dir(&d).env("GOPROXY", "off").env("HOLDSUP_BIN", env!("CARGO_BIN_EXE_holdsup")).args(args).output().unwrap();
+    let tidy = go(&["mod", "tidy"]);
+    assert!(tidy.status.success(), "{tidy:?}");
+    let test = go(&["test", "./..."]);
+    let said = String::from_utf8_lossy(&test.stdout);
+    assert!(!test.status.success() && said.contains("Less(n: 0) returned -1"), "{test:?}");
+    found();
+}
+
 #[test]
 fn a_lock_does_not_depend_on_the_system() {
     let d = project("system");
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../frontends/go");
     let write = |f: &str, text: String| std::fs::write(d.join(f), text).unwrap();
-    write("go.mod", format!("module example.com/half\n\ngo 1.22\n\nrequire holdsup v0.0.0\n\nreplace holdsup => {:?}\n", sys::real(&library).unwrap()));
+    write("go.mod", format!("module example.com/half\n\ngo 1.22\n\nrequire github.com/derpx06/holdsup/frontends/go v0.1.0\n\nreplace github.com/derpx06/holdsup/frontends/go => {:?}\n", sys::real(&library).unwrap()));
     write("half.go", "package half\n\nfunc Half(n int) int { return n / 2 }\n".into());
-    write("half_holdsup_test.go", "package half\n\nimport \"holdsup\"\n\nvar _ = holdsup.Contract(Half, holdsup.Spec{Inputs: holdsup.Inputs{\"n\": holdsup.Int(0, 9)}, Ensures: holdsup.Rules{\"smaller\": func(result, n int) bool { return result <= n }}})\n".into());
+    write("half_holdsup_test.go", "package half\n\nimport \"github.com/derpx06/holdsup/frontends/go\"\n\nvar _ = holdsup.Contract(Half, holdsup.Spec{Inputs: holdsup.Inputs{\"n\": holdsup.Int(0, 9)}, Ensures: holdsup.Rules{\"smaller\": func(result, n int) bool { return result <= n }}})\n".into());
     for f in ["price.proof.ts", "price_proof.py"] {
         std::fs::remove_file(d.join(f)).unwrap();
     }

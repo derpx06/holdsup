@@ -130,6 +130,9 @@ impl Language {
         if dir.is_dir() {
             return Ok(());
         }
+        if self.dir == "typescript" {
+            return Err("TypeScript and JavaScript are checked by the npm package. In your project, run `npm install --save-dev holdsup`, then `npx holdsup check`".into());
+        }
         Err(format!("there is no {} here ({}). Install all of holdsup, or run it through the library for {0}, which sets HOLDSUP_LIBRARY", self.name, dir.display()))
     }
 
@@ -399,7 +402,8 @@ fn any_contract(text: &str, dir: &str, indented: bool) -> bool {
         let comment = ["//", "/*", "*", "--", "%"].iter().any(|c| l.starts_with(c)) || l.starts_with('#') && !l.starts_with("#include");
         let gets = ["import", "from ", "use ", "using ", "require", "include", "library(", "open ", "extern crate ", "alias ", "holdsup.proofs"].iter().any(|w| l.contains(w));
         // `h "holdsup"` in the list of imports of a Go file.
-        !comment && l.contains("holdsup") && (gets || l.trim_end().strip_suffix("\"holdsup\"").is_some_and(|b| b.trim_end().chars().all(|c| is_word(c) || c == '.')))
+        let named = ["\"holdsup\"", "\"github.com/derpx06/holdsup/frontends/go\""];
+        !comment && l.contains("holdsup") && (gets || named.iter().any(|n| l.trim_end().strip_suffix(n).is_some_and(|b| b.trim_end().chars().all(|c| is_word(c) || c == '.'))))
     };
     // Whole imports, which can have several lines, and the names in them.
     let lines: Vec<&str> = text.lines().collect();
@@ -639,6 +643,7 @@ mod tests {
             ("python", "import holdsup\nprove = holdsup . contract\nprove (f, inputs={})"),
             ("typescript", "import * as h from \"holdsup\";\nh. contract (f, {});"),
             ("go", "import \"holdsup\"\nvar _ = holdsup . Contract (f)"),
+            ("go", "import (\n\t\"github.com/derpx06/holdsup/frontends/go\"\n)\nvar _ = holdsup . Contract (f)"),
             ("php", "require 'holdsup.php';\n\\Holdsup \\ contract ('f');"),
             ("perl", "use Holdsup;\ncontract  \\&f, inputs => [];"),
             ("ruby", "require 'holdsup'\nHoldsup :: contract (method(:f))"),

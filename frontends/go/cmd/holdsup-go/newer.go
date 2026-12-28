@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"holdsup/internal/script"
+	"github.com/derpx06/holdsup/frontends/go/internal/script"
 )
 
 // A go.mod can ask for a newer Go than the installed one, and then Go gets that by itself. But this program was built by the installed one,

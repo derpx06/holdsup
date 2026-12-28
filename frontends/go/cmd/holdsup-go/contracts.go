@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"holdsup"
+	"github.com/derpx06/holdsup/frontends/go"
 )
 
 // mistake is the panic for a contract that is written wrongly.

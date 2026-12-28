@@ -18,6 +18,9 @@ engine() {
   [ -z "$exe" ] || cp .tools/bin/*.dll "$1/bin/"
   cp packaging/Z3-LICENSE.txt "$1/bin/Z3-LICENSE.txt"
   python3 scripts/licenses.py "$target" > "$1/bin/RUST-LICENSES.txt"
+  # The other languages' own files, so that this one command checks them all. TypeScript's comes with its npm package.
+  git ls-files --cached --others --exclude-standard -- frontends ':!frontends/typescript' > "$work/engine-files"
+  tar -cf - -T "$work/engine-files" | tar -xf - -C "$1"
 }
 
 mkdir "$work/python"
@@ -34,7 +37,7 @@ engine "$work/npm"
 version=$(node -p 'require("./frontends/typescript/package.json").version')
 cpu=${name##*-}
 case $name in macos-*) os=darwin ;; windows-*) os=win32 ;; *) os=${name%-*} ;; esac  # as Node names them
-printf '{"name": "@holdsup/%s", "version": "%s", "description": "The engine of holdsup for %s", "license": "Apache-2.0 AND MIT", "repository": {"type": "git", "url": "git+https://github.com/derpx06/holdsup.git"}, "os": ["%s"], "cpu": ["%s"], "files": ["holdsup%s", "bin"]}\n' \
+printf '{"name": "@holdsup/%s", "version": "%s", "description": "The engine of holdsup for %s", "license": "Apache-2.0 AND MIT", "repository": {"type": "git", "url": "git+https://github.com/derpx06/holdsup.git"}, "os": ["%s"], "cpu": ["%s"], "files": ["holdsup%s", "bin", "frontends"]}\n' \
   "$os-$cpu" "$version" "$os-$cpu" "$os" "$cpu" "$exe" > "$work/npm/package.json"
 cp LICENSE "$work/npm/"
 npm pack --silent --pack-destination dist "$work/npm"

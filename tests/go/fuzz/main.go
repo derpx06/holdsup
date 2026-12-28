@@ -1583,7 +1583,7 @@ func main() {
 		lang = strings.TrimPrefix(version.Lang(runtime.Version()), "go")
 	}
 	var proofs strings.Builder
-	proofs.WriteString("//go:build holdsup\n\npackage fuzz\n\nimport (\n\t\"holdsup\"\n\t\"errors\"\n\t\"fmt\"\n\t\"math\"\n\t\"math/bits\"\n\t\"cmp\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n\t\"unicode\"\n\t\"unicode/utf8\"\n)\n\nvar _, _, _, _ = strconv.Itoa, strings.Index, unicode.IsSpace, utf8.ValidString\nvar _, _, _, _ = math.Pi, errors.New, fmt.Errorf, bits.Len\nvar _, _ = cmp.Less[int], slices.Max[[]int]\n")
+	proofs.WriteString("//go:build holdsup\n\npackage fuzz\n\nimport (\n\t\"github.com/derpx06/holdsup/frontends/go\"\n\t\"errors\"\n\t\"fmt\"\n\t\"math\"\n\t\"math/bits\"\n\t\"cmp\"\n\t\"slices\"\n\t\"strconv\"\n\t\"strings\"\n\t\"unicode\"\n\t\"unicode/utf8\"\n)\n\nvar _, _, _, _ = strconv.Itoa, strings.Index, unicode.IsSpace, utf8.ValidString\nvar _, _, _, _ = math.Pi, errors.New, fmt.Errorf, bits.Len\nvar _, _ = cmp.Less[int], slices.Max[[]int]\n")
 	var code strings.Builder
 	if latest {
 		code.WriteString(prelude + slicesPrelude + textsPrelude)

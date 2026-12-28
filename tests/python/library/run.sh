@@ -93,6 +93,32 @@ for c in "$bin/holdsup" "$bin/python -m holdsup"; do
   case $code-$out in 1-*BROKEN*) echo "ok: the command \`$c\`" ;; *) echo "WRONG: $c: $code $out"; exit 1 ;; esac
 done
 
+# As somebody new would: `doctor` is content, `init` writes the test file, and the tests run the contracts.
+mkdir new
+(
+  cd new
+  printf '[project]\nname = "new"\nversion = "1"\ndependencies = ["holdsup", "pytest"]\n' > pyproject.toml
+  out=$("$dir/$bin/holdsup" init 2>&1) || { echo "WRONG: init: $out"; exit 1; }
+  printf 'def off(price: int, cut: int) -> int:\n    return price - cut\n' > shop.py
+  printf 'from holdsup import contract, ints\nfrom shop import off\n\ncontract(off, inputs={"price": ints(0, 9), "cut": ints(0, 9)}, ensures={"never negative": lambda result: result >= 0})\n' > shop_proof.py
+  code=0; out=$(PYTHONPATH= "$python" -m pytest -q -p no:cacheprovider test_contracts.py 2>&1) || code=$?
+  case $code-$out in 1-*BROKEN*) echo "ok: a new project, with the test file that init wrote" ;; *) echo "WRONG: a new project: $code $out"; exit 1 ;; esac
+  out=$("$dir/$bin/holdsup" doctor 2>&1) || true
+  case $out in *Ready.*) echo "ok: doctor is content" ;; *) echo "WRONG: doctor: $out"; exit 1 ;; esac
+)
+# The package checks other languages, too, without anything else from holdsup.
+if command -v go > /dev/null; then
+  mkdir other
+  (
+    cd other
+    printf 'module example.com/shop\n\ngo 1.24\n' > go.mod
+    printf 'package shop\n\nfunc Off(price, cut int) int { return price - cut }\n' > shop.go
+    printf '//go:build holdsup\n\npackage shop\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar _ = holdsup.Contract(Off, holdsup.Spec{Inputs: holdsup.Inputs{"price": holdsup.Int(0, 9), "cut": holdsup.Int(0, 9)}, Ensures: holdsup.Rules{"never negative": func(result, price, cut int) bool { return result >= 0 }}})\n' > shop_holdsup_test.go
+    code=0; out=$("$dir/$bin/holdsup" check 2>&1) || code=$?
+    case $code-$out in 1-*BROKEN*) echo "ok: a Go project, with nothing but this package" ;; *) echo "WRONG: a Go project: $code $out"; exit 1 ;; esac
+  )
+fi
+
 # Without the engine, the command must not find itself on PATH and start itself for ever.
 rm -r "$site/holdsup/_engine"
 command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }  # for macOS

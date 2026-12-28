@@ -33,6 +33,8 @@ const SKILL: &[(&str, &str)] = &[
     ("references/typescript.md", include_str!("../../../integrations/skills/holdsup/references/typescript.md")),
     ("references/zig.md", include_str!("../../../integrations/skills/holdsup/references/zig.md")),
 ];
+/// What Go programs import.
+const GO: &str = "github.com/derpx06/holdsup/frontends/go";
 const WORKFLOW: &str = include_str!("../../../integrations/github-action/holdsup.yml");
 
 pub struct Check {
@@ -99,7 +101,11 @@ pub fn doctor(root: &Path, all: bool) -> Result<Vec<Check>, String> {
         one("solver", true, smt::solve::Solver::version(&langs::z3())),
         one("git, for gate and --changed", false, version("git", &["--version"])),
     ];
-    let used: Vec<&str> = langs::find(root, &[], None)?.iter().map(|f| f.0.dir).collect();
+    let found = langs::find(root, &[], None);
+    if let Err(e) = &found {
+        out.push(one("this project's proof files", true, Err(e.clone())));
+    }
+    let used: Vec<&str> = found.unwrap_or_default().iter().map(|f| f.0.dir).collect();
     for l in LANGUAGES.iter().filter(|l| all || used.contains(&l.dir)) {
         for (program, args) in tools(l.dir) {
             let own = ["bin", ".tools/cbmc/usr/bin", ".tools/kani/bin"].iter().find_map(|d| sys::in_folder(&home.join(d), program));
@@ -112,6 +118,70 @@ pub fn doctor(root: &Path, all: bool) -> Result<Vec<Check>, String> {
         }
     }
     Ok(out)
+}
+
+/// The test file that runs a project's contracts.
+struct Hook {
+    file: String,
+    text: String,
+    run: &'static str,
+    install: &'static str,
+    /// Whether the project has the library that the file imports.
+    ready: bool,
+}
+
+/// `None` for a language whose test file the user writes, as its page in the skill shows.
+fn hook(root: &Path, dir: &str, library: &str) -> Option<Hook> {
+    let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
+    let code = if root.join("src").is_dir() { "src" } else { "." };
+    let hook = |file: &str, text: String, run, install, ready| Some(Hook { file: file.into(), text, run, install, ready });
+    match dir {
+        "typescript" => {
+            let package: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
+            let has = |name: &str| ["dependencies", "devDependencies"].iter().any(|k| !package[k][name].is_null());
+            let import = |from: &str| format!("import {{ checkContracts }} from \"holdsup/{from}\";\n\ncheckContracts(\"{code}\");\n");
+            let (file, text, run) = if has("vitest") {
+                ("contracts.test.ts", import("vitest"), "npx vitest run")
+            } else if has("jest") {
+                // Jest's own way of loading files is `require`, which a package of modules only allows in a .cjs file.
+                let file = if package["type"] == "module" { "contracts.test.cjs" } else { "contracts.test.js" };
+                (file, format!("const {{ checkContracts }} = require(\"holdsup/jest\");\n\ncheckContracts(\"{code}\");\n"), "npx jest")
+            } else {
+                ("contracts.test.mjs", import("node"), "node --test")
+            };
+            hook(file, text, run, "npm install --save-dev holdsup", has("holdsup"))
+        }
+        "python" => {
+            let manifests = ["pyproject.toml", "setup.py", "requirements.txt", "requirements-dev.txt"].map(read).concat();
+            // Installed in a folder of the project, such as its .venv, or named as something that it needs.
+            let ready = manifests.contains("holdsup") || library.strip_prefix("python=").is_some_and(|p| Path::new(p).starts_with(root));
+            let (text, run) = if manifests.contains("pytest") {
+                (format!("from holdsup.testing import check_contracts\n\ntest_contracts = check_contracts(\"{code}\")\n"), "pytest")
+            } else {
+                (format!("from holdsup.testing import ContractTests\n\n\nclass TestContracts(ContractTests):\n    paths = [\"{code}\"]\n"), "python -m unittest")
+            };
+            hook("test_contracts.py", text, run, "pip install holdsup", ready)
+        }
+        "go" => {
+            // The package of the folder, so that the test file can stand next to its code.
+            let package = std::fs::read_dir(root).ok().and_then(|d| {
+                let mut files: Vec<_> = d.filter_map(|f| f.ok()?.file_name().into_string().ok()).filter(|f| f.ends_with(".go") && !f.ends_with("_test.go")).collect();
+                files.sort();
+                files.iter().find_map(|f| read(f).lines().find_map(|l| l.strip_prefix("package ")?.split_whitespace().next().map(str::to_owned)))
+            });
+            let package = package.map_or("contracts_test".into(), |p| format!("{p}_test"));
+            let text = format!("package {package}\n\nimport (\n\t\"testing\"\n\n\t\"{GO}/holdsuptest\"\n)\n\nfunc TestContracts(t *testing.T) {{ holdsuptest.Check(t, \"./...\") }}\n");
+            hook("contracts_test.go", text, "go test ./...", "go get github.com/derpx06/holdsup/frontends/go", read("go.mod").contains(GO))
+        }
+        "rust" => hook(
+            "tests/contracts.rs",
+            "#[test]\nfn contracts() {\n    holdsup::check(\"src\", &[]);\n}\n".into(),
+            "cargo test",
+            "cargo add --dev holdsup && cargo add --optional holdsup",
+            read("Cargo.toml").contains("holdsup"),
+        ),
+        _ => None,
+    }
 }
 
 /// What marks a project of each language, and what a first proof file looks like.
@@ -172,7 +242,12 @@ pub fn init(root: &Path, ci: bool, agents: bool) -> Result<String, String> {
             Err(e) => return Err(format!("can't write {path}: {e}")),
         }
     }
-    let found: Vec<_> = STARTS.iter().filter(|s| s.0.iter().any(|m| root.join(m).is_file())).collect();
+    let library = std::env::var("HOLDSUP_LIBRARY").unwrap_or_default();
+    // A project is of a language if it has a file that says so. Without any, it is the language whose package started holdsup.
+    let mut found: Vec<_> = STARTS.iter().filter(|s| s.0.iter().any(|m| root.join(m).is_file())).collect();
+    if found.is_empty() {
+        found = STARTS.iter().filter(|s| library.starts_with(&format!("{}=", s.1))).collect();
+    }
     if found.is_empty() {
         out += "\nNo language found here. holdsup looks for files such as package.json, pyproject.toml or go.mod.\n";
     }
@@ -182,7 +257,25 @@ pub fn init(root: &Path, ci: bool, agents: bool) -> Result<String, String> {
         if !file.is_empty() {
             out += &format!("For a function `applyDiscount` that could be {file}:\n\n{start}\n");
         }
-        out += &format!("More examples: {}\n", langs::home().join("examples").join(dir).display());
+        let examples = langs::home().join("examples").join(dir);
+        let examples = if examples.is_dir() { examples.display().to_string() } else { format!("https://github.com/derpx06/holdsup/tree/main/examples/{dir}") };
+        out += &format!("More examples: {examples}\n");
+        let Some(h) = hook(root, dir, &library) else { continue };
+        if !h.ready {
+            // A test file that imports what isn't there would break the project's tests.
+            out += &format!("\nTo run the contracts with your tests, first: {}\nThen run `holdsup init` again, and it writes {}.\n", h.install, h.file);
+            continue;
+        }
+        let full = root.join(&h.file);
+        std::fs::create_dir_all(full.parent().expect("inside the project")).map_err(|e| e.to_string())?;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&full) {
+            Ok(mut f) => {
+                f.write_all(h.text.as_bytes()).map_err(|e| format!("can't write {}: {e}", h.file))?;
+                out += &format!("\nWrote {}. Now `{}` checks every contract.\n", h.file, h.run);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("can't write {}: {e}", h.file)),
+        }
     }
     Ok(out + "\nThen run `holdsup check`. `holdsup doctor` tells you if a tool is missing.\n")
 }

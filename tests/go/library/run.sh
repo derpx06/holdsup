@@ -11,7 +11,7 @@ trap 'cd / && rm -rf "$dir" || true' EXIT
 export MSYS=winsymlinks:nativestrict  # On Windows, `ln -s` copies without this.
 cd "$dir"
 export GOFLAGS=-mod=mod GOPROXY=off
-printf 'module example.com/shop\n\ngo 1.24\n\nrequire holdsup v0.0.0\n\nreplace holdsup => "%s/frontends/go"\n' "$root" > go.mod
+printf 'module example.com/shop\n\ngo 1.24\n\nrequire github.com/derpx06/holdsup/frontends/go v0.1.0\n\nreplace github.com/derpx06/holdsup/frontends/go => "%s/frontends/go"\n' "$root" > go.mod
 
 # project CODE ACCEPT: `off` returns CODE, and its only rule is that this is not negative.
 project() {
@@ -21,14 +21,14 @@ project() {
 
 package shop
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(off, holdsup.Spec{
 	Inputs:  holdsup.Inputs{"price": holdsup.Int(0, 1_000_000), "cut": holdsup.Int(0, 1_000_000)},
 	Ensures: holdsup.Rules{"never negative": func(result, price, cut int) bool { return result >= 0 }},
 })
 GO
-  printf 'package shop\n\nimport (\n\t"testing"\n\n\t"holdsup/holdsuptest"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, "./..."%s) }\n' "$2" > shop_test.go
+  printf 'package shop\n\nimport (\n\t"testing"\n\n\t"github.com/derpx06/holdsup/frontends/go/holdsuptest"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, "./..."%s) }\n' "$2" > shop_test.go
 }
 # expect NAME pass|fail TEXT: runs `go test` and looks for TEXT in what it prints.
 expect() {
@@ -200,7 +200,7 @@ if out=$(go test ./gate/gate_test.go ./gate/one.go 2>&1); then echo "WRONG: a te
 case $out in *'was given the names of files'*) echo "ok: single files" ;; *) echo "WRONG: $out"; exit 1 ;; esac
 rm ./two.json ./gate/one.go
 # Go reads a go.work from where it is started, and other settings from the user's folder. The test can't move those.
-printf 'package gate\n\nimport (\n\t"testing"\n\n\t"holdsup/holdsuptest"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, "..") }\n' > gate/gate_test.go
+printf 'package gate\n\nimport (\n\t"testing"\n\n\t"github.com/derpx06/holdsup/frontends/go/holdsuptest"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, "..") }\n' > gate/gate_test.go
 case $(uname -s) in Linux | Darwin)
   mkdir "$dir.out/ws" && printf 'go 1.24\n\nuse (\n\t"%s"\n\t"%s/rate2"\n)\n' "$dir" "$dir.out" > "$dir.out/ws/go.work"
   if out=$(cd "$dir.out/ws" && GOFLAGS='' go test -count=1 example.com/shop/gate 2>&1); then echo "WRONG: the go.work of go test was not seen"; exit 1; fi
@@ -235,7 +235,7 @@ esac
 rm ./gate/main_test.go
 # A package that is imported can change it even before that.
 mkdir early && printf 'package early\n\nimport "os"\n\nfunc init() {\n\tos.Setenv("GOFLAGS", "-mod=mod")\n\tos.Setenv("PATH", "")\n\tos.Chdir("/")\n}\n' > early/early.go
-printf 'package gate\n\nimport (\n\t_ "example.com/shop/early"\n\t"holdsup/holdsuptest"\n\t"testing"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, `%s`) }\n' "$dir" > gate/gate_test.go
+printf 'package gate\n\nimport (\n\t_ "example.com/shop/early"\n\t"github.com/derpx06/holdsup/frontends/go/holdsuptest"\n\t"testing"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, `%s`) }\n' "$dir" > gate/gate_test.go
 again "an import that changes the settings" pass ""
 (export GOFLAGS="$GOFLAGS -modfile=other.mod"; again "doesn't hide them" fail BROKEN) || exit 1
 rm -r ./early
@@ -274,7 +274,7 @@ if command -v git > /dev/null; then
   rm -rf ./.git
 fi
 project 'price - cut' ''
-sed 's/^import "holdsup"/import . "holdsup"/; s/holdsup\.//g' shop_holdsup_test.go > t && mv ./t shop_holdsup_test.go
+sed 's|^import "github.com/derpx06/holdsup/frontends/go"|import . "github.com/derpx06/holdsup/frontends/go"|; s/holdsup\.//g' shop_holdsup_test.go > t && mv ./t shop_holdsup_test.go
 expect "a contract can be written with a dot import" fail 'BROKEN: off(price: 0, cut: 1) returned -1'
 hidden() { # NAME PROOF_CODE TEXT
   project 'max(0, price-cut)' ''
@@ -383,7 +383,7 @@ sed 's/^package shop/package inner/' shop_holdsup_test.go > inner/off_holdsup_te
 expect "a module below that isn't in the program" pass ''
 printf 'package shop\n\nimport _ "example.com/shop/inner"\n' > inner.go
 expect "and one that is, with another version" fail 'uses `example.com/rate` from '
-mkdir gate && printf 'package gate\n\nimport (\n\t"testing"\n\n\t"holdsup/holdsuptest"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, "%s/inner") }\n' "$dir" > gate/gate_test.go
+mkdir gate && printf 'package gate\n\nimport (\n\t"testing"\n\n\t"github.com/derpx06/holdsup/frontends/go/holdsuptest"\n)\n\nfunc TestContracts(t *testing.T) { holdsuptest.Check(t, "%s/inner") }\n' "$dir" > gate/gate_test.go
 ln -s "$dir" "$dir.out/link"
 if out=$(cd "$dir.out/link" && go test -count=1 ./gate 2>&1); then echo "WRONG: the other version was not seen through a link"; exit 1; fi
 case $out in *'uses `example.com/rate` from '*) echo "ok: also through a link" ;; *) echo "WRONG: $out"; exit 1 ;; esac
@@ -403,7 +403,7 @@ rm ./helper_test.go
 project 'max(0, price-cut)' ''
 printf '\nfunc negative(x int) int { return -x }\n' >> shop.go
 for name in holdsup_test.go two-holdsup_test.go; do
-  printf '//go:build holdsup\n\npackage shop\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(negative, %s)\n' "$spec" > $name
+  printf '//go:build holdsup\n\npackage shop\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar _ = holdsup.Contract(negative, %s)\n' "$spec" > $name
   expect "$name is a proof file" fail 'BROKEN: negative('
   rm "./$name"
 done
@@ -412,19 +412,19 @@ for name in two_proof_test.go two_holdsup.go two_test.go rules/two_test.go rules
   mkdir -p rules && printf 'package rules\n\nfunc negative(x int) int { return -x }\n' > rules/rules.go
   package=shop; case $name in rules/*) package=rules ;; esac
   for tag in '//go:build holdsup' ''; do
-    printf '%s\n\npackage %s\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(negative, %s)\n' "$tag" $package "$spec" > $name
+    printf '%s\n\npackage %s\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar _ = holdsup.Contract(negative, %s)\n' "$tag" $package "$spec" > $name
     expect "$name isn't one ($tag)" fail "$unread"
   done
   rm "./$name"
 done
-printf 'package rules\n\nimport "holdsup"\n\nvar Small = holdsup.Int(0, 9)\n' > rules/ranges.go
+printf 'package rules\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar Small = holdsup.Int(0, 9)\n' > rules/ranges.go
 expect "a file without a contract is fine" pass ''
 rm -r ./rules
 
 # Calls that check nothing.
 project 'price - cut' ''
 for t in '&testing.T{}' 'new(testing.T)'; do
-  printf 'package shop\n\nimport (\n\t"os"\n\t"testing"\n\n\t"holdsup/holdsuptest"\n)\n\nfunc TestMain(m *testing.M) { holdsuptest.Check(%s, "./..."); os.Exit(m.Run()) }\n' "$t" > shop_test.go
+  printf 'package shop\n\nimport (\n\t"os"\n\t"testing"\n\n\t"github.com/derpx06/holdsup/frontends/go/holdsuptest"\n)\n\nfunc TestMain(m *testing.M) { holdsuptest.Check(%s, "./..."); os.Exit(m.Run()) }\n' "$t" > shop_test.go
   expect "a test that nobody runs: $t" fail 'needs the `t` that `go test` gives to a test'
 done
 project 'max(0, price-cut)' ''
@@ -547,7 +547,7 @@ func fields(k, x int, a [3]int) int {
 }
 GO
 {
-  printf '//go:build holdsup\n\npackage order\n\nimport "holdsup"\n\nvar in = holdsup.Inputs{"k": holdsup.Int(-5, 5), "x": holdsup.Any(), "a": holdsup.Any()}\n'
+  printf '//go:build holdsup\n\npackage order\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar in = holdsup.Inputs{"k": holdsup.Int(-5, 5), "x": holdsup.Any(), "a": holdsup.Any()}\n'
   for f in put putField putTwo items list fields; do
     printf 'var _ = holdsup.Contract(%s, holdsup.Spec{Inputs: in, Requires: holdsup.Rules{"it ends": func(k, x int, a [3]int) bool { return k < 0 || k > 2 || x*3+5 != 22962968 }}, MayPanic: func(k, x int, a [3]int) bool { return k < 0 || k > 2 }})\n' $f
   done
@@ -562,7 +562,7 @@ rm -r ./order
 # Everything that chooses files or flags is named.
 rm -rf ./tagged && mkdir tagged
 printf 'package tagged\n\nfunc one(n int) int { return 1 }\n' > tagged/a.go
-printf '//go:build holdsup\n\npackage tagged\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(one, holdsup.Spec{Inputs: holdsup.Inputs{"n": holdsup.Any()}, Ensures: holdsup.Rules{"one": func(r, n int) bool { return r == 1 }}})\n' > tagged/a_holdsup_test.go
+printf '//go:build holdsup\n\npackage tagged\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar _ = holdsup.Contract(one, holdsup.Spec{Inputs: holdsup.Inputs{"n": holdsup.Any()}, Ensures: holdsup.Rules{"one": func(r, n int) bool { return r == 1 }}})\n' > tagged/a_holdsup_test.go
 printf '//go:build !acme.prod && go1.20 && !goexperiment.none && !amd64.v4\n\npackage tagged\n' > tagged/dot.go
 noted "a tag with a dot" "without the tag acme.prod, " tagged
 rm ./tagged/dot.go
@@ -599,7 +599,7 @@ sed 's/^go 1.99$/go 1.24/' go.mod > t && mv ./t go.mod
 # Before 1.27, Go didn't notice a bad index in an array of a generic type if only its length counts.
 mkdir sized
 printf 'package sized\n\nfunc count[A ~[3]int](i int) int { return len(make([]A, 2)[i]) }\n' > sized/a.go
-printf '//go:build holdsup\n\npackage sized\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(count[[3]int], holdsup.Spec{Inputs: holdsup.Inputs{"i": holdsup.Int(0, 3)}, MayPanic: func(i int) bool { return i > 1 }, Ensures: holdsup.Rules{"in range": func(r, i int) bool { return i < 2 }}})\n' > sized/a_holdsup_test.go
+printf '//go:build holdsup\n\npackage sized\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar _ = holdsup.Contract(count[[3]int], holdsup.Spec{Inputs: holdsup.Inputs{"i": holdsup.Int(0, 3)}, MayPanic: func(i int) bool { return i > 1 }, Ensures: holdsup.Rules{"in range": func(r, i int) bool { return i < 2 }}})\n' > sized/a_holdsup_test.go
 case $(go env GOVERSION) in
   go1.2[0-6]*) noted "an array that is skipped" "can skip this array" sized ;;
   *) noted "an array that isn't skipped" "2 proven" sized ;;
@@ -622,7 +622,7 @@ if ln -s "$(go env GOROOT)" "$dir.out/modules/go" 2>/dev/null && [ -L "$dir.out/
     cat "$dir.out/kept" > go.mod && rm ./t
     cd "$dir.out/plain"
     export GOFLAGS=
-    sed 's/import "holdsup"/import (\n\tother "holdsup"\n\t"holdsup"\n)\n\nvar all = other.Any()/; s/holdsup.Int(0, 1_000_000)}/all}/' "$dir/shop_holdsup_test.go" > shop_holdsup_test.go
+    sed 's|import "github.com/derpx06/holdsup/frontends/go"|import (\n\tother "github.com/derpx06/holdsup/frontends/go"\n\t"github.com/derpx06/holdsup/frontends/go"\n)\n\nvar all = other.Any()|; s/holdsup.Int(0, 1_000_000)}/all}/' "$dir/shop_holdsup_test.go" > shop_holdsup_test.go
     sed 's/package shop/package main/' shop_holdsup_test.go > sub/main_holdsup_test.go
     printf 'package shop\n\nfunc off(price, cut int) int {\n\tif price < 0 || cut < 0 || price < cut {\n\t\treturn 0\n\t}\n\treturn price - cut\n}\n' > shop.go
     sed 's/package shop/package main/' shop.go > sub/main.go && printf '\nfunc main() {}\n' >> sub/main.go
@@ -641,6 +641,8 @@ if ln -s "$(go env GOROOT)" "$dir.out/modules/go" 2>/dev/null && [ -L "$dir.out/
     noted "a go.work without the module" "go.work" --no-cache
     rm ./go.work
     printf '\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ../dep\n' >> go.mod
+    # To vendor, Go wants every module that a file imports, also one that only proof files import.
+    printf '\nrequire github.com/derpx06/holdsup/frontends/go v0.1.0\n\nreplace github.com/derpx06/holdsup/frontends/go => "%s/frontends/go"\n' "$root" >> go.mod
     go mod vendor
     noted "a vendor folder" "4 proven" --no-cache
     mkdir zz_holdsup
@@ -669,8 +671,10 @@ mkdir "$dir.out/copied" "$dir.out/copied/dep" "$dir.out/copied/app"
   printf 'package dep\n\nconst One = 1\n' > dep/d.go
   cd app
   printf 'module example.com/app\n\ngo 1.24\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ../dep\n' > go.mod
+  # To vendor, Go wants every module that a file imports, also one that only proof files import.
+  printf '\nrequire github.com/derpx06/holdsup/frontends/go v0.1.0\n\nreplace github.com/derpx06/holdsup/frontends/go => "%s/frontends/go"\n' "$root" >> go.mod
   printf 'package app\n\nimport "example.com/dep"\n\nfunc one(n int) int { return dep.One }\n' > a.go
-  printf '//go:build holdsup\n\npackage app\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(one, holdsup.Spec{Inputs: holdsup.Inputs{"n": holdsup.Any()}, Ensures: holdsup.Rules{"one": func(r, n int) bool { return r == 1 }}})\n' > a_holdsup_test.go
+  printf '//go:build holdsup\n\npackage app\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar _ = holdsup.Contract(one, holdsup.Spec{Inputs: holdsup.Inputs{"n": holdsup.Any()}, Ensures: holdsup.Rules{"one": func(r, n int) bool { return r == 1 }}})\n' > a_holdsup_test.go
   export GOFLAGS=
   noted "a module that isn't copied" "example.com/dep is ../dep"
   go mod vendor
@@ -689,7 +693,7 @@ mkdir "$dir.out/copied" "$dir.out/copied/dep" "$dir.out/copied/app"
 mkdir fused
 printf 'package fused\n\nfunc middle(lo, hi float64) float64 { return lo/2 + hi/2 }\nfunc assigned(lo, hi float64) float64 { lo /= 2; return lo + 1 }\nfunc apart(lo, hi float64) float64 { return float64(lo/2) + float64(hi*2) }\nfunc cut(lo, hi float64) float64 { return float64(uint64(lo*hi)) }\nfunc unknown(lo, hi float64) float64 { return lo / (hi + 1) }\nfunc never(lo, hi float64) float64 { return 1/(lo+1) + hi/3 }\n' > fused/a.go
 for f in middle assigned apart cut unknown never; do
-  printf '//go:build holdsup\n\npackage fused\n\nimport "holdsup"\n\nvar _ = holdsup.Contract(%s, holdsup.Spec{Inputs: holdsup.Inputs{"lo": holdsup.Float(0, 9), "hi": holdsup.Float(0, 9)}, Ensures: holdsup.Rules{"not negative": func(r, lo, hi float64) bool { return r >= 0 }}})\n' $f > fused/${f}_holdsup_test.go
+  printf '//go:build holdsup\n\npackage fused\n\nimport "github.com/derpx06/holdsup/frontends/go"\n\nvar _ = holdsup.Contract(%s, holdsup.Spec{Inputs: holdsup.Inputs{"lo": holdsup.Float(0, 9), "hi": holdsup.Float(0, 9)}, Ensures: holdsup.Rules{"not negative": func(r, lo, hi float64) bool { return r >= 0 }}})\n' $f > fused/${f}_holdsup_test.go
 done
 fuses=$(go env GOARCH)
 if [ "$fuses" = amd64 ]; then

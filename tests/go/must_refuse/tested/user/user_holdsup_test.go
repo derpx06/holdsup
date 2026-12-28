@@ -2,7 +2,7 @@
 
 package user
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(Bill, holdsup.Spec{
 	Inputs:  holdsup.Inputs{"cents": holdsup.Int(0, 9)},

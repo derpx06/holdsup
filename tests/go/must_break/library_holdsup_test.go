@@ -3,7 +3,7 @@
 package must
 
 import (
-	"holdsup"
+	"github.com/derpx06/holdsup/frontends/go"
 	"slices"
 )
 

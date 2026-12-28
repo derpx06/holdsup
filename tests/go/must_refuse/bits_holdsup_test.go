@@ -2,7 +2,7 @@
 
 package must
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(carryTwo, holdsup.Spec{
 	Inputs:  holdsup.Inputs{"x": holdsup.Any(), "y": holdsup.Any(), "c": holdsup.Int[uint64](0, 2)},

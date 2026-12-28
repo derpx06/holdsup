@@ -5,7 +5,7 @@ package must
 import (
 	"unicode/utf8"
 
-	"holdsup"
+	"github.com/derpx06/holdsup/frontends/go"
 )
 
 var _ = holdsup.Contract(shoutAny, holdsup.Spec{

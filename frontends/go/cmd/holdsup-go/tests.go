@@ -234,9 +234,9 @@ func (p *project) dropped() []E {
 			for _, i := range g.Imports {
 				why := ""
 				switch to, _ := strconv.Unquote(i.Path.Value); {
-				case to == "holdsup" && own && bytes.Contains(src, []byte("Contract")) && !strings.HasSuffix(path, ending):
+				case (to == public || to == "holdsup") && own && bytes.Contains(src, []byte("Contract")) && !strings.HasSuffix(path, ending):
 					why = "this file imports holdsup, but no contract in it is checked, because its name doesn't end with `" + ending + "`"
-				case to == "holdsup/holdsuptest" && tagged(g):
+				case to == public+"/holdsuptest" && tagged(g):
 					why = "`go test` doesn't run what is in this file, because of its build tag `holdsup`. Only files with contracts need that. Take it out, or move the test to a file without it"
 				default:
 					continue

@@ -9,7 +9,7 @@
 //
 //	package price
 //
-//	import "holdsup"
+//	import "github.com/derpx06/holdsup/frontends/go"
 //
 //	var _ = holdsup.Contract(applyDiscount, holdsup.Spec{
 //		Inputs: holdsup.Inputs{

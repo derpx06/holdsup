@@ -2,7 +2,7 @@
 
 package must
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var anyX = holdsup.Inputs{"x": holdsup.Int(0, 10_000_000)}
 

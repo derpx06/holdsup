@@ -2,7 +2,7 @@
 
 package must
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var open = holdsup.Inputs{"k": holdsup.Int(-5, 5), "x": holdsup.Any(), "a": holdsup.Any()}
 

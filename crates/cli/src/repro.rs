@@ -99,7 +99,7 @@ pub fn write_test(root: &Path, r: &Report, number: usize) -> Option<String> {
         let has = |name: &str| std::fs::read_to_string(root.join("package.json")).is_ok_and(|p| p.contains(&format!("\"{name}\"")));
         let test = if has("vitest") { "import { test } from \"vitest\";\n" } else if has("jest") { "" } else { "import { test } from \"node:test\";\n" };
         (
-            ".test.mjs",
+            ".repro.mjs",
             format!(
                 "// An input that broke this rule. Copy this file into your tests to keep it. Run it from the project's main folder.\n\
                  import {{ execSync }} from \"node:child_process\";\n{test}\n\

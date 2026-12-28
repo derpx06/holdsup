@@ -321,6 +321,16 @@ project 'return price - cut;' ts
 code=0; out=$(npx holdsup check src 2>&1) || code=$?
 case $code-$out in 1-*BROKEN*) echo "ok: the command" ;; *) echo "WRONG: npx holdsup: $code $out"; exit 1 ;; esac
 
+# As somebody new would: `doctor` is content, `init` writes the test file, and the tests run the contracts.
+rm -f contracts.test.ts
+out=$(npx holdsup init 2>&1) || { echo "WRONG: init: $out"; exit 1; }
+[ -f contracts.test.ts ] || { echo "WRONG: init wrote no test file: $out"; exit 1; }
+code=0; out=$(npx vitest run contracts.test.ts 2>&1) || code=$?
+case $code-$out in 1-*BROKEN*) echo "ok: the test file that init wrote" ;; *) echo "WRONG: init's test file: $code $out"; exit 1 ;; esac
+out=$(npx holdsup doctor 2>&1) || true
+case $out in *Ready.*) echo "ok: doctor is content" ;; *) echo "WRONG: doctor: $out"; exit 1 ;; esac
+rm contracts.test.ts
+
 # Without the engine, the command must not find itself on PATH and start itself for ever.
 rm -r node_modules/@holdsup
 command -v timeout > /dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }  # for macOS

@@ -2,7 +2,7 @@
 
 package must
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(withSteps[int], holdsup.Spec{
 	Inputs: holdsup.Inputs{"start": holdsup.Int(-5, 5), "end": holdsup.Int(-5, 5), "step": holdsup.Int(-3, 3)},

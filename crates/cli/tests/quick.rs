@@ -126,9 +126,9 @@ fn changed_sees_a_dependency_outside_of_the_repository() {
     r.write("rate/go.mod", "module example.com/rate\n\ngo 1.24\n");
     r.write("rate/rate.go", "package rate\n\nconst Most = 40\n");
     shop.write(".gitignore", "cache\n");
-    shop.write("go.mod", &format!("module example.com/shop\n\ngo 1.24\n\nrequire (\n\texample.com/rate v0.0.0\n\tholdsup v0.0.0\n)\n\nreplace example.com/rate => ../rate\n\nreplace holdsup => {library:?}\n"));
+    shop.write("go.mod", &format!("module example.com/shop\n\ngo 1.24\n\nrequire (\n\texample.com/rate v0.0.0\n\tgithub.com/derpx06/holdsup/frontends/go v0.1.0\n)\n\nreplace example.com/rate => ../rate\n\nreplace github.com/derpx06/holdsup/frontends/go => {library:?}\n"));
     shop.write("shop.go", "package shop\n\nimport (\n\t\"slices\"\n\n\t\"example.com/rate\"\n)\n\nfunc Clamp(n int) int { return slices.Min([]int{n, rate.Most}) }\n");
-    shop.write("shop_holdsup_test.go", "package shop\n\nimport \"holdsup\"\n\nvar _ = holdsup.Contract(Clamp, holdsup.Spec{Inputs: holdsup.Inputs{\"n\": holdsup.Int(0, 1000)}, Ensures: holdsup.Rules{\"at most 40\": func(result, n int) bool { return result <= 40 }}})\n");
+    shop.write("shop_holdsup_test.go", "package shop\n\nimport \"github.com/derpx06/holdsup/frontends/go\"\n\nvar _ = holdsup.Contract(Clamp, holdsup.Spec{Inputs: holdsup.Inputs{\"n\": holdsup.Int(0, 1000)}, Ensures: holdsup.Rules{\"at most 40\": func(result, n int) bool { return result <= 40 }}})\n");
     shop.write("own.go", "package shop\n");
     shop.git(&["init", "-q", "-b", "main"]);
     shop.commit();

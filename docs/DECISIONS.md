@@ -146,3 +146,8 @@ not on by default because it takes longer, and because Z3's answers have never b
 - Planted bugs are only ever in the model, and never in your files.
 - A changed function that no longer ends counts as undecided.
 - A change that makes no difference for any allowed input is left out of the count.
+- **Go programs import `github.com/derpx06/holdsup/frontends/go`.** A module named only `holdsup` can't be downloaded, and `go mod tidy` fails on a file that imports it.
+  The program turns that import into one of `holdsup`, which stands for its own copy of the library, so a project's copy is never what contracts are read with.
+- **The packages on PyPI and npm carry the other languages' files**, so that one installed command checks every language. TypeScript is the exception:
+  it needs its own installed packages, so it comes with the npm library.
+- **`holdsup init` writes a test file only if the project has the library**, so that it can't break a build. It never changes a file that is there.

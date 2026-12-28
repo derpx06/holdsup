@@ -125,7 +125,7 @@ system: [which ones, and how we know](docs/LANGUAGE_SUPPORT.md#operating-systems
 |---|---|---|
 | TypeScript, JavaScript | `npm install --save-dev holdsup-0.1.0.tgz holdsup-linux-x64-0.1.0.tgz` | `checkContracts("src")` from `holdsup/vitest`, `/jest` or `/node` |
 | Python | `pip install holdsup-0.1.0-*.whl` | `test_contracts = check_contracts("src")` from `holdsup.testing`, or its `ContractTests` for unittest |
-| Go | `require` and `replace` in `go.mod`, and [the engine](#the-command) | `holdsuptest.Check(t, "./...")` |
+| Go | `go get github.com/derpx06/holdsup/frontends/go`, and [the command](#get-started) | `holdsuptest.Check(t, "./...")` |
 | Rust | the crate from `frontends/rust`, and [Kani](https://model-checking.github.io/kani/install-guide.html) | `holdsup::check("src", &[])` in a `#[test]` |
 | Java | the package from `frontends/java`, and JBMC | `Contracts.check("src/test/java")` in a `@Test` |
 | C, C++ | `holdsup.h` and `holdsup_test.h`, CBMC and clang | `holdsup_check_contracts(paths, NULL)` in a test program for CTest |

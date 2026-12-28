@@ -6,7 +6,7 @@ import (
 	"math"
 	"math/bits"
 
-	"holdsup"
+	"github.com/derpx06/holdsup/frontends/go"
 )
 
 var _ = holdsup.Contract(safeAdd, holdsup.Spec{

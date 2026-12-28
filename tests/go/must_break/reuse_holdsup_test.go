@@ -2,7 +2,7 @@
 
 package must
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(emptied, holdsup.Spec{Inputs: holdsup.Inputs{"x": holdsup.Int(-9_000_000, 9_000_000)}, Ensures: holdsup.Rules{
 	"always 603": func(r, x int) bool { return r == 603 },

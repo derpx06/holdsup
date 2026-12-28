@@ -2,7 +2,7 @@
 
 package invoice
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var lines = holdsup.Slice(holdsup.Struct(holdsup.Fields{
 	"Price":    holdsup.Int(0, 1_000_000),

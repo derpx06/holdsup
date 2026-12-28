@@ -2,7 +2,7 @@
 
 package must
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(tick[Clock], holdsup.Spec{
 	Inputs:   holdsup.Inputs{"c": holdsup.Array(holdsup.Int(0, 1000)), "size": holdsup.Array(holdsup.Int(10, 1000))},

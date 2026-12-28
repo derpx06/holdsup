@@ -2,6 +2,13 @@
 
 Write down what a function promises. holdsup proves it for every input you allow, or shows you one that breaks it.
 
+```sh
+pip install holdsup
+holdsup init          # writes the test file that runs your contracts
+```
+
+Python 3.10 or newer. Nothing else has to be installed: the engine comes with the package.
+
 ```python
 # price_proof.py, next to price.py. The names of these files end with _proof.py
 from holdsup import contract, ints

@@ -2,7 +2,7 @@
 
 package tested
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(left, holdsup.Spec{
 	Inputs:  holdsup.Inputs{"a": holdsup.Struct(holdsup.Fields{"Balance": holdsup.Int(0, 100)}), "x": holdsup.Int(0, 100)},

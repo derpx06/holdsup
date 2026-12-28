@@ -6,6 +6,9 @@ rust-version = "1.82"
 license = "Apache-2.0"
 repository = "https://github.com/derpx06/holdsup"
 description = "State what a function must do, and let `holdsup check` prove it for every input or find one that breaks it."
+readme = "README.md"
+keywords = ["verification", "proof", "contracts", "testing", "kani"]
+categories = ["development-tools::testing"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }

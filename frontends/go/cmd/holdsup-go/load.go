@@ -26,6 +26,10 @@ import (
 	"unicode"
 )
 
+// public is what programs import, and what `go get` downloads. What contracts are read with is never the project's copy of it, but
+// the one that comes with this program, which Go knows as `holdsup`.
+const public = "github.com/derpx06/holdsup/frontends/go"
+
 // A project is one Go module that has proof files.
 //
 // Nothing is written into it. The go command gets an overlay instead, in which every proof file is an ordinary file of
@@ -185,14 +189,7 @@ func load(library, dir string, files []string, fset *token.FileSet, first int) (
 	if p.sizes == nil || p.sizes.Sizeof(types.Typ[types.Int]) != 8 {
 		return nil, nil, fmt.Errorf("only targets where `int` has 64 bits are supported, and %s is not one", p.env.GOARCH)
 	}
-	// A project that uses the package `holdsuptest` has holdsup in its go.mod. Then ours goes where the project's copy is,
-	// because there can't be two, and what we trust must not depend on that copy.
 	at := filepath.Join(p.env.GOROOT, "src", "holdsup")
-	if out, err := p.run("list", "-m", "-f", "{{.Dir}}", "holdsup"); err == nil && len(bytes.TrimSpace(out)) > 0 {
-		at = string(bytes.TrimSpace(out))
-	} else if d := filepath.Join(dir, "vendor", "holdsup"); isDir(d) {
-		at = d
-	}
 	// Go refuses to replace anything in its folder for modules. It also puts a newer Go there that go.mod asks for.
 	if beneath(at, p.env.GOMODCACHE) {
 		at = filepath.Join(dir, "zz_holdsup")
@@ -228,7 +225,7 @@ func load(library, dir string, files []string, fset *token.FileSet, first int) (
 		if err != nil {
 			return nil, nil, err
 		}
-		pr := &proof{path: f, name: fmt.Sprintf("zz_holdsup_proof%d.go", first+i), src: tag.ReplaceAll(src, nil)}
+		pr := &proof{path: f, name: fmt.Sprintf("zz_holdsup_proof%d.go", first+i), src: importing(tag.ReplaceAll(src, nil), public, "holdsup")}
 		p.proofs[pr.name] = pr
 		if err := p.add(f, "", nil); err != nil {
 			return nil, nil, err
@@ -295,13 +292,21 @@ func beneath(path, dir string) bool {
 
 // named gives our package the name in this file that it has for Go.
 func (p *project) named(src []byte) []byte {
+	if p.library == "" {
+		return src
+	}
+	return importing(src, "holdsup", p.library)
+}
+
+// importing gives the file with each import of `from` turned into one of `to`.
+func importing(src []byte, from, to string) []byte {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.ImportsOnly)
-	if p.library == "" || err != nil {
+	if err != nil {
 		return src
 	}
 	for _, i := range slices.Backward(f.Imports) {
-		if path, err := strconv.Unquote(i.Path.Value); err == nil && path == "holdsup" {
-			src = slices.Concat(src[:i.Path.Pos()-f.FileStart], []byte(strconv.Quote(p.library)), src[i.Path.End()-f.FileStart:])
+		if path, err := strconv.Unquote(i.Path.Value); err == nil && path == from {
+			src = slices.Concat(src[:i.Path.Pos()-f.FileStart], []byte(strconv.Quote(to)), src[i.Path.End()-f.FileStart:])
 		}
 	}
 	return src

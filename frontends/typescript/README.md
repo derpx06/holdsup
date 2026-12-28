@@ -2,6 +2,13 @@
 
 Write down what a function promises. holdsup proves it for every input you allow, or shows you one that breaks it.
 
+```sh
+npm install --save-dev holdsup
+npx holdsup init      # writes the test file that runs your contracts
+```
+
+Node.js 22.15 or newer. Nothing else has to be installed: the engine comes with the package.
+
 ```ts
 // price.proof.ts, next to price.ts
 import { contract, int } from "holdsup";

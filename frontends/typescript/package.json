@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Prove that your code keeps its contract for every input, or see the input that breaks it.",
   "license": "Apache-2.0",
+  "keywords": ["verification", "proof", "contracts", "testing", "formal-methods", "property-testing", "vitest", "jest"],
   "repository": { "type": "git", "url": "git+https://github.com/derpx06/holdsup.git", "directory": "frontends/typescript" },
   "homepage": "https://github.com/derpx06/holdsup#readme",
   "type": "module",

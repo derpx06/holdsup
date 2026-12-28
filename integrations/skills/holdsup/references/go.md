@@ -7,7 +7,7 @@ The names of proof files end with `holdsup_test.go`, such as `price_holdsup_test
 
 package price
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(applyDiscount, holdsup.Spec{
 	Inputs:   holdsup.Inputs{"price": holdsup.Int(0, 1_000_000), "off": holdsup.Int(0, 100)},
@@ -35,7 +35,7 @@ var _ = holdsup.Contract(applyDiscount, holdsup.Spec{
 - Functions can be values, as in `map[string]func(int) int{...}`, but the function under contract can't take or give one. Write the contract for a function that calls it
 - Write ranges and rules in place. A variable with one is fine, as long as only contracts use it
 
-For the tests, `go.mod` needs `require holdsup` (and a `replace` that says where it is, as long as it isn't published). The proof files alone don't.
+Add the library once with `go get github.com/derpx06/holdsup/frontends/go`. `holdsup init` then writes the file below.
 
 ```go
 // contracts_test.go, without a build tag. With one, Go never runs it
@@ -44,7 +44,7 @@ package price
 import (
 	"testing"
 
-	"holdsup/holdsuptest"
+	"github.com/derpx06/holdsup/frontends/go/holdsuptest"
 )
 
 func TestContracts(t *testing.T) { holdsuptest.Check(t, "./...") }

@@ -9,6 +9,14 @@ A new version can turn a `PROVEN` into an `UNKNOWN`, when holdsup turns out to h
 The first version: contracts in files of their own, for 23 languages. Eight of them can be proven. `check`, `explain`, `strength`, `lock`, `gate`, `replay`, `init`,
 `doctor` and `mcp`, a library for the usual test tools of each language, and a skill for AI agents.
 
+### Changed since the code was first published
+
+- Go programs import `github.com/derpx06/holdsup/frontends/go`, so that `go get` works. In proof files, replace `import "holdsup"`.
+- The packages on PyPI and npm check every language, not only their own.
+- `holdsup init` writes the test file that runs the contracts, once the project has the library.
+- A test that holdsup writes for a broken rule in TypeScript or JavaScript is now called `*.repro.mjs`, so that no test runner takes it up on its own.
+- `holdsup doctor` lists the tools also when a proof file is misnamed, and no longer says that its own files are missing after an install from npm or PyPI.
+
 ### Security
 
 - `holdsup gate` let a rule that calls code get weaker without approval, such as `f(n) == 1` becoming `f(n) >= 1`. The same happened with a function from

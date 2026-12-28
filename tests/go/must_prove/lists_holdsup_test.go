@@ -2,7 +2,7 @@
 
 package must
 
-import "holdsup"
+import "github.com/derpx06/holdsup/frontends/go"
 
 var _ = holdsup.Contract(largest, holdsup.Spec{
 	Inputs:   holdsup.Inputs{"xs": holdsup.Slice(holdsup.Any(), 0, 5)},

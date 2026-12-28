@@ -203,6 +203,8 @@ booleans, `None`, texts, functions, classes and dicts of constants, and for list
 `for` and `range` loops, `switch`, several results (also passed on, as in `add(two(n))`), `len` of strings, constants from C, methods with a value receiver, generic functions and methods, panics such as an index out of range or a
 division by zero, and `math/bits` except for `Div` and `Rem` of 64 bits. A contract can also name a method that a struct has from an embedded one. Its input is then
 the outer struct. What is new in the language up to Go 1.27 is supported, such as the promoted fields in `Account{ID: 1}`, or refused.
+Contracts import `"github.com/derpx06/holdsup/frontends/go"`, and `go get github.com/derpx06/holdsup/frontends/go` adds it to a project. The library that contracts are read with is always the one that comes with the `holdsup` command, not the project's copy.
+
 holdsup needs Go 1.24 or newer. If `go.mod` asks for a newer Go than the installed one, Go gets that by itself, and holdsup reads and runs the code with the same one.
 Go before 1.27 can skip an array of a generic type if only its length counts, as in `len(rows[i])`, and doesn't notice a bad index there. That is `UNKNOWN` with such a Go.
 
