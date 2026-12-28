@@ -979,3 +979,60 @@ fn review_shows_what_the_code_does_so_that_a_wrong_rule_can_be_seen() {
     assert!(code == 0 && j["contracts"].as_array().is_some_and(|c| c.len() == 2), "{out}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A person approves rules by what `review` shows them. So it says no more than it knows, and runs no more than `check` runs.
+#[test]
+fn review_does_not_hide_what_check_would_report() {
+    let fresh = |name: &str, code: &str, contract: &str| {
+        let d = project(&format!("review-{name}"));
+        for f in ["price.ts", "price.proof.ts", "price.py", "price_proof.py"] {
+            std::fs::remove_file(d.join(f)).unwrap();
+        }
+        std::fs::write(d.join("m.py"), code).unwrap();
+        std::fs::write(d.join("m_proof.py"), format!("from holdsup import contract, ints\nfrom m import f\n\n{contract}\n")).unwrap();
+        d
+    };
+    let same = "def f(x: int) -> int:\n    return x\n";
+    let on = |rules: &str| format!("contract(f, inputs={{\"x\": ints(0, 100)}}, ensures={{{rules}}})");
+    let says = |d: &std::path::Path, args: &[&str], code: i32, part: &str| {
+        let (status, out, err) = holdsup(d, args);
+        assert!(status == code && format!("{out}{err}").contains(part), "{}: {status}, wanted {code} and {part:?}\n{out}{err}", d.display());
+        out
+    };
+
+    // A rule that fails itself for some input was shown as if it held there.
+    let d = fresh("raises", "def f(x: int) -> int:\n    return 0\n", &on("\"small\": lambda result, x: x // result < x"));
+    says(&d, &["review"], 0, "the rule small gave neither yes nor no");
+    // `check` runs nothing when it can't read a `requires`, so `review` doesn't either.
+    let d = fresh("unread", same, "import os\n\ncontract(f, inputs={\"x\": ints(0, 100)}, requires={\"ok\": lambda x: os.system(\"touch RAN\") == 0}, ensures={\"same\": lambda result, x: result == x})");
+    says(&d, &["review"], 2, "was not run");
+    assert!(!d.join("RAN").exists());
+    // A function that stops the process for an input has failed for it.
+    let d = fresh("dies", "import os\n\ndef f(x: int) -> int:\n    if x == 100:\n        os._exit(7)\n    return x\n", &on("\"same\": lambda result, x: result == x"));
+    says(&d, &["review", "--try"], 0, "breaks the rule never fails");
+    let d = fresh("unloadable", "import os\nRATE = os.environ[\"NO_SUCH_RATE\"]\n\ndef f(x: int) -> int:\n    return x\n", &on("\"same\": lambda result, x: result == x"));
+    says(&d, &["review"], 3, "can't be loaded");
+    // A proof file in which nothing was found.
+    let d = fresh("silent", same, &on("\"same\": lambda result, x: result == x"));
+    std::fs::write(d.join("other_proof.py"), "from holdsup import contract, ints\nfrom m import f\n").unwrap();
+    says(&d, &["review"], 3, "found no contract in this file");
+    let d = fresh("endless", "def f(x: int) -> int:\n    while True:\n        pass\n", &on("\"same\": lambda result, x: result == x"));
+    says(&d, &["review", "--timeout", "1"], 2, "did not finish in time");
+    let d = fresh("empty", same, "contract(f, inputs={\"x\": ints(10, 3)}, ensures={\"same\": lambda result, x: result == x})");
+    let out = says(&d, &["review"], 2, "the range for `x` contains no values");
+    assert!(!out.contains("returned") && !out.contains("only goes from"), "{out}");
+    let d = fresh("may", "def f(x: int) -> int:\n    if x > 5:\n        raise ValueError(\"big\")\n    return x\n", "contract(f, inputs={\"x\": ints(0, 100)}, ensures={\"same\": lambda result, x: result == x}, may_raise=lambda x: x > 7)");
+    says(&d, &["review"], 0, "breaks the rule fails only when allowed");
+    let d = fresh("long", "def f(x: int) -> str:\n    return \"a\" * 100_000 + str(x)\n", &on("\"text\": lambda result: len(result) > 0"));
+    let out = says(&d, &["review", "--try"], 0, "…");
+    assert!(out.len() < 5_000 && !out.contains("every allowed input"), "{} bytes", out.len());
+    // After three slow inputs it stops, and says so: here the broken one comes later.
+    let d = fresh("gives-up", "def f(x: int) -> int:\n    while x >= 50:\n        pass\n    return -1 if x == 3 else x\n", &on("\"not negative\": lambda result: result >= 0"));
+    says(&d, &["review", "--timeout", "1"], 2, "stopped after 3 slow inputs");
+    // A long argument doesn't push the next one out of sight.
+    let d = fresh("wide", "def f(items: list[int], off: int) -> int:\n    return -1 if off > 5 else 0\n", "contract(f, inputs={\"items\": lists(ints(1000000, 2000000), min=40, max=40), \"off\": ints(0, 100)}, ensures={\"positive\": lambda result: result >= 0})");
+    std::fs::write(d.join("m_proof.py"), std::fs::read_to_string(d.join("m_proof.py")).unwrap().replace("contract, ints", "contract, ints, lists")).unwrap();
+    says(&d, &["review"], 0, "…, off: ");
+    // Nothing is proven by it, and `--help` says what its exit code means.
+    says(&d, &["--help"], 0, "`review` ends with 0");
+}

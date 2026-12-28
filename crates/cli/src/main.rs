@@ -55,7 +55,8 @@ Options:
   --debug            print the translated program, and keep the solver's input in .holdsup/debug
 
 Exit codes: 0 everything is proven. 1 something is broken, or checks nothing. 2 something is not decided. 3 an error.
-`strength` ends with 0 only if every contract that it measured is STRONG, with 3 if it couldn't read all of them, and with 2 otherwise. `explain` ends with 0 for any result that it can explain, also a broken one.";
+`strength` ends with 0 only if every contract that it measured is STRONG, with 3 if it couldn't read all of them, and with 2 otherwise. `explain` ends with 0 for any result that it can explain, also a broken one.
+`review` ends with 0 if it could show what every contract's function does, also where a rule is broken, with 2 if not, and with 3 on an error.";
 
 fn fail(msg: impl std::fmt::Display) -> ! {
     // The message can have a name from the project. GitHub takes a line that starts like this for a command.
@@ -387,9 +388,12 @@ fn strength(a: Args) {
 fn review(a: Args) {
     let set = settings(&a);
     let found = langs::find(&set.root, &a.paths, a.language.as_deref()).unwrap_or_else(|e| fail(e));
+    if found.is_empty() {
+        fail("there are no proof files here");
+    }
     let (reviews, errors, left) = review::run(found, &set).unwrap_or_else(|e| fail(e));
     // It shows, and decides nothing. A contract that could not be looked at is not a success, though.
-    let code = if !errors.is_empty() { 3 } else if reviews.is_empty() || !left.is_empty() { 2 } else { 0 };
+    let code = if !errors.is_empty() { 3 } else if reviews.is_empty() || !left.is_empty() || reviews.iter().any(|r| !r.looked) { 2 } else { 0 };
     if a.json {
         let errors: Vec<_> = errors.iter().map(|e| json!({"file": e.file, "line": e.line, "message": e.message})).collect();
         println!("{:#}", json!({"schema": 1, "exit": code, "contracts": reviews.iter().map(review::Review::to_json).collect::<Vec<_>>(), "left_out": left, "errors": errors}));

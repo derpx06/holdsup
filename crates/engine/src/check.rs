@@ -191,9 +191,7 @@ pub fn check_contract(m: &Module, c: &Contract, o: &Options, runner: &mut dyn Pr
         (r.file, r.line) = (why.file.clone(), why.line);
         r.reason = Some(why.reason.clone());
     };
-    // A refused function, precondition or failure rule leaves nothing to stand on. A refused guarantee only loses itself.
-    let blocked = c.function.as_ref().err().or_else(|| c.requires.iter().chain(&c.may_fail).find_map(|r| r.function.as_ref().err()));
-    if let Some(why) = blocked {
+    if let Some(why) = blocked(c) {
         reports.iter_mut().for_each(|r| refuse(r, why));
         try_open(c, o, runner, &mut reports);
         return reports;
@@ -243,6 +241,12 @@ pub fn check_contract(m: &Module, c: &Contract, o: &Options, runner: &mut dyn Pr
         }
     }
     reports
+}
+
+/// Why nothing may be run without `--try`: a function, precondition or failure rule that holdsup can't read might do anything, and
+/// leaves nothing to stand on. A refused guarantee only loses itself.
+pub fn blocked(c: &Contract) -> Option<&Refusal> {
+    c.function.as_ref().err().or_else(|| c.requires.iter().chain(&c.may_fail).find_map(|r| r.function.as_ref().err()))
 }
 
 /// With `--try`, runs the function on many inputs for each rule that is still undecided.

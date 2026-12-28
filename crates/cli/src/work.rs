@@ -263,10 +263,7 @@ pub fn run(found: Found, set: &Settings) -> Result<Work, String> {
         if w.reports.len() == before.0 && w.errors.len() > before.1 {
             continue;
         }
-        // A reader that doesn't recognize a contract must not make it go missing. Readers write paths in different ways, so compare the real ones.
-        let real = |name: &str| sys::real(&set.root.join(name)).ok();
-        let ids: std::collections::HashSet<&str> = w.reports.iter().flat_map(|r| r.contract.match_indices('#').map(|(i, _)| &r.contract[..i])).collect();
-        let named: std::collections::HashSet<PathBuf> = ids.into_iter().chain(w.errors.iter().map(|e| e.file.as_str())).filter_map(real).collect();
+        let named = named(&set.root, w.reports.iter().map(|r| r.contract.as_str()), &w.errors);
         // Proof files can load others with contracts, which don't have such names.
         if let Ok(root) = sys::real(&set.root)
             && lang.frontend.is_empty()
@@ -276,18 +273,29 @@ pub fn run(found: Found, set: &Settings) -> Result<Work, String> {
                 w.files.insert(shown(&root, f), json!(hash(&std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?)));
             }
         }
-        // Go reads no file of a package that has a mistake, so the mistake is all that there is to say about its folder.
-        let broken: Vec<PathBuf> = w.errors.iter().filter(|_| lang.dir == "go").filter_map(|e| real(&e.file)?.parent().map(Path::to_owned)).collect();
-        for f in files.iter().filter(|f| sys::real(f).map_or(true, |f| !named.contains(&f) && !broken.iter().any(|d| f.parent() == Some(d)))) {
-            let message = "holdsup found no contract in this file, so nothing in it was checked. Import `contract` from holdsup by name and call it directly at the top level. A file without contracts needs another name".into();
-            w.errors.push(Problem { file: shown(&set.root, f), line: 1, message });
-        }
+        let unfound = unfound(&set.root, lang, &files, &named, &w.errors);
+        w.errors.extend(unfound);
     }
     for same in w.reports.chunk_by_mut(|a, b| a.contract == b.contract) {
         let ids = rule_ids(same.iter().map(|r| r.rule.as_str()));
         same.iter_mut().zip(ids).for_each(|(r, id)| r.id = format!("{}/{id}", r.contract));
     }
     Ok(w)
+}
+
+/// The files that have the contracts and mistakes that were found. Readers write paths in different ways, so these are the real ones.
+pub fn named<'a>(root: &'a Path, contracts: impl Iterator<Item = &'a str>, errors: &'a [Problem]) -> std::collections::HashSet<PathBuf> {
+    let ids: std::collections::HashSet<&str> = contracts.flat_map(|c| c.match_indices('#').map(move |(i, _)| &c[..i])).collect();
+    ids.into_iter().chain(errors.iter().map(|e| e.file.as_str())).filter_map(|n| sys::real(&root.join(n)).ok()).collect()
+}
+
+/// The proof files of which nothing is known. A reader that doesn't recognize a contract must not make it go missing.
+pub fn unfound(root: &Path, lang: &Language, files: &[PathBuf], named: &std::collections::HashSet<PathBuf>, errors: &[Problem]) -> Vec<Problem> {
+    // Go reads no file of a package that has a mistake, so the mistake is all that there is to say about its folder.
+    let broken: Vec<PathBuf> = errors.iter().filter(|_| lang.dir == "go").filter_map(|e| sys::real(&root.join(&e.file)).ok()?.parent().map(Path::to_owned)).collect();
+    let message = "holdsup found no contract in this file, so nothing in it was checked. Import `contract` from holdsup by name and call it directly at the top level. A file without contracts needs another name";
+    let missed = files.iter().filter(|f| sys::real(f).map_or(true, |f| !named.contains(&f) && !broken.iter().any(|d| f.parent() == Some(d))));
+    missed.map(|f| Problem { file: shown(root, f), line: 1, message: message.into() }).collect()
 }
 
 /// The project's files that a proof file in C or C++ includes, and that have contracts or parts of one.
