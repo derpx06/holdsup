@@ -7,6 +7,7 @@ mod mcp;
 mod names;
 mod nearby;
 mod repro;
+mod review;
 mod setup;
 mod show;
 mod strength;
@@ -31,6 +32,8 @@ Usage: holdsup check [PATH...]     check every proof file, or only those under P
        holdsup doctor              look for missing tools. Add --all for every language
        holdsup mcp                 let an AI agent check its work, over the Model Context Protocol
        holdsup strength [PATH...]  plant small bugs in the code, and show the ones that no contract would catch
+       holdsup review [PATH...]    show what each contract allows and what your code then does, so that you can see
+                                   a rule that says the wrong thing
        holdsup lock                record every contract in holdsup.lock, for a person to approve
        holdsup gate --base REF     check a proposed change, including whether it weakens an approved contract
        holdsup compare [PATH...]   run many inputs, and compare your code with holdsup's model of it
@@ -180,6 +183,7 @@ fn run() {
         }
         Some("mcp") => mcp::serve().unwrap_or_else(|e| fail(e)),
         Some("compare") => compare(parse(args)),
+        Some("review") => review(parse(args)),
         Some("--version" | "-V") => println!("holdsup {}", env!("CARGO_PKG_VERSION")),
         None | Some("help" | "--help" | "-h") => println!("{HELP}"),
         Some(other) => fail(format!("unknown command `{other}`. Try `holdsup --help`")),
@@ -376,6 +380,28 @@ fn strength(a: Args) {
             println!("  {}\n", texts::lines(&e.message));
         }
         println!("{}", st.dim("This is evidence, not a grade: it only tries small, simple bugs."));
+    }
+    exit(code)
+}
+
+fn review(a: Args) {
+    let set = settings(&a);
+    let found = langs::find(&set.root, &a.paths, a.language.as_deref()).unwrap_or_else(|e| fail(e));
+    let (reviews, errors, left) = review::run(found, &set).unwrap_or_else(|e| fail(e));
+    // It shows, and decides nothing. A contract that could not be looked at is not a success, though.
+    let code = if !errors.is_empty() { 3 } else if reviews.is_empty() || !left.is_empty() { 2 } else { 0 };
+    if a.json {
+        let errors: Vec<_> = errors.iter().map(|e| json!({"file": e.file, "line": e.line, "message": e.message})).collect();
+        println!("{:#}", json!({"schema": 1, "exit": code, "contracts": reviews.iter().map(review::Review::to_json).collect::<Vec<_>>(), "left_out": left, "errors": errors}));
+    } else {
+        let st = show::Style::detect();
+        reviews.iter().for_each(|r| println!("{}", r.text(st)));
+        left.iter().for_each(|l| println!("{}\n", texts::in_line(l)));
+        for e in &errors {
+            println!("{}  {}:{}\n", st.verdict(Verdict::Error, "✗ ERROR"), texts::in_line(&e.file), e.line);
+            println!("  {}\n", texts::lines(&e.message));
+        }
+        println!("{}", st.dim("This proves nothing. Read each rule and example, and ask whether that is what you want the function to do."));
     }
     exit(code)
 }

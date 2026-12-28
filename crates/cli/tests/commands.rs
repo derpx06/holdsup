@@ -915,3 +915,28 @@ fn compiled_typescript_is_left_out_and_said_so() {
     let (code, out, err) = holdsup(&d, &["check"]);
     assert!(!out.contains("out/price.proof.js") && err.contains("out/price.proof.js` is not checked"), "{code} {out} {err}");
 }
+
+#[test]
+fn review_shows_what_the_code_does_so_that_a_wrong_rule_can_be_seen() {
+    let d = project("review");
+    for f in ["price.ts", "price.proof.ts", "price.py", "price_proof.py"] {
+        std::fs::remove_file(d.join(f)).unwrap();
+    }
+    // A wrong rule: the price after a discount may not be negative, and this one never says so.
+    std::fs::write(d.join("price.py"), "def off(price: int, cut: int) -> int:\n    return price - cut\n").unwrap();
+    std::fs::write(d.join("price_proof.py"), "from holdsup import contract, ints\nfrom price import off\n\ncontract(off, inputs={\"price\": ints(0, 100), \"cut\": ints(0, 3)}, ensures={\"not above the price\": lambda result, price, cut: result <= price})\n").unwrap();
+    let (code, out, err) = holdsup(&d, &["review"]);
+    assert_eq!(code, 0, "{out} {err}");
+    for part in ["cut is an integer from 0 to 3", "not above the price: result <= price", "off(price: 0, cut: 3) returned -3", "returned 100", "`cut` only goes from 0 to 3"] {
+        assert!(out.contains(part), "{part}\n{out}");
+    }
+    // A rule that the code breaks is shown with the input, and a function that only gives one result is pointed out.
+    std::fs::write(d.join("one.ts"), "export function one(n: number): number {\n  return 1;\n}\n").unwrap();
+    std::fs::write(d.join("one.proof.ts"), "import { contract, int } from \"holdsup\";\nimport { one } from \"./one.ts\";\n\ncontract(one, { inputs: { n: int(0, 100) }, ensures: { \"is zero\": (result) => result === 0 } });\n").unwrap();
+    let (code, out, err) = holdsup(&d, &["review", "one.proof.ts"]);
+    assert!(code == 0 && out.contains("breaks the rule is zero") && out.contains("every allowed input returned 1"), "{code} {out} {err}");
+    let (code, out, _) = holdsup(&d, &["review", "--json"]);
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(code == 0 && j["contracts"].as_array().is_some_and(|c| c.len() == 2), "{out}");
+    let _ = std::fs::remove_dir_all(&d);
+}
