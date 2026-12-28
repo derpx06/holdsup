@@ -78,7 +78,7 @@ pub fn check(path: &str, accept: &[Accept]) {
         c.args(["--accept", if *a == Accept::Bounded { "BOUNDED" } else { "UNKNOWN" }]);
     }
     c.arg(path);
-    let out = c.output().unwrap_or_else(|e| panic!("holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.\n{e}"));
+    let out = c.output().unwrap_or_else(|e| panic!("holdsup's engine was not found. Get it with `pip install holdsup` or `npm install -g holdsup`, or set HOLDSUP_BIN to where it is.\n{e}"));
     let text = String::from_utf8_lossy(&out.stdout);
     let Some(report) = Json::read(&text) else { panic!("holdsup stopped without a result: {}", String::from_utf8_lossy(&out.stderr).trim()) };
     assert!(*report.get("schema") == Json::Number("1".into()), "this version of holdsup prints results that this crate can't read");

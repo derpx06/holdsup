@@ -1208,7 +1208,7 @@ def project_root(root):
             top = next((x for x in (real, *real.parents) if any((x / n).exists() for n in (".git", "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini"))), None)
         said = "holdsup looked for code that replaces something"
         if top is None:
-            said += ", but nowhere above, because no .git or pyproject.toml there says where the project starts"
+            said += ", but not above this folder, because no .git or pyproject.toml says where the project starts"
         elif top == real:
             said += ", but not in the project around this one, in .."
         else:

@@ -825,6 +825,12 @@ fn go_programs_import_the_library_by_its_public_name() {
     let said = String::from_utf8_lossy(&test.stdout);
     assert!(!test.status.success() && said.contains("Less(n: 0) returned -1"), "{test:?}");
     found();
+    // A range that another file makes can't be mixed with the ones of the contract's file. The message says what to do.
+    std::fs::create_dir(d.join("rules")).unwrap();
+    write("rules/ranges.go", &format!("package rules\n\nimport \"{GO_LIBRARY}\"\n\nvar Small = holdsup.Int(0, 9)\n"));
+    write("less_holdsup_test.go", &format!("//go:build holdsup\n\npackage shop\n\nimport (\n\t\"{GO_LIBRARY}\"\n\n\t\"example.com/shop/rules\"\n)\n\nvar _ = holdsup.Contract(Less, holdsup.Spec{{Inputs: holdsup.Inputs{{\"n\": rules.Small}}, Ensures: holdsup.Rules{{\"not negative\": func(result, n int) bool {{ return result >= 0 }}}}}})\n"));
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 3 && out.contains("write the range in this file") && !out.contains("\"holdsup\".Domain"), "{code} {out} {err}");
 }
 
 #[test]

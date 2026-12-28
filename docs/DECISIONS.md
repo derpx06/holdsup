@@ -151,3 +151,5 @@ not on by default because it takes longer, and because Z3's answers have never b
 - **The packages on PyPI and npm carry the other languages' files**, so that one installed command checks every language. TypeScript is the exception:
   it needs its own installed packages, so it comes with the npm library.
 - **`holdsup init` writes a test file only if the project has the library**, so that it can't break a build. It never changes a file that is there.
+- **The random Go test allows 74 of 1,100 functions to be declined for an open panic order, up from 45.** One seed had 58: Go really leaves the order open there,
+  and every caller of such a function is declined with it. Over 34 other seeds the most was 20. The check for differing results is unchanged.

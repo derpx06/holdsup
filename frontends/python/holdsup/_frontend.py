@@ -283,7 +283,7 @@ class Reader:
         if changes.cut:
             but.append(f"not in all of it: {changes.cut}")
         elif not changes.sure:
-            but.append("nowhere above, because no .git or pyproject.toml there says where the project starts")
+            but.append(f"not above {'that' if where else 'this'} folder, because no .git or pyproject.toml says where the project starts")
         if changes.around and not where:
             but.append(f"not in the project around this one, in {shown(changes.around)},")
         unread = {f for f in changes.unread if f.startswith(os.path.join(changes.top, ""))}

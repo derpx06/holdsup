@@ -118,7 +118,7 @@ func Check(t *testing.T, path string, accept ...Accept) {
 	out, err := cmd.Output()
 	var stopped *exec.ExitError
 	if err != nil && !errors.As(err, &stopped) {
-		t.Fatalf("holdsup's engine was not found. Install it, or set HOLDSUP_BIN to where it is.\n%v", err)
+		t.Fatalf("holdsup's engine was not found. Get it with `pip install holdsup` or `npm install -g holdsup`, or set HOLDSUP_BIN to where it is.\n%v", err)
 	}
 	var report struct {
 		Schema  int

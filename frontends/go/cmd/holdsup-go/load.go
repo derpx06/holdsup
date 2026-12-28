@@ -694,6 +694,14 @@ func (p *project) pkg(path string) *pkg {
 	p.pkgs[path] = q
 	fail := func(err error) {
 		if e, ok := err.(types.Error); ok {
+			// Another file's values are of the library that the program has, and these are of the one that reads the contracts.
+			if strings.Contains(e.Msg, `"`+public+`".`) && strings.Contains(e.Msg, `"holdsup".`) {
+				e.Msg = "a value that another file makes with holdsup can't be used here: write the range in this file, such as `holdsup.Int(0, 100)`"
+				// One such line can give two errors, and they read the same.
+				if slices.ContainsFunc(q.errors, func(o types.Error) bool { return o.Msg == e.Msg && o.Pos == e.Pos }) {
+					return
+				}
+			}
 			q.errors = append(q.errors, e)
 		} else {
 			q.errors = append(q.errors, types.Error{Fset: p.fset, Msg: err.Error()})

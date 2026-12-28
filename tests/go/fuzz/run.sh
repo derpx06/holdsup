@@ -213,4 +213,4 @@ mv ./rest ./why
 if grep -v 'is changed in this function and also shared\|replacing a slice and then writing into the old one\|could be called before or after that\|used as a value can'\''t read\|Go leaves open whether a panic' why | cut -c1-300 | grep . >&2; then exit 1; fi
 # In a few functions, a panic can come before a call that may not end. One that is skipped can also be called by another.
 open=$(grep 'Go leaves open whether a panic' why | grep -c '\$call"') || true
-[ "$open" -le $((1 + ${2:-1100} / 25)) ] && [ "$refused" -le $((shares + open + again + joined + skipped * 2)) ] || { echo "$refused functions can't be read, but only $shares give a slice that changes a second name, and $open leave the order of a panic open" >&2; exit 1; }
+[ "$open" -le $((1 + ${2:-1100} / 15)) ] && [ "$refused" -le $((shares + open + again + joined + skipped * 2)) ] || { echo "$refused functions can't be read, but only $shares give a slice that changes a second name, and $open leave the order of a panic open" >&2; exit 1; }
