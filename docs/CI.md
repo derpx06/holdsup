@@ -78,8 +78,10 @@ JavaScript, neither does it see that a file sets a limit through a function of a
 `holdsup init --ci` writes `.github/workflows/holdsup.yml`. Then, in the repository's settings:
 
 1. **Protect the base branch.** Require a pull request, require the check named `holdsup`, and don't let administrators skip it.
-2. **Create the environment `contract-changes`** with required reviewers, and turn on "prevent self-review". When a pull request
-   changes a contract, the workflow waits there for one of them.
+2. **Create the environment `contract-changes`** with required reviewers, and turn on "prevent self-review". Then set the
+   repository variable `HOLDSUP_APPROVAL` to `on`. When a pull request changes a contract, the workflow waits there for one of
+   them. Without the variable, such a pull request just stays blocked. Never set it before the environment has reviewers: GitHub
+   then lets the step run with nobody asked.
 3. **Require review from code owners**, with a `CODEOWNERS` file such as this one:
 
    ```text

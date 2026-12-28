@@ -93,7 +93,12 @@ sub call {
         return qq({"allowed":true,"threw":$threw,"may_fail":$may});
     }
     my $returned = encode($result);
-    my $rules    = join ',', map { $strings->encode("$_->[0]") . ':' . ($holds->($_->[1], $result) ? 'true' : 'false') } @{ $c->{ensures} };
+    my @rules;
+    for (@{ $c->{ensures} }) {
+        push @rules, $strings->encode("$_->[0]") . ':' . ($holds->($_->[1], $result) ? 'true' : 'false');
+        die "a rule changes the result, which the other rules would then see. Copy it inside that rule\n" if encode($result) ne $returned;
+    }
+    my $rules = join ',', @rules;
     return qq({"allowed":true,"returned":$returned,"rules":{$rules}});
 }
 
@@ -114,7 +119,7 @@ for my $file (@files) {
     # Perl loads a module once. If this folder has another one with the same name, the proof would be about the wrong code.
     for my $m (keys %INC) {
         my ($own, $used) = map { Cwd::realpath($_) } dirname($file) . "/$m", $INC{$m} // next;
-        $broken //= "$file: `$m` is already loaded from $used. Check these folders one at a time\n" if -f $own && $own ne $used;
+        $broken //= "$file: `$m` is already loaded from $used. Check these folders one at a time\n" if defined $own && defined $used && -f $own && $own ne $used;
     }
 }
 $by_id{ $_->{id} } = $_ for @Holdsup::contracts;

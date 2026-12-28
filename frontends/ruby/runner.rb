@@ -66,7 +66,13 @@ module Holdsup
         return { allowed: true, threw: failure(e), may_fail: !c.may_fail.nil? && holds[c.may_fail] }
       end
       returned = encode(result)
-      { allowed: true, returned:, rules: c.ensures.to_h { |n, r| [n.to_s, holds[r, result]] } }
+      rules = c.ensures.to_h do |n, r|
+        kept = holds[r, result]
+        return { error: "a rule changes the result, which the other rules would then see. Copy it inside that rule" } unless encode(result) == returned
+
+        [n.to_s, kept]
+      end
+      { allowed: true, returned:, rules: }
     end
 
     # Standard output belongs to the protocol, so whatever else prints goes to standard error.

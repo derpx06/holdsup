@@ -78,7 +78,7 @@ fn undecided_is_not_strong() {
         assert_eq!(j["exit"], code);
         (code, j["results"].as_array().unwrap().iter().map(|r| r["answer"].as_str().unwrap().to_owned()).collect())
     };
-    write("two.py", "def two(n: int, m: int) -> int:\n    t = 0\n    k = 0\n    while k < n:\n        t = t + m\n        k = k + 1\n    return t\n\n\ndef most(a: int, b: int) -> int:\n    return a if a > b else b\n");
+    write("two.py", "def two(n: int, m: int) -> int:\n    t = 0\n    k = 0\n    while k < n:\n        t = t + m\n        k = k + 1\n    return (t, k)\n\n\ndef most(a: int, b: int) -> int:\n    return a if a > b else b\n");
     write("two_proof.py", "from holdsup import contract, ints\nfrom two import two\n\ncontract(two, inputs={\"n\": ints(0, 60), \"m\": ints(0, 1000000)}, ensures={\"says nothing\": lambda result: result == result})\n");
     assert_eq!(answers("two_proof.py"), (2, vec!["UNDECIDED".into()]));
     let (_, text) = run(&["two_proof.py"]);
@@ -88,8 +88,8 @@ fn undecided_is_not_strong() {
     assert_eq!(answers("strong_proof.py"), (0, vec!["STRONG".into()]));
     write("weak_proof.py", &most("\"not negative\": lambda result: result >= 0"));
     assert_eq!(answers("weak_proof.py"), (2, vec!["WEAK".into()]));
-    write("one.py", "def one(a: int) -> int:\n    return a\n");
-    write("one_proof.py", "from holdsup import contract, ints\nfrom one import one\n\ncontract(one, inputs={\"a\": ints(0, 9)}, ensures={\"same\": lambda result, a: result == a})\n");
+    write("one.py", "def one(a: int):\n    return (a, a)\n");
+    write("one_proof.py", "from holdsup import contract, ints\nfrom one import one\n\ncontract(one, inputs={\"a\": ints(0, 9)}, ensures={\"same\": lambda result, a: result[0] == a and result[1] == a})\n");
     // There is nothing to change in this one.
     assert_eq!(answers("one_proof.py"), (2, vec!["SKIPPED".into()]));
     // Nothing was measured, which is no good news either.
@@ -133,6 +133,35 @@ fn nothing_is_planted_in_what_comes_with_the_language() {
         let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&dir).args(["strength", "--json", proof]).output().unwrap();
         let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
         let r = &j["results"][0];
-        assert!(r["skipped"].as_str().is_some_and(|s| s.starts_with("there is nothing in this function to change")), "{proof}: {r}");
+        // The only bug there is to plant is to leave the work out altogether.
+        let missed: Vec<&str> = r["missed"].as_array().into_iter().flatten().filter_map(|m| m["change"].as_str()).collect();
+        assert!(r["caught"].as_u64() == Some(0) && missed.iter().all(|c| c.starts_with("returns ") && !c.contains('$')), "{proof}: {r}");
+    }
+}
+
+/// A rule that a function without any of the work would pass doesn't say much.
+#[test]
+fn a_rule_that_returning_an_input_or_nothing_passes_is_weak() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strength-constant");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pyproject.toml"), "").unwrap();
+    std::fs::write(dir.join("m.py"), "def total(price: int, tax: int) -> int:\n    return price + tax\n\n\ndef share(cents: int, people: int) -> int:\n    return cents // people\n").unwrap();
+    std::fs::write(
+        dir.join("m_proof.py"),
+        "from holdsup import contract, ints\nfrom m import share, total\n\nn = ints(0, 100)\ncontract(total, inputs={\"price\": n, \"tax\": n}, ensures={\"not negative\": lambda result: result >= 0})\n\
+         contract(total, inputs={\"price\": n, \"tax\": n}, ensures={\"at least the price\": lambda result, price, tax: result >= price})\n\
+         contract(share, inputs={\"cents\": n, \"people\": ints(1, 10)}, ensures={\"not negative\": lambda result: result >= 0})\n\
+         contract(total, inputs={\"price\": n, \"tax\": n}, ensures={\"the sum\": lambda result, price, tax: result == price + tax})\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_holdsup")).current_dir(&dir).args(["strength", "--json"]).output().unwrap();
+    let j: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+    let r = j["results"].as_array().unwrap();
+    let said: Vec<&str> = r.iter().map(|r| r["answer"].as_str().unwrap()).collect();
+    assert_eq!(said, ["WEAK", "WEAK", "WEAK", "STRONG"], "{j:#}");
+    let changes: Vec<&str> = r[..3].iter().flat_map(|r| r["missed"].as_array().unwrap()).filter_map(|m| m["change"].as_str()).collect();
+    for c in ["returns 0 whatever the inputs are", "returns `price` whatever the other inputs are"] {
+        assert!(changes.contains(&c), "{c}: {changes:?}");
     }
 }

@@ -819,6 +819,8 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
     let mut unsure: Vec<String> = Vec::new();
     let mut found: Vec<Option<Vec<Value>>> = vec![None; reports.len()];
     let mut first = None;
+    // A small range gives the same input many times, and it was still only one that was tried.
+    let mut tried = std::collections::HashSet::new();
     for v in samples(&c.inputs, tries, seed) {
         let began = Instant::now();
         let real = runner.call(&c.id, &inputs_json(&c.inputs, &v));
@@ -829,8 +831,9 @@ fn test_contract(c: &Contract, runner: &mut dyn Program, tries: usize, seed: u64
             }
             return reports;
         }
-        allowed += usize::from(!matches!(&real, Ok(r) if !r.allowed));
-        returned += usize::from(matches!(&real, Ok(r) if r.returned.is_some()));
+        let new = tried.insert(inputs_json(&c.inputs, &v).to_string());
+        allowed += usize::from(new && !matches!(&real, Ok(r) if !r.allowed));
+        returned += usize::from(new && matches!(&real, Ok(r) if r.returned.is_some()));
         if let Err(e) = &real {
             // An endless recursion can take seconds to fail, too.
             costly += usize::from(matches!(e, RunError::Timeout) || began.elapsed() > Duration::from_secs(1));

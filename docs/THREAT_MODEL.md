@@ -28,7 +28,9 @@ mistake found so far.
 - holdsup **runs the code it checks**, in a separate process with a time limit, few environment variables and a memory limit. That is
   not a sandbox. The code can still read your files and use the network. Check code you don't trust in a container or a throwaway
   virtual machine, without secrets.
-- Code that runs during a check could change holdsup's own files, or the solver. Install holdsup where the checked code can't write.
+- Code that runs during a check could change holdsup's own files, or the solver, and so hide what it breaks. Install holdsup where the
+  checked code can't write. The GitHub workflow gives the files to root, which stops code that doesn't ask to be root. GitHub's
+  machines let any step do that, so code written to attack the check can still get past it: read what a pull request runs.
 - The frontends look for code that replaces built-in functions or hides contracts, and refuse it. They are not a defence against
   someone who works hard to deceive them.
 - On Windows, some compilers are scripts, and Windows' shell can run a part of what they are given. holdsup refuses to give them such

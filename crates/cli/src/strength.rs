@@ -245,6 +245,26 @@ fn mutations(raw: &Json, target: &str) -> Vec<Change> {
         i += 1;
     }
     let mut out = Vec::new();
+    // A function that does none of the work: a rule that lets one of these pass says little.
+    if let Some(f) = functions.iter().find(|f| f["name"] == target) {
+        let result = &f["result"];
+        let typed = |v: Json| (v, "0".to_owned());
+        let nothing = match result.as_str() {
+            Some("int") => vec![typed(json!({"int": "0"}))],
+            Some("f64") => vec![typed(json!({"f64": "0x0000000000000000"}))],
+            Some("bool") => vec![(json!({"bool": false}), "false".into()), (json!({"bool": true}), "true".into())],
+            _ => result["bv"].as_object().map(|bv| typed(json!({"bv": "0", "bits": bv["bits"], "signed": bv["signed"]}))).into_iter().collect(),
+        };
+        let mut instead: Vec<(Json, String)> = nothing.into_iter().map(|(v, shown)| (v, format!("returns {shown} whatever the inputs are"))).collect();
+        for p in f["params"].as_array().into_iter().flatten().filter(|p| p[1] == *result) {
+            let name = p[0].as_str().unwrap_or("");
+            // The reader tells apart variables of one name with a number behind a `$`.
+            let written = name.split('$').next().unwrap_or(name);
+            instead.push((json!({"var": name}), format!("returns `{written}` whatever the other inputs are")));
+        }
+        let line = f["line"].as_u64().unwrap_or(0);
+        out.extend(instead.into_iter().map(|(v, what)| Change { function: target.to_owned(), reach: reach.clone(), at: "/body".into(), new: json!([{"return": v}]), line, what }));
+    }
     // Not in what stands for a part of the language, such as `trim`: that is no code of the project. Its name starts with `(built in`, or
     // has no `#` as the name of a function from a file has.
     let is_own = |f: &&Json| f["name"].as_str().is_some_and(|n| n.contains('#') && !n.starts_with("(built in"));
@@ -278,6 +298,11 @@ const SWAPS: &[(&str, &str, &str)] = &[
     ("sub", "add", "`+` instead of `-`"),
     ("mul", "add", "`+` instead of `*`"),
     ("div", "mul", "`*` instead of `/`"),
+    ("floordiv", "mul", "`*` instead of the division"),
+    ("truncdiv", "mul", "`*` instead of the division"),
+    ("floormod", "floordiv", "the quotient instead of the remainder"),
+    ("truncmod", "truncdiv", "the quotient instead of the remainder"),
+    ("rem", "div", "the quotient instead of the remainder"),
     ("floor", "ceil", "rounding up instead of down"),
     ("ceil", "floor", "rounding down instead of up"),
     ("js_round", "floor", "rounding down instead of to the nearest"),

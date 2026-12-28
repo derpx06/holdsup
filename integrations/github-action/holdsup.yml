@@ -35,17 +35,20 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/holdsup.tar.gz" | sha256sum --check
           mkdir "$RUNNER_TEMP/holdsup"
           tar -xzf "$RUNNER_TEMP/holdsup.tar.gz" -C "$RUNNER_TEMP/holdsup" --strip-components=1
+          # The checked code runs next. It must not be able to replace the program or its solver.
+          sudo chown -R root:root "$RUNNER_TEMP/holdsup"
       - name: Check the contracts
         env:
           APPROVED: ${{ github.job == 'approved' && '--allow-contract-changes' || '' }}
         # `$APPROVED` is empty or one fixed option.
         run: '"$RUNNER_TEMP/holdsup/holdsup" gate --base HEAD^1 $APPROVED'
 
-  # Asks a person, when something was blocked. The environment `contract-changes` needs required reviewers.
-  # Broken code stays blocked, whatever they say.
+  # Asks a person, when something was blocked. Broken code stays blocked, whatever they say.
+  # GitHub makes an environment that isn't there, and nobody has to approve that one. So this only runs after you have made
+  # `contract-changes` with required reviewers, and then set the repository variable `HOLDSUP_APPROVAL` to `on`.
   approved:
     needs: gate
-    if: ${{ !cancelled() && needs.gate.result == 'failure' }}
+    if: ${{ !cancelled() && needs.gate.result == 'failure' && vars.HOLDSUP_APPROVAL == 'on' }}
     environment: contract-changes
     runs-on: ubuntu-24.04
     timeout-minutes: 30

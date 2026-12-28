@@ -235,8 +235,14 @@ pub fn run(found: Found, set: &Settings) -> Result<Work, String> {
             w.reports.extend(r);
             w.errors.extend(problems.into_iter().map(|p| Problem { file: p.file, line: p.line, message: p.message }));
         } else if lang.frontend.is_empty() {
-            let (contracts, mut runner) = lang.describe(&set.root, &files, set.timeout)?;
-            let mut reports = engine::test_program(&contracts, &mut runner, set.inputs.unwrap_or(1000), 1);
+            // In these, what one file defines replaces a function of the same name from another, and nobody says so. So each proof
+            // file gets a process of its own. The others refuse two of a name.
+            let together = if matches!(lang.dir, "ruby" | "php" | "lua" | "perl" | "r" | "julia" | "elixir") { 1 } else { files.len().max(1) };
+            let mut reports = Vec::new();
+            for files in files.chunks(together) {
+                let (contracts, mut runner) = lang.describe(&set.root, files, set.timeout)?;
+                reports.extend(engine::test_program(&contracts, &mut runner, set.inputs.unwrap_or(1000), 1));
+            }
             for reason in reports.iter_mut().filter(|r| r.verdict == engine::Verdict::Unknown).filter_map(|r| r.reason.as_mut()).filter(|r| r.contains("did not finish in time")) {
                 *reason += &format!(". The limit was {} seconds, and `--timeout` can raise it", langs::patience(set.timeout).as_secs());
             }

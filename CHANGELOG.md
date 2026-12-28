@@ -23,6 +23,14 @@ The first version: contracts in files of their own, for 23 languages. Eight of t
 
 ### Security
 
+- In Ruby, Lua and Perl, a helper in one proof file's folder could stand in for one of the same name in another, so a broken contract passed.
+  Each proof file now has a process of its own.
+- A rule that changes the result now gives an error, not a wrong verdict for the next rule.
+- The GitHub workflow no longer approves a weakened contract by itself when the environment `contract-changes` was never set up. Approval
+  needs the repository variable `HOLDSUP_APPROVAL` set to `on`.
+- The workflow gives the installed program to root, so that checked code can't swap the solver without asking to be root.
+- `strength` called a rule STRONG that a function returning 0, or one of its inputs, would pass. It now plants those bugs too, and also
+  changes `//` and `%`.
 - `holdsup gate` let a rule that calls code get weaker without approval, such as `f(n) == 1` becoming `f(n) >= 1`. The same happened with a function from
   another file that a rule uses, such as `is_ok` in `is_ok(f(n))`. Both need approval now.
 - `holdsup.lock` has a new format for this (`"holdsup_lock": 2`). Older locks can still be read. With one, `gate` asks for approval once where a

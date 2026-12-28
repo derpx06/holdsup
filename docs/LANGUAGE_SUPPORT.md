@@ -332,7 +332,7 @@ inline assembly, `catch_unwind`, C's `abort` and `memcmp` if your code calls the
 in newer versions, so holdsup has its own for whole numbers.
 
 **Refused, because the code could tell Kani from the real run:** `cfg(kani)` in any form, in crates from elsewhere only if the proof can get to what differs, code that differs in a release build other than through
-`debug_assert!` or when the whole workspace is built, a dependency that is another one for Kani, addresses in memory, any `union`, the program's arguments,
+`debug_assertions` (`debug_assert!`, `cfg!` or `#[cfg(...)]`, which the answer then lists as an assumption) or when the whole workspace is built, a dependency that is another one for Kani, addresses in memory, any `union`, the program's arguments,
 printing a type with its own `Display`, `#[global_allocator]`, `global_asm!`, a function for the linker with a name that the platform uses too, such as
 `floor`, the order, the hash or the text of a `TypeId`, and an `impl` in a proof file, other than what `#[derive]` makes for a type from there. For addresses, holdsup follows every function that Kani gets to: all count as looking at an address, unless a short list says
 that the result doesn't depend on it. The other things are on lists of what is refused, and we can't prove that those are complete. A macro or build script

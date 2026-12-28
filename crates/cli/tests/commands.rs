@@ -235,7 +235,11 @@ fn init_never_overwrites() {
     }
     assert_eq!(std::fs::read_to_string(d.join(".gitignore")).unwrap(), "node_modules\n.holdsup/\n");
     assert_eq!(std::fs::read_to_string(d.join("AGENTS.md")).unwrap(), "mine");
-    assert!(d.join(".github/workflows/holdsup.yml").is_file());
+    let workflow = std::fs::read_to_string(d.join(".github/workflows/holdsup.yml")).unwrap();
+    // GitHub makes an environment that isn't there, with nobody who has to approve. So the approval only runs once somebody says it is set up.
+    assert!(workflow.contains("needs.gate.result == 'failure' && vars.HOLDSUP_APPROVAL == 'on' }}"), "{workflow}");
+    // The checked code can't change the program or the solver without asking to be root.
+    assert!(workflow.contains("sudo chown -R root:root \"$RUNNER_TEMP/holdsup\""), "{workflow}");
     // Every page of the skill is there, so that none is forgotten when a language is added.
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/skills/holdsup");
     for page in std::fs::read_dir(skill.join("references")).unwrap().map(|e| Path::new("references").join(e.unwrap().file_name())).chain(["SKILL.md".into()]) {
@@ -914,4 +918,39 @@ fn compiled_typescript_is_left_out_and_said_so() {
     std::fs::write(d.join("out/price.proof.js"), "\"use strict\";\nconst holdsup_1 = require(\"holdsup\");\n").unwrap();
     let (code, out, err) = holdsup(&d, &["check"]);
     assert!(!out.contains("out/price.proof.js") && err.contains("out/price.proof.js` is not checked"), "{code} {out} {err}");
+}
+
+/// What one rule does to the result, the next rule would see, and be judged for.
+#[test]
+fn a_rule_that_changes_the_result_gets_no_verdict() {
+    let cases = [
+        ("ruby", "s.rb", "def sorted(xs) = xs.sort\n", "s_proof.rb", "require \"holdsup\"\nrequire_relative \"s\"\ncontract method(:sorted), inputs: { xs: array(int(0, 9), max: 4) },\n  ensures: { \"starts with the smallest\" => ->(r, xs:) { r.shift == xs.min }, \"keeps the length\" => ->(r, xs:) { r.size == xs.size } }\n"),
+        ("lua", "s.lua", "return { sorted = function(xs) local out = { (table.unpack or unpack)(xs) } table.sort(out) return out end }\n", "s_proof.lua", "local h = require \"holdsup\"\nlocal s = require \"s\"\nh.contract(s.sorted, { inputs = { xs = h.list(h.int(0, 9), { max = 4 }) },\n  ensures = { [\"starts with the smallest\"] = function(r) return table.remove(r, 1) == nil or true end, [\"keeps the length\"] = function(r, i) return #r == #i.xs end } })\n"),
+        ("perl", "S.pm", "package S;\nsub sorted { my ($xs) = @_; [sort { $a <=> $b } @$xs] }\n1;\n", "s.proof.pl", "use Holdsup;\nuse S;\ncontract \\&S::sorted, inputs => [xs => array(integer(0, 9), max => 4)],\n  ensures => ['takes the first' => sub { shift @{ $_[0] }; 1 }, 'keeps the length' => sub { my ($r, %in) = @_; @$r == @{ $in{xs} } }];\n"),
+    ];
+    for (program, code, source, proof, contract) in cases {
+        if Command::new(program).arg(if program == "lua" { "-v" } else { "--version" }).output().is_err() {
+            println!("skipped {program}: not installed");
+            continue;
+        }
+        let d = project(&format!("changed-result-{program}"));
+        std::fs::write(d.join(code), source).unwrap();
+        std::fs::write(d.join(proof), contract).unwrap();
+        let (status, out, err) = holdsup(&d, &["check", "--accept", "TESTED", proof]);
+        let text = out + &err;
+        assert!(status == 3 && text.contains("changes the result") && !text.contains("BROKEN"), "{program}: {status} {text}");
+    }
+}
+
+#[test]
+fn inputs_that_were_tried_are_counted_once() {
+    if Command::new("ruby").arg("--version").output().is_err() {
+        println!("skipped: ruby is not installed");
+        return;
+    }
+    let d = project("counted");
+    std::fs::write(d.join("s.rb"), "def same(b) = b\n").unwrap();
+    std::fs::write(d.join("s_proof.rb"), "require \"holdsup\"\nrequire_relative \"s\"\ncontract method(:same), inputs: { b: bool }, ensures: { \"the same\" => ->(r, b:) { r == b } }\n").unwrap();
+    let (status, out, err) = holdsup(&d, &["check", "--accept", "TESTED", "s_proof.rb"]);
+    assert!(status == 0 && out.contains("2 inputs tried") && !out.contains("1000 inputs"), "{status} {out}{err}");
 }

@@ -27,7 +27,8 @@ expect "a rule that passes shows its message" pass "# TESTED: " PROOFS=good
 mkdir "$dir/project/both"
 cp -r "$dir/project/good" "$dir/project/both/a"
 cp -r "$dir/project/broken" "$dir/project/both/b"
-expect "two folders have a module with the same name" fail "is already loaded from" PROOFS=both
+# Each proof file has a process of its own, so the good folder can't stand in for the broken one.
+expect "two folders have a module with the same name, and each is judged by its own" fail "BROKEN: Shop::discounted" PROOFS=both
 expect "tested is not proven" fail "TESTED: " PROOFS=good ACCEPT=
 fake env ""
 expect "the engine uses the same Perl" fail "HOLDSUP_PERL=$(perl -e 'print $^X')" PROOFS=good HOLDSUP_BIN="$dir/env$exe"

@@ -103,7 +103,10 @@ local function call(c, given)
     return json.write({ allowed = true, threw = tostring(result), may_fail = may_fail })
   end
   local returned, rules = json.write(result), {}
-  for name, rule in pairs(c.ensures) do rules[name] = holds(rule, result, fresh()) end
+  for name, rule in pairs(c.ensures) do
+    rules[name] = holds(rule, result, fresh())
+    if json.write(result) ~= returned then return json.write({ error = "a rule changes the result, which the other rules would then see. Copy it inside that rule" }) end
+  end
   return '{"allowed":true,"returned":' .. returned .. ',"rules":' .. json.write(rules) .. "}"
 end
 
