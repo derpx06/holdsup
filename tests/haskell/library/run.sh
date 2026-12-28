@@ -12,8 +12,10 @@ cp -r "$root/frontends/haskell" "$dir/source"
 ignore=$(cabal check --help | grep -q -- --ignore && echo --ignore=missing-upper-bounds || true)
 # Haskell's package server sometimes has lists of packages that don't fit together for a while.
 update() { cabal update || { sleep 60; cabal update; } || { sleep 120; cabal update; }; }
+# The download too: cabal names only the last mirror it tried, and the last one can be one that refuses everything.
+build() { cabal build -j1 --enable-tests all || { sleep 60; cabal build -j1 --enable-tests all; } || { sleep 120; cabal build -j1 --enable-tests all; }; }
 run_cabal() { cabal "$@" -j1 --test-show-details=direct; }
-(cd "$dir/source" && cabal check $ignore && cd "$dir/project" && { cabal build --offline -j1 --enable-tests all || { update && cabal build -j1 --enable-tests all; }; }) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
+(cd "$dir/source" && cabal check $ignore && cd "$dir/project" && { cabal build --offline -j1 --enable-tests all || { update && build; }; }) > "$dir/log" 2>&1 || { cat "$dir/log"; exit 1; }
 
 tests() { run_cabal test --offline shop:contracts; }
 # On Windows, that would be two folders for GHC.
