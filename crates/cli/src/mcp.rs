@@ -18,6 +18,7 @@ fn tools() -> Json {
     json!([
         tool("check", "Checks contracts for every allowed input, and returns a failing input for each rule that is broken. Runs the project's code.", json!({"path": path}), json!([])),
         tool("explain", "Explains one result in plain language.", json!({"id": {"type": "string", "description": "The `id` of a result of `check`."}}), json!(["id"])),
+        tool("review", "Shows what each contract allows and what the real code then returns for telling inputs. Show this to a person after writing or changing a contract, and ask whether that is what they want: a proven rule can still be the wrong rule. Proves nothing. Runs the project's code.", json!({"path": path}), json!([])),
         tool("strength", "Plants small bugs in the code, in memory only, and shows the ones that no contract would notice. The answer for each contract is STRONG, WEAK, UNDECIDED or SKIPPED.", json!({"path": path}), json!([])),
     ])
 }
@@ -26,7 +27,7 @@ fn tools() -> Json {
 fn arguments(p: &Json) -> Result<Vec<String>, String> {
     let name = p["name"].as_str().unwrap_or("");
     let (key, json) = match name {
-        "check" | "strength" => ("path", true),
+        "check" | "strength" | "review" => ("path", true),
         "explain" => ("id", false),
         _ => return Err(format!("there is no tool `{name}`")),
     };

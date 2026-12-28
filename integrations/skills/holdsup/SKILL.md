@@ -20,7 +20,9 @@ proof files next to the code, and run as ordinary tests.
    It skips contracts that aren't fully `PROVEN`. `UNDECIDED` says nothing about the contract: try smaller ranges or `--timeout 60`, and don't
    report it as strong. The exit code is 0 only if all that was measured is `STRONG`. It can take several minutes and many cores, above all with texts and
    lists: give it a long time limit, or one proof file at a time.
-5. **Report** what is proven, for which ranges, and what is not.
+5. **Run `holdsup review PATH` and show the person what it prints:** each rule, its ranges, and what the code really returns for telling inputs.
+   Ask whether that is what they want the function to do. `PROVEN` only says that your rule holds, not that it is the right rule, and you wrote the rule.
+6. **Report** what is proven, for which ranges, and what is not.
 
 ## What the answers mean, and what to do
 
@@ -50,6 +52,7 @@ proof files next to the code, and run as ordinary tests.
 - `check [PATH]`: all contracts, without a test runner. `--changed`: only what your edits affect. `--try`: run functions that can't be read on many
   inputs. `--accept TESTED`: let those pass. In JavaScript, TypeScript and Python, each `BROKEN` rule leaves a small test in `.holdsup/repro/`, which you can copy to your tests
 - `explain ID`: more about one result
+- `review [PATH]`: what each contract allows and what the code then returns, for a person to judge. In Python, TypeScript, JavaScript and Go
 - `strength [PATH]`: which bugs the contracts would miss. Its answers are `STRONG`, `WEAK`, `UNDECIDED` and `SKIPPED`. `UNDECIDED` can also mean that there was no time for all bugs
 - `gate --base main`: whether a change weakens a contract that was approved in `holdsup.lock` on that branch. For CI and before a merge. If it blocks, show the
   user both versions of the rule. Don't get around it: a person approves with `holdsup lock`

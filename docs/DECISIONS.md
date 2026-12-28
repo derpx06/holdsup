@@ -155,3 +155,5 @@ not on by default because it takes longer, and because Z3's answers have never b
   and every caller of such a function is declined with it. Over 34 other seeds the most was 20. The check for differing results is unchanged.
 - **One process for each proof file** in Ruby, PHP, Lua, Perl, R, Julia and Elixir, where a later definition replaces an earlier one without a word.
   Two folders with modules of the same name were refused in Perl before; each is now judged by its own code, and the Perl library test says so.
+- **`holdsup review` shows and decides nothing.** A proof says that a rule holds, not that it is the right rule. It runs the real function, so like
+  `check`, it only runs code that holdsup can read, unless `--try` says that it is safe.
