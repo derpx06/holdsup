@@ -88,7 +88,7 @@ fn init_writes_the_test_file_only_once_the_library_is_there() {
     let (code, out, _) = holdsup(&d, &["init"]);
     assert!(code == 0 && out.contains("Wrote contracts.test.ts") && out.contains("price.proof.ts"), "{out}");
     let hook = std::fs::read_to_string(d.join("contracts.test.ts")).unwrap();
-    assert_eq!(hook, "import { checkContracts } from \"holdsup/vitest\";\n\ncheckContracts(\"src\");\n");
+    assert_eq!(hook, "import { checkContracts } from \"holdsup/vitest\";\n\ncheckContracts(\".\");\n");
     std::fs::write(d.join("contracts.test.ts"), "mine").unwrap();
     holdsup(&d, &["init"]);
     assert_eq!(std::fs::read_to_string(d.join("contracts.test.ts")).unwrap(), "mine");
@@ -96,6 +96,9 @@ fn init_writes_the_test_file_only_once_the_library_is_there() {
     std::fs::remove_file(d.join("package.json")).unwrap();
     std::fs::write(d.join("go.mod"), "module example.com/shop\n\ngo 1.24\n").unwrap();
     std::fs::write(d.join("shop.go"), "// Package shop sells.\npackage shop\n").unwrap();
+    // Neither a file that Go leaves out nor a line in a comment names the package.
+    std::fs::write(d.join("gen.go"), "//go:build ignore\n\npackage main\n").unwrap();
+    std::fs::write(d.join("doc.go"), "/*\npackage prices computes.\n*/\npackage shop\n").unwrap();
     let (_, out, _) = holdsup(&d, &["init"]);
     assert!(out.contains("go get github.com/derpx06/holdsup/frontends/go") && !d.join("contracts_test.go").exists(), "{out}");
     // The npm command says that it came from the npm package. That doesn't make a Go project a TypeScript one.
@@ -106,6 +109,28 @@ fn init_writes_the_test_file_only_once_the_library_is_there() {
     holdsup(&d, &["init"]);
     let hook = std::fs::read_to_string(d.join("contracts_test.go")).unwrap();
     assert!(hook.contains("package shop_test\n") && hook.contains("\"github.com/derpx06/holdsup/frontends/go/holdsuptest\""), "{hook}");
+    // Jest before version 30 doesn't look at .cjs files, so a package of modules gets one that it runs.
+    for (version, file, first) in [("29.7.0", "contracts.test.js", "import { checkContracts } from \"holdsup/jest\";"), ("30.0.0", "contracts.test.cjs", "const { checkContracts } = require(\"holdsup/jest\");")] {
+        let j = d.join(format!("jest-{version}"));
+        std::fs::create_dir_all(&j).unwrap();
+        std::fs::write(j.join("package.json"), format!(r#"{{"type": "module", "devDependencies": {{"jest": "^{version}", "holdsup": "0.1.0"}}}}"#)).unwrap();
+        let (_, out, _) = holdsup(&j, &["init"]);
+        let hook = std::fs::read_to_string(j.join(file)).unwrap_or_default();
+        assert!(hook.starts_with(first) && out.contains("If your test settings name which files run"), "{out} {hook}");
+        // Jest runs a module only with this flag.
+        assert_eq!(out.contains("NODE_OPTIONS=--experimental-vm-modules npx jest"), version == "29.7.0", "{out}");
+    }
+    // With vendored modules, the new import has to be vendored before the tests can run.
+    std::fs::remove_file(d.join("contracts_test.go")).unwrap();
+    std::fs::create_dir_all(d.join("vendor")).unwrap();
+    let (_, out, _) = holdsup(&d, &["init"]);
+    assert!(out.contains("go mod vendor"), "{out}");
+    // A go.work alone says that this is Go.
+    let w = d.join("work");
+    std::fs::create_dir_all(&w).unwrap();
+    std::fs::write(w.join("go.work"), "go 1.24\n").unwrap();
+    let (_, out, _) = holdsup(&w, &["init"]);
+    assert!(out.contains("Go: put contracts in files") && out.contains("run `holdsup init` in each module") && !out.contains("go get "), "{out}");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -831,6 +856,27 @@ fn go_programs_import_the_library_by_its_public_name() {
     write("less_holdsup_test.go", &format!("//go:build holdsup\n\npackage shop\n\nimport (\n\t\"{GO_LIBRARY}\"\n\n\t\"example.com/shop/rules\"\n)\n\nvar _ = holdsup.Contract(Less, holdsup.Spec{{Inputs: holdsup.Inputs{{\"n\": rules.Small}}, Ensures: holdsup.Rules{{\"not negative\": func(result, n int) bool {{ return result >= 0 }}}}}})\n"));
     let (code, out, err) = holdsup(&d, &["check"]);
     assert!(code == 3 && out.contains("write the range in this file") && !out.contains("\"holdsup\".Domain"), "{code} {out} {err}");
+    // A helper in another package that declares a contract is not a way to have it skipped in silence.
+    write("rules/ranges.go", &format!("package rules\n\nimport hs \"{GO_LIBRARY}\"\n\nfunc Positive(fn any) struct{{}} {{\n\treturn hs.Contract(fn, hs.Spec{{Inputs: hs.Inputs{{\"n\": hs.Int(0, 9)}}, Ensures: hs.Rules{{\"positive\": func(r, n int) bool {{ return r > 0 }}}}}})\n}}\n"));
+    write("less_holdsup_test.go", "//go:build holdsup\n\npackage shop\n\nimport \"example.com/shop/rules\"\n\nvar _ = rules.Positive(Less)\n");
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 3 && out.contains("rules/ranges.go") && out.contains("a contract must be declared at the top level"), "{code} {out} {err}");
+    // Nor in a package that uses C, which isn't read from its source.
+    let cgo = Command::new("go").args(["env", "CGO_ENABLED"]).output().unwrap();
+    if String::from_utf8_lossy(&cgo.stdout).trim() == "1" {
+        let helper = std::fs::read_to_string(d.join("rules/ranges.go")).unwrap().replace("package rules\n", "package rules\n\nimport \"C\"\n");
+        write("rules/ranges.go", &helper);
+        let (code, out, err) = holdsup(&d, &["check"]);
+        assert!(code == 3 && out.contains("rules/ranges.go") && out.contains("uses C"), "{code} {out} {err}");
+    }
+    // One mistake in a proof file doesn't say that the files next to it have no contract.
+    std::fs::remove_dir_all(d.join("rules")).unwrap();
+    write("less_holdsup_test.go", &format!("//go:build holdsup\n\npackage shop\n\nimport \"{GO_LIBRARY}\"\n\nvar _ = holdsup.Contract(Less, holdsup.Spec{{Inputs: holdsup.Inputs{{\"n\": holdsup.Int(0, 9)}}}})\n"));
+    write("oops_holdsup_test.go", "//go:build holdsup\n\npackage shop\n\nvar oops int = \"s\"\n");
+    write("other/other.go", "package other\n\nfunc Same(n int) int { return n }\n");
+    write("other/other_holdsup_test.go", &format!("//go:build holdsup\n\npackage other\n\nimport \"{GO_LIBRARY}\"\n\nvar _ = holdsup.Contract(Same, holdsup.Spec{{Inputs: holdsup.Inputs{{\"n\": holdsup.Int(0, 9)}}}})\n"));
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(code == 3 && out.contains("oops_holdsup_test.go") && !out.contains("found no contract"), "{code} {out} {err}");
 }
 
 #[test]
@@ -855,4 +901,17 @@ fn a_lock_does_not_depend_on_the_system() {
     assert_eq!(one, lock("-mod=mod -tags=other"));
     let (_, out, _) = holdsup(&d, &["check", "half_holdsup_test.go"]);
     assert!(out.contains("the code is built for "), "{out}");
+}
+
+#[test]
+fn compiled_typescript_is_left_out_and_said_so() {
+    let d = project("outdir");
+    for f in ["price.py", "price_proof.py"] {
+        std::fs::remove_file(d.join(f)).unwrap();
+    }
+    std::fs::write(d.join("tsconfig.json"), "{\n  \"compilerOptions\": { \"module\": \"commonjs\", \"outDir\": \"./out\" }\n}\n").unwrap();
+    std::fs::create_dir_all(d.join("out")).unwrap();
+    std::fs::write(d.join("out/price.proof.js"), "\"use strict\";\nconst holdsup_1 = require(\"holdsup\");\n").unwrap();
+    let (code, out, err) = holdsup(&d, &["check"]);
+    assert!(!out.contains("out/price.proof.js") && err.contains("out/price.proof.js` is not checked"), "{code} {out} {err}");
 }

@@ -16,6 +16,10 @@ The first version: contracts in files of their own, for 23 languages. Eight of t
 - `holdsup init` writes the test file that runs the contracts, once the project has the library.
 - A test that holdsup writes for a broken rule in TypeScript or JavaScript is now called `*.repro.mjs`, so that no test runner takes it up on its own.
 - `holdsup doctor` lists the tools also when a proof file is misnamed, and no longer says that its own files are missing after an install from npm or PyPI.
+- A Go contract declared by a helper outside the proof files is now reported. `holdsup check` passed it over without a word.
+- The test file that `holdsup init` writes checks the whole project, not only `src`, and is one that Jest 29 can run in a package of modules.
+- The folder that `tsconfig.json` names in `outDir` is left out, with a note, unless git has files of it.
+- A Go contract declared in a package that uses C is reported too.
 
 ### Security
 

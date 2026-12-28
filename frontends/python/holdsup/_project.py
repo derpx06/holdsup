@@ -666,7 +666,7 @@ class Project:
             return s.module
         parts = module.package.split(".") if module.package else []
         if module.name == PROOF or s.level > len(parts):
-            raise Refuse(node, "a relative import can't be followed here")
+            raise Refuse(node, "a relative import can't be followed here, so write it from the top: `from package.module import name`")
         return ".".join([*parts[: len(parts) - s.level + 1], *([s.module] if s.module else [])])
 
     def brings(self, module, s, name, node, above=()):

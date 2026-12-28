@@ -537,7 +537,7 @@ class Reader {
 
   contract(call, id) {
     const [fn, spec] = call.arguments;
-    if (!fn || !ts.isIdentifier(fn)) throw new Mistake(fn ?? call, "the first argument must be the name of a function");
+    if (!fn || !ts.isIdentifier(fn)) throw new Mistake(fn ?? call, "the first argument must be the name of a function, so import it by its name: `import { f } from \"./file\"`");
     if (!spec || !ts.isObjectLiteralExpression(spec)) throw new Mistake(spec ?? call, "write the contract in place, as `{ inputs, ensures }`");
     const parts = this.fields(spec);
     for (const k of parts.keys()) {

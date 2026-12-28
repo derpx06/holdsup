@@ -270,7 +270,9 @@ pub fn run(found: Found, set: &Settings) -> Result<Work, String> {
                 w.files.insert(shown(&root, f), json!(hash(&std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?)));
             }
         }
-        for f in files.iter().filter(|f| sys::real(f).map_or(true, |f| !named.contains(&f))) {
+        // Go reads no file of a package that has a mistake, so the mistake is all that there is to say about its folder.
+        let broken: Vec<PathBuf> = w.errors.iter().filter(|_| lang.dir == "go").filter_map(|e| real(&e.file)?.parent().map(Path::to_owned)).collect();
+        for f in files.iter().filter(|f| sys::real(f).map_or(true, |f| !named.contains(&f) && !broken.iter().any(|d| f.parent() == Some(d)))) {
             let message = "holdsup found no contract in this file, so nothing in it was checked. Import `contract` from holdsup by name and call it directly at the top level. A file without contracts needs another name".into();
             w.errors.push(Problem { file: shown(&set.root, f), line: 1, message });
         }

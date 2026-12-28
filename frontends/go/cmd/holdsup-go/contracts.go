@@ -227,7 +227,8 @@ type seen struct {
 }
 
 func isLibrary(obj types.Object, name string) bool {
-	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == "holdsup" && obj == obj.Pkg().Scope().Lookup(name)
+	// Files that aren't proof files keep the import of the library that the program has.
+	return obj != nil && obj.Pkg() != nil && (obj.Pkg().Path() == "holdsup" || obj.Pkg().Path() == public) && obj == obj.Pkg().Scope().Lookup(name)
 }
 
 func (r *reader) file(pr *proof) {

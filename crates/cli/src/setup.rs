@@ -133,19 +133,27 @@ struct Hook {
 /// `None` for a language whose test file the user writes, as its page in the skill shows.
 fn hook(root: &Path, dir: &str, library: &str) -> Option<Hook> {
     let read = |f: &str| std::fs::read_to_string(root.join(f)).unwrap_or_default();
-    let code = if root.join("src").is_dir() { "src" } else { "." };
     let hook = |file: &str, text: String, run, install, ready| Some(Hook { file: file.into(), text, run, install, ready });
     match dir {
         "typescript" => {
             let package: serde_json::Value = serde_json::from_str(&read("package.json")).unwrap_or_default();
             let has = |name: &str| ["dependencies", "devDependencies"].iter().any(|k| !package[k][name].is_null());
-            let import = |from: &str| format!("import {{ checkContracts }} from \"holdsup/{from}\";\n\ncheckContracts(\"{code}\");\n");
+            let import = |from: &str| format!("import {{ checkContracts }} from \"holdsup/{from}\";\n\ncheckContracts(\".\");\n");
             let (file, text, run) = if has("vitest") {
                 ("contracts.test.ts", import("vitest"), "npx vitest run")
             } else if has("jest") {
-                // Jest's own way of loading files is `require`, which a package of modules only allows in a .cjs file.
-                let file = if package["type"] == "module" { "contracts.test.cjs" } else { "contracts.test.js" };
-                (file, format!("const {{ checkContracts }} = require(\"holdsup/jest\");\n\ncheckContracts(\"{code}\");\n"), "npx jest")
+                // Jest's own way of loading files is `require`, which a package of modules only allows in a .cjs file. Before version 30,
+                // Jest doesn't look at those, so there the file has to be a module.
+                let major = |v: &serde_json::Value| v.as_str()?.trim_start_matches(|c: char| !c.is_ascii_digit()).split('.').next()?.parse::<u32>().ok();
+                let installed: serde_json::Value = serde_json::from_str(&read("node_modules/jest/package.json")).unwrap_or_default();
+                let version = major(&installed["version"]).or_else(|| ["dependencies", "devDependencies"].iter().find_map(|k| major(&package[k]["jest"])));
+                let required = "const { checkContracts } = require(\"holdsup/jest\");\n\ncheckContracts(\".\");\n".to_string();
+                match package["type"] == "module" {
+                    // Jest runs a module only with this flag, which the project's own tests of that kind need too.
+                    true if version.is_some_and(|v| v < 30) => ("contracts.test.js", import("jest"), "NODE_OPTIONS=--experimental-vm-modules npx jest"),
+                    true => ("contracts.test.cjs", required, "npx jest"),
+                    false => ("contracts.test.js", required, "npx jest"),
+                }
             } else {
                 ("contracts.test.mjs", import("node"), "node --test")
             };
@@ -156,26 +164,25 @@ fn hook(root: &Path, dir: &str, library: &str) -> Option<Hook> {
             // Installed in a folder of the project, such as its .venv, or named as something that it needs.
             let ready = manifests.contains("holdsup") || library.strip_prefix("python=").is_some_and(|p| Path::new(p).starts_with(root));
             let (text, run) = if manifests.contains("pytest") {
-                (format!("from holdsup.testing import check_contracts\n\ntest_contracts = check_contracts(\"{code}\")\n"), "pytest")
+                ("from holdsup.testing import check_contracts\n\ntest_contracts = check_contracts(\".\")\n".to_string(), "pytest")
             } else {
-                (format!("from holdsup.testing import ContractTests\n\n\nclass TestContracts(ContractTests):\n    paths = [\"{code}\"]\n"), "python -m unittest")
+                ("from holdsup.testing import ContractTests\n\n\nclass TestContracts(ContractTests):\n    paths = [\".\"]\n".to_string(), "python -m unittest")
             };
             hook("test_contracts.py", text, run, "pip install holdsup", ready)
         }
         "go" => {
-            // The package of the folder, so that the test file can stand next to its code.
-            let package = std::fs::read_dir(root).ok().and_then(|d| {
-                let mut files: Vec<_> = d.filter_map(|f| f.ok()?.file_name().into_string().ok()).filter(|f| f.ends_with(".go") && !f.ends_with("_test.go")).collect();
-                files.sort();
-                files.iter().find_map(|f| read(f).lines().find_map(|l| l.strip_prefix("package ")?.split_whitespace().next().map(str::to_owned)))
-            });
+            // The package of the folder, so that the test file can stand next to its code. Go knows which of its files count.
+            let mut go = std::process::Command::new("go");
+            let listed = go.args(["list", "-e", "-mod=readonly", "-f", "{{.Name}}", "."]).current_dir(root).output().ok();
+            let package = listed.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|p| !p.is_empty());
             let package = package.map_or("contracts_test".into(), |p| format!("{p}_test"));
             let text = format!("package {package}\n\nimport (\n\t\"testing\"\n\n\t\"{GO}/holdsuptest\"\n)\n\nfunc TestContracts(t *testing.T) {{ holdsuptest.Check(t, \"./...\") }}\n");
-            hook("contracts_test.go", text, "go test ./...", "go get github.com/derpx06/holdsup/frontends/go", read("go.mod").contains(GO))
+            let run = if root.join("vendor").is_dir() { "go mod vendor && go test ./..." } else { "go test ./..." };
+            hook("contracts_test.go", text, run, "go get github.com/derpx06/holdsup/frontends/go", read("go.mod").contains(GO))
         }
         "rust" => hook(
             "tests/contracts.rs",
-            "#[test]\nfn contracts() {\n    holdsup::check(\"src\", &[]);\n}\n".into(),
+            "#[test]\nfn contracts() {\n    holdsup::check(\".\", &[]);\n}\n".into(),
             "cargo test",
             "cargo add --dev holdsup && cargo add --optional holdsup",
             read("Cargo.toml").contains("holdsup"),
@@ -198,7 +205,7 @@ const STARTS: &[(&[&str], &str, &str, &str)] = &[
         "price_proof.py",
         "from holdsup import contract, ints\nfrom price import apply_discount\n\ncontract(\n    apply_discount,\n    inputs={\"price\": ints(0, 1_000_000), \"off\": ints(0, 100)},\n    ensures={\"never negative\": lambda result: result >= 0},\n)",
     ),
-    (&["go.mod"], "go", "", ""),
+    (&["go.mod", "go.work"], "go", "", ""),
     (&["Cargo.toml"], "rust", "", ""),
     (&["pom.xml", "build.gradle"], "java", "", ""),
     (&["build.gradle.kts"], "kotlin", "", ""),
@@ -260,6 +267,10 @@ pub fn init(root: &Path, ci: bool, agents: bool) -> Result<String, String> {
         let examples = langs::home().join("examples").join(dir);
         let examples = if examples.is_dir() { examples.display().to_string() } else { format!("https://github.com/derpx06/holdsup/tree/main/examples/{dir}") };
         out += &format!("More examples: {examples}\n");
+        if *dir == "go" && !root.join("go.mod").is_file() && root.join("go.work").is_file() {
+            out += "\nThis folder has a go.work and no go.mod, so run `holdsup init` in each module's folder to get its test file.\n";
+            continue;
+        }
         let Some(h) = hook(root, dir, &library) else { continue };
         if !h.ready {
             // A test file that imports what isn't there would break the project's tests.
@@ -271,7 +282,7 @@ pub fn init(root: &Path, ci: bool, agents: bool) -> Result<String, String> {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&full) {
             Ok(mut f) => {
                 f.write_all(h.text.as_bytes()).map_err(|e| format!("can't write {}: {e}", h.file))?;
-                out += &format!("\nWrote {}. Now `{}` checks every contract.\n", h.file, h.run);
+                out += &format!("\nWrote {}. It checks every contract when `{}` runs it. If your test settings name which files run, check that this is one.\n", h.file, h.run);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(format!("can't write {}: {e}", h.file)),

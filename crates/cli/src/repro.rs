@@ -90,7 +90,11 @@ pub fn write_test(root: &Path, r: &Report, number: usize) -> Option<String> {
             "_test.py",
             format!(
                 "# An input that broke this rule. Copy this file into your tests to keep it. Run it from the project's main folder.\n\
-                 import subprocess\n\n\ndef test_{name}():\n    {title}\n    subprocess.run([\"holdsup\", \"replay\", {id}, {input}], check=True)\n"
+                 import os\nimport shutil\nimport subprocess\nimport sys\n\n\ndef test_{name}():\n    {title}\n\
+                 \x20   # Without the command on PATH, the package in this Python has it.\n\
+                 \x20   found = os.environ.get(\"HOLDSUP_BIN\") or shutil.which(\"holdsup\")\n\
+                 \x20   holdsup = [found] if found else [sys.executable, \"-m\", \"holdsup\"]\n\
+                 \x20   subprocess.run([*holdsup, \"replay\", {id}, {input}], check=True)\n"
             ),
         )
     } else if [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"].iter().any(|e| file.ends_with(e)) {

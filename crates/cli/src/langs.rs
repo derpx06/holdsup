@@ -554,7 +554,16 @@ fn skipped_proof(p: &Path, only: Option<&str>, asked: &Path, left: &mut usize, s
 
 /// Whether the folder of this name in `p` is one that a tool of a project there made, or put things of other people into.
 fn made(p: &Path, name: &str, fetched: bool) -> bool {
-    MADE.iter().any(|m| (if fetched { m.2 } else { m.1 }).contains(&name) && p.join(m.0).is_file())
+    MADE.iter().any(|m| (if fetched { m.2 } else { m.1 }).contains(&name) && p.join(m.0).is_file()) || !fetched && out_dir(p).as_deref() == Some(name)
+}
+
+/// The folder next to `tsconfig.json` that the compiler writes into, as far as its `outDir` says.
+// ponytail: goes by the line, so a value that another settings file brings in isn't seen. Its files are then checked, which hides nothing.
+fn out_dir(p: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(p.join("tsconfig.json")).ok()?;
+    let line = text.lines().map(str::trim_start).filter(|l| !l.starts_with("//")).find(|l| l.contains("\"outDir\""))?;
+    let value = line.split_once("\"outDir\"")?.1.split('"').nth(1)?;
+    Some(value.trim_start_matches("./").trim_end_matches('/').to_owned())
 }
 
 fn installed(p: &Path, name: &str) -> bool {

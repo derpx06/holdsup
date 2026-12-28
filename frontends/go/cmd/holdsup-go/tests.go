@@ -245,6 +245,29 @@ func (p *project) dropped() []E {
 			}
 		}
 	}
+	// A package with C isn't read from its source, so a contract that a helper there declares would go unread.
+	for _, l := range p.listed {
+		if l.Standard || l.Module == nil || !l.Module.Main || len(l.CgoFiles) == 0 || folders[l.Dir] {
+			continue
+		}
+		for _, name := range slices.Concat(l.GoFiles, l.CgoFiles) {
+			path := filepath.Join(l.Dir, name)
+			src, err := os.ReadFile(path)
+			if err != nil || !bytes.Contains(src, []byte("Contract")) {
+				continue
+			}
+			fset := token.NewFileSet()
+			g, _ := parser.ParseFile(fset, path, src, parser.ImportsOnly)
+			if g == nil {
+				continue
+			}
+			for _, i := range g.Imports {
+				if to, _ := strconv.Unquote(i.Path.Value); to == public || to == "holdsup" {
+					out = append(out, E{"file": path, "line": fset.Position(i.Pos()).Line, "message": "this package uses C, and holdsup can't read a contract that is declared there, so none of it is checked: declare it in a file `*" + ending + "`"})
+				}
+			}
+		}
+	}
 	return out
 }
 
