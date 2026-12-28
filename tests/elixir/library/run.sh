@@ -69,7 +69,8 @@ for d in good broken; do
   sed 's/^defmodule .* do/defmodule Two.Shop do/' "$here/project/$d/shop.ex" > "$dir/project/two/$d/two.ex"
   { echo 'Code.require_file("two.ex", __DIR__)'; sed 's/&[A-Za-z]*\.Shop/\&Two.Shop/' "$here/project/$d/shop_proof.exs"; } > "$dir/project/two/$d/two_proof.exs"
 done
-expect "two modules with one name fail" fail "there are two modules with one name" PROOFS=two
+# Each proof file has a process of its own, so the good folder can't stand in for the broken one.
+expect "two folders with a module of one name are each judged by their own" fail "BROKEN: Two.Shop.discounted(price: 0, off: 1) returned -1" PROOFS=two
 
 # An umbrella project: two applications, of which one needs the other. All of them are built in the folder of the whole project.
 mkdir -p "$dir/umbrella/apps/prices/lib" "$dir/umbrella/apps/shop/lib" "$dir/umbrella/apps/shop/test"
